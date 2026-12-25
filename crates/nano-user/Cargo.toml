@@ -1,0 +1,63 @@
+[package]
+name = "nano-user"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[[bin]]
+name = "echo"
+test = false
+bench = false
+
+[[bin]]
+name = "client"
+test = false
+bench = false
+
+[[bin]]
+name = "reader"
+test = false
+bench = false
+
+[[bin]]
+name = "porter"
+test = false
+bench = false
+
+[[bin]]
+name = "spinner"
+test = false
+bench = false
+
+[[bin]]
+name = "prober"
+test = false
+bench = false
+
+[[bin]]
+name = "logger"
+test = false
+bench = false
+
+[[bin]]
+name = "httpd"
+test = false
+bench = false
+
+[[bin]]
+name = "beacon"
+test = false
+bench = false
+
+[[bin]]
+name = "desktop"
+test = false
+bench = false
+
+[dependencies]
+nano-abi = { path = "../nano-abi" }
+nano-gui = { path = "../nano-gui" }

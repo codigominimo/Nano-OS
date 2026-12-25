@@ -1,0 +1,11 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+nano-abi = { path = "../crates/nano-abi" }
+nano-gui = { path = "../crates/nano-gui" }
+nano-kernel = { path = "../crates/nano-kernel" }
+ed25519-dalek = { version = "3.0.0", default-features = false }

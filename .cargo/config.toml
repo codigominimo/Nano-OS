@@ -1,0 +1,6 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# El kernel no habilita AVX: la criptografía usa su versión escalar.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["--cfg", "curve25519_dalek_backend=\"serial\""]

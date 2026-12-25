@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nano-abi",
+    "crates/nano-kernel",
+    "crates/nano-boot",
+    "crates/nano-user",
+    "crates/nano-gui",
+    "xtask",
+]
+# nano-boot y nano-user solo se construyen mediante `cargo xtask` (rust-lld).
+default-members = ["crates/nano-kernel", "crates/nano-gui", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true

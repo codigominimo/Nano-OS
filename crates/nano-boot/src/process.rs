@@ -1,0 +1,581 @@
+//! Procesos de usuario: espacio de direcciones propio, carga desde el initrd,
+//! cambio de contexto y llamadas al sistema.
+//!
+//! Hay una sola pila de kernel y el kernel no es interrumpible: cambiar de
+//! proceso es sustituir el [`Frame`] de la interrupción y el CR3.
+
+use crate::cpu::Frame;
+use crate::paging::{Paging, Physical, Walk};
+use crate::serial::Serial;
+use crate::uefi::Display;
+use crate::{Exclusive, heap, ps2, timer};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::fmt::Write;
+use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, REQUEST_BYTES, RESPONSE_BYTES};
+use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
+use nano_kernel::input::{Decoder, Queue};
+use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
+use nano_kernel::net::{PORT, Service};
+use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
+use nano_kernel::pe;
+use nano_kernel::process::{Scheduler, SendError, State};
+
+/// Un proceso que consume más CPU se da por perdido (ticks de 10 ms): el
+/// arranque tiene que terminar.
+const TICK_BUDGET: u32 = 100;
+const STACK_PAGES: u64 = 4;
+/// Límite de memoria de la imagen de un programa.
+const MAX_IMAGE: u64 = 1 << 20;
+const LOG_BYTES: u64 = 128;
+const MAX_DISPLAY: u64 = 16 << 20;
+/// Sin caché: es memoria del dispositivo (PWT y PCD).
+const UNCACHED: u64 = 0x18;
+
+struct Process {
+    name: &'static str,
+    root: u64,
+    /// Todos sus marcos: tablas, código, datos y pila.
+    frames: Vec<u64>,
+    context: Box<Frame>,
+}
+
+struct Runtime {
+    processes: Vec<Process>,
+    scheduler: Scheduler,
+    /// El kernel, mientras hay procesos en marcha.
+    kernel: Option<Box<Frame>>,
+    kernel_root: u64,
+    exited: usize,
+    killed: usize,
+    net: Option<&'static mut Service>,
+    /// El proceso que atiende la red.
+    listener: Option<usize>,
+    /// Para mapear la pantalla durante una llamada.
+    frame_allocator: *mut FrameAllocator<'static>,
+    display: Option<Display>,
+    /// El proceso dueño de pantalla y entrada.
+    viewer: Option<usize>,
+    decoder: Decoder,
+    events: Queue,
+}
+
+static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
+
+/// Solo lo llaman los manejadores, que no se interrumpen entre sí.
+fn runtime() -> &'static mut Runtime {
+    // SAFETY: `run` publica el puntero mientras puede haber procesos.
+    let pointer = unsafe { *RUNTIME.0.get() };
+    assert!(!pointer.is_null(), "interrupción de proceso sin procesos");
+    // SAFETY: acceso exclusivo, ver arriba.
+    unsafe { &mut *pointer }
+}
+
+fn load_root(root: u64) {
+    // SAFETY: las tablas de todos los procesos contienen las del kernel.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack)) };
+}
+
+/// Crea un proceso por programa y vuelve cuando ya ninguno puede avanzar.
+///
+/// # Safety
+/// Tablas propias, IDT y temporizador listos.
+pub unsafe fn run(
+    frames: &mut FrameAllocator<'static>,
+    paging: &Paging,
+    programs: &[(&'static str, &'static [u8])],
+    net: Option<&'static mut Service>,
+    display: Option<Display>,
+) {
+    let free_before = frames.free_bytes();
+    let heap_before = heap::used_bytes();
+    {
+        let mut runtime = Box::new(Runtime {
+            processes: Vec::new(),
+            scheduler: Scheduler::default(),
+            kernel: None,
+            kernel_root: paging.root(),
+            exited: 0,
+            killed: 0,
+            net,
+            listener: None,
+            frame_allocator: core::ptr::null_mut(),
+            display,
+            viewer: None,
+            decoder: Decoder::default(),
+            events: Queue::default(),
+        });
+        for &(program, image) in programs {
+            let mut owned = Vec::new();
+            let pid = runtime.processes.len() + 1;
+            match load(frames, paging, &mut owned, image) {
+                Ok((root, entry, stack)) => {
+                    runtime.scheduler.spawn();
+                    runtime.processes.push(Process {
+                        name: program,
+                        root,
+                        frames: owned,
+                        context: Box::new(Frame::user(entry, stack, pid as u64)),
+                    });
+                    let _ = writeln!(Serial, "NANO process.spawn pid={pid} name={program}");
+                }
+                Err(reason) => {
+                    release(frames, &owned);
+                    let _ = writeln!(Serial, "NANO process.rejected name={program} {reason}");
+                }
+            }
+        }
+
+        // Desde aquí solo las llamadas usan el asignador, hasta salir del bucle.
+        runtime.frame_allocator = &mut *frames;
+
+        // SAFETY: `runtime` sigue vivo hasta después de volver de `int 0x31`,
+        // que no retorna mientras quede un proceso preparado.
+        unsafe {
+            *RUNTIME.0.get() = &mut *runtime;
+            loop {
+                asm!("int 0x31");
+                // Nadie preparado: si alguien espera un dispositivo, dormir
+                // hasta que llegue algo.
+                if !runtime.waiting() {
+                    break;
+                }
+                while !runtime.scheduler.any_ready() {
+                    runtime.poll();
+                    if !runtime.scheduler.any_ready() {
+                        timer::idle();
+                    }
+                }
+            }
+            *RUNTIME.0.get() = core::ptr::null_mut();
+        }
+
+        for index in 0..runtime.processes.len() {
+            let pid = index + 1;
+            if runtime.scheduler.state(pid) == Some(State::Blocked) {
+                let name = runtime.processes[index].name;
+                let _ = writeln!(
+                    Serial,
+                    "NANO process.killed pid={pid} name={name} reason=blocked"
+                );
+                runtime.killed += 1;
+            }
+            release(frames, &runtime.processes[index].frames);
+        }
+        let _ = writeln!(
+            Serial,
+            "NANO processes exited={} killed={}",
+            runtime.exited, runtime.killed
+        );
+    }
+    let leaked = free_before - frames.free_bytes() + (heap::used_bytes() - heap_before) as u64;
+    let _ = writeln!(Serial, "NANO processes.leaked_bytes={leaked}");
+}
+
+fn release(frames: &mut FrameAllocator, owned: &[u64]) {
+    for &frame in owned {
+        assert!(frames.free(frame).is_ok(), "marco de proceso ya libre");
+    }
+}
+
+/// Reserva un marco a cero, anotado en `owned`, y lo mapea para el usuario.
+fn map_user(
+    mapper: &mut Mapper,
+    frames: &mut FrameAllocator,
+    owned: &mut Vec<u64>,
+    address: u64,
+    flags: u64,
+) -> Result<u64, &'static str> {
+    let frame = frames.alloc().ok_or("sin memoria")?;
+    owned.push(frame);
+    // SAFETY: marco recién reservado y mapeado en identidad.
+    unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
+    let mut tables = Physical::owning(frames, owned);
+    mapper
+        .map_page(&mut tables, address, frame, flags | USER)
+        .map_err(|_| "no se pudo mapear")?;
+    Ok(frame)
+}
+
+/// Espacio de direcciones con la imagen y la pila. Devuelve raíz, entrada y pila.
+fn load(
+    frames: &mut FrameAllocator,
+    paging: &Paging,
+    owned: &mut Vec<u64>,
+    file: &[u8],
+) -> Result<(u64, u64, u64), &'static str> {
+    let image = pe::parse(file).ok_or("no es un PE de 64 bits")?;
+    if image.base != USER_BASE || image.entry >= MAX_IMAGE {
+        return Err("base o entrada no válidas");
+    }
+    let mut mapper = paging
+        .fork(&mut Physical::owning(frames, owned))
+        .map_err(|_| "sin memoria")?;
+
+    for section in image.sections() {
+        let end = section.address.saturating_add(section.size);
+        if !section.address.is_multiple_of(PAGE_SIZE)
+            || section.address == 0
+            || end > MAX_IMAGE
+            || (section.write && section.execute)
+        {
+            return Err("sección no válida");
+        }
+        let flags = match (section.write, section.execute) {
+            (true, _) => WRITE | NO_EXECUTE,
+            (false, true) => 0,
+            (false, false) => NO_EXECUTE,
+        };
+        let initialized = section.file_size.min(section.size);
+        let data = file
+            .get(section.file_offset as usize..)
+            .and_then(|rest| rest.get(..initialized as usize))
+            .ok_or("sección fuera del archivo")?;
+        for offset in (0..section.size).step_by(PAGE_SIZE as usize) {
+            let address = USER_BASE + section.address + offset;
+            let frame = map_user(&mut mapper, frames, owned, address, flags)?;
+            let chunk = data.get(offset as usize..).unwrap_or_default();
+            let chunk = &chunk[..chunk.len().min(PAGE_SIZE as usize)];
+            // SAFETY: el marco es propio y el trozo no pasa de una página.
+            unsafe {
+                core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame as *mut u8, chunk.len());
+            }
+        }
+    }
+
+    // La página bajo la pila queda sin mapear.
+    for page in 1..=STACK_PAGES {
+        let address = USER_END - page * PAGE_SIZE;
+        map_user(&mut mapper, frames, owned, address, WRITE | NO_EXECUTE)?;
+    }
+    // Como tras un `call` en la ABI Windows: hueco de sombra y retorno.
+    Ok((mapper.root(), USER_BASE + image.entry, USER_END - 40))
+}
+
+/// Copia entre el kernel y el proceso, página a página, comprobando que cada una
+/// es suya (y escribible si se escribe). Nunca usa la dirección del usuario.
+fn user_copy(root: u64, address: u64, buffer: &mut [u8], write: bool) -> bool {
+    let Some(end) = address.checked_add(buffer.len() as u64) else {
+        return false;
+    };
+    if address < USER_BASE || end > USER_END {
+        return false;
+    }
+    let mapper = Mapper::from_root(root);
+    let needed = USER | if write { WRITE } else { 0 };
+    let mut done = 0;
+    while done < buffer.len() {
+        let at = address + done as u64;
+        let Some(page) = mapper.lookup(&mut Walk, at) else {
+            return false;
+        };
+        if page.flags & needed != needed {
+            return false;
+        }
+        let length = (buffer.len() - done).min((PAGE_SIZE - at % PAGE_SIZE) as usize);
+        let physical = page.physical as *mut u8;
+        let kernel = buffer[done..done + length].as_mut_ptr();
+        // SAFETY: el marco es del proceso y está mapeado en identidad.
+        unsafe {
+            if write {
+                core::ptr::copy_nonoverlapping(kernel, physical, length);
+            } else {
+                core::ptr::copy_nonoverlapping(physical, kernel, length);
+            }
+        }
+        done += length;
+    }
+    true
+}
+
+impl Runtime {
+    /// ¿Hay alguien bloqueado esperando la red o la entrada?
+    fn waiting(&self) -> bool {
+        [self.listener, self.viewer]
+            .into_iter()
+            .flatten()
+            .any(|pid| self.scheduler.state(pid) == Some(State::Blocked))
+    }
+
+    /// Atiende los dispositivos y despierta a quien esperaba.
+    fn poll(&mut self) {
+        if let Some(net) = &mut self.net {
+            net.poll(timer::ticks());
+            if net.request().is_some()
+                && let Some(pid) = self.listener
+            {
+                self.scheduler.wake(pid);
+            }
+        }
+        if let Some(pid) = self.viewer {
+            ps2::poll(&mut self.decoder, &mut self.events);
+            if !self.events.is_empty() {
+                self.scheduler.wake(pid);
+            }
+        }
+    }
+
+    /// Mapea la pantalla en el proceso en ejecución.
+    fn open_display(&mut self, pid: usize) -> Option<Display> {
+        let display = self.display?;
+        if self.viewer == Some(pid) {
+            return Some(display);
+        }
+        let bytes = u64::from(display.stride) * u64::from(display.height) * 4;
+        if self.viewer.is_some()
+            || !display.base.is_multiple_of(PAGE_SIZE)
+            || bytes == 0
+            || bytes > MAX_DISPLAY
+        {
+            return None;
+        }
+        // SAFETY: `run` no usa el asignador mientras hay procesos en marcha.
+        let frames = unsafe { &mut *self.frame_allocator };
+        let process = &mut self.processes[pid - 1];
+        let mut mapper = Mapper::from_root(process.root);
+        for offset in (0..bytes).step_by(PAGE_SIZE as usize) {
+            let mut tables = Physical::owning(frames, &mut process.frames);
+            let flags = USER | WRITE | NO_EXECUTE | UNCACHED;
+            mapper
+                .map_page(
+                    &mut tables,
+                    DISPLAY_BASE + offset,
+                    display.base + offset,
+                    flags,
+                )
+                .ok()?;
+        }
+        if !ps2::init() {
+            let _ = writeln!(Serial, "NANO input=partial sin ratón");
+        }
+        self.viewer = Some(pid);
+        let _ = writeln!(
+            Serial,
+            "NANO display={}x{} pid={pid}",
+            display.width, display.height
+        );
+        Some(display)
+    }
+    fn save(&mut self, frame: &Frame) {
+        let pid = self.scheduler.current();
+        *self.processes[pid - 1].context = *frame;
+    }
+
+    /// Deja en `frame` el siguiente proceso, o el kernel si no queda ninguno.
+    fn resume(&mut self, frame: &mut Frame) {
+        match self.scheduler.schedule() {
+            Some(pid) => {
+                let process = &self.processes[pid - 1];
+                *frame = *process.context;
+                load_root(process.root);
+            }
+            None => {
+                let Some(kernel) = self.kernel.take() else {
+                    crate::fail("no hay a dónde volver");
+                };
+                *frame = *kernel;
+                load_root(self.kernel_root);
+            }
+        }
+    }
+
+    fn kill(&mut self, frame: &mut Frame, reason: core::fmt::Arguments) {
+        let pid = self.scheduler.current();
+        let name = self.processes[pid - 1].name;
+        let _ = writeln!(Serial, "NANO process.killed pid={pid} name={name} {reason}");
+        self.scheduler.finish(pid);
+        self.killed += 1;
+        self.resume(frame);
+    }
+}
+
+pub fn enter(frame: &mut Frame) {
+    let runtime = runtime();
+    runtime.kernel = Some(Box::new(*frame));
+    runtime.resume(frame);
+}
+
+pub fn preempt(frame: &mut Frame) {
+    let runtime = runtime();
+    runtime.poll();
+    let pid = runtime.scheduler.current();
+    if runtime.scheduler.tick(pid) > TICK_BUDGET {
+        return runtime.kill(frame, format_args!("reason=budget"));
+    }
+    runtime.save(frame);
+    runtime.resume(frame);
+}
+
+pub fn fault(frame: &mut Frame, cr2: u64) {
+    let (vector, error) = (frame.vector, frame.error);
+    // CR2 solo tiene sentido en un fallo de página.
+    let address = if vector == 14 { cr2 } else { frame.rip };
+    runtime().kill(
+        frame,
+        format_args!("vector={vector} error={error:#x} address={address:#x}"),
+    );
+}
+
+pub fn syscall(frame: &mut Frame) {
+    let runtime = runtime();
+    let pid = runtime.scheduler.current();
+    let (root, name) = {
+        let process = &runtime.processes[pid - 1];
+        (process.root, process.name)
+    };
+    let (first, second, third) = (frame.rdi, frame.rsi, frame.rdx);
+
+    frame.rax = match frame.rax {
+        call::VERSION => nano_abi::VERSION,
+        call::EXIT => {
+            let _ = writeln!(
+                Serial,
+                "NANO process.exit pid={pid} name={name} code={first}"
+            );
+            runtime.scheduler.finish(pid);
+            runtime.exited += 1;
+            return runtime.resume(frame);
+        }
+        call::LOG => {
+            let mut text = [0; LOG_BYTES as usize];
+            let text = &mut text[..second.min(LOG_BYTES) as usize];
+            if user_copy(root, first, text, false) {
+                // Sin caracteres de control: no puede fingir líneas del kernel.
+                let _ = write!(Serial, "NANO process.log pid={pid} name={name} ");
+                for &byte in text.iter() {
+                    let shown = if (0x20..0x7F).contains(&byte) {
+                        char::from(byte)
+                    } else {
+                        '?'
+                    };
+                    let _ = Serial.write_char(shown);
+                }
+                let _ = Serial.write_char('\n');
+                0
+            } else {
+                error::BAD_ADDRESS
+            }
+        }
+        call::YIELD => {
+            frame.rax = 0;
+            runtime.save(frame);
+            return runtime.resume(frame);
+        }
+        call::SEND => {
+            let mut data = [0; MESSAGE_BYTES];
+            if third > MESSAGE_BYTES as u64 {
+                error::TOO_BIG
+            } else if third != 0 && !user_copy(root, second, &mut data[..third as usize], false) {
+                error::BAD_ADDRESS
+            } else {
+                let to = usize::try_from(first).unwrap_or(0);
+                match runtime.scheduler.send(pid, to, &data[..third as usize]) {
+                    Ok(()) => 0,
+                    Err(SendError::NoProcess) => error::NO_PROCESS,
+                    Err(SendError::TooBig) => error::TOO_BIG,
+                    Err(SendError::Full) => error::FULL,
+                }
+            }
+        }
+        call::RECEIVE => {
+            // Se valida antes de sacar el mensaje, para no perderlo.
+            let mut current = [0; MESSAGE_BYTES];
+            if !user_copy(root, first, &mut current, false)
+                || !user_copy(root, first, &mut current, true)
+            {
+                error::BAD_ADDRESS
+            } else if let Some(mut message) = runtime.scheduler.receive(pid) {
+                user_copy(root, first, &mut message.data[..message.length], true);
+                ((message.from as u64) << 32) | message.length as u64
+            } else {
+                // Al despertar repetirá la instrucción `int 0x30` (2 bytes).
+                frame.rip -= 2;
+                runtime.save(frame);
+                return runtime.resume(frame);
+            }
+        }
+        call::NET_RECEIVE => {
+            if runtime.net.is_none() || runtime.listener.is_some_and(|owner| owner != pid) {
+                error::NO_NETWORK
+            } else {
+                // Se valida el búfer antes de quedarse la petición.
+                let mut buffer = [0; REQUEST_BYTES];
+                let buffer = &mut buffer[..second.min(REQUEST_BYTES as u64) as usize];
+                if !user_copy(root, first, buffer, false) || !user_copy(root, first, buffer, true) {
+                    error::BAD_ADDRESS
+                } else {
+                    if runtime.listener.replace(pid).is_none() {
+                        let _ = writeln!(Serial, "NANO net.listening port={PORT} pid={pid}");
+                    }
+                    runtime.poll();
+                    let request = runtime.net.as_ref().and_then(|net| net.request());
+                    if let Some(request) = request {
+                        let length = request.len().min(buffer.len());
+                        buffer[..length].copy_from_slice(&request[..length]);
+                        user_copy(root, first, &mut buffer[..length], true);
+                        runtime.scheduler.refill(pid);
+                        length as u64
+                    } else {
+                        runtime.scheduler.block(pid);
+                        frame.rip -= 2;
+                        runtime.save(frame);
+                        return runtime.resume(frame);
+                    }
+                }
+            }
+        }
+        call::NET_REPLY => {
+            let mut response = [0; RESPONSE_BYTES];
+            match &mut runtime.net {
+                Some(net) if runtime.listener == Some(pid) => {
+                    if second > RESPONSE_BYTES as u64 {
+                        error::TOO_BIG
+                    } else if !user_copy(root, first, &mut response[..second as usize], false) {
+                        error::BAD_ADDRESS
+                    } else if net.reply(&response[..second as usize]) {
+                        0
+                    } else {
+                        error::NOT_CONNECTED
+                    }
+                }
+                _ => error::NO_NETWORK,
+            }
+        }
+        call::DISPLAY_OPEN => {
+            let mut info = [0; 16];
+            // Se valida el búfer antes de quedarse la pantalla.
+            if !user_copy(root, first, &mut info, false) || !user_copy(root, first, &mut info, true)
+            {
+                error::BAD_ADDRESS
+            } else if let Some(d) = runtime.open_display(pid) {
+                let values = [d.width, d.height, d.stride, u32::from(d.bgr)];
+                for (out, value) in info.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    *out = value.to_le_bytes();
+                }
+                user_copy(root, first, &mut info, true);
+                DISPLAY_BASE
+            } else {
+                error::NO_DISPLAY
+            }
+        }
+        call::INPUT_WAIT => {
+            if runtime.viewer != Some(pid) {
+                error::NO_DISPLAY
+            } else {
+                runtime.poll();
+                if let Some(event) = runtime.events.pop() {
+                    runtime.scheduler.refill(pid);
+                    pack(event)
+                } else {
+                    runtime.scheduler.block(pid);
+                    frame.rip -= 2;
+                    runtime.save(frame);
+                    return runtime.resume(frame);
+                }
+            }
+        }
+        _ => error::NO_SUCH_CALL,
+    };
+}

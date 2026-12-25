@@ -1,0 +1,98 @@
+//! Contrato entre el kernel y los programas de usuario. Solo números: no expone
+//! tipos de Rust.
+//!
+//! Llamada: `int 0x30` con el número en `rax` y argumentos en `rdi` y `rsi`; el
+//! resultado vuelve en `rax`. Los demás registros se conservan.
+#![no_std]
+
+pub const VERSION: u64 = 3;
+/// Los programas se enlazan y cargan a partir de aquí (entrada 128 de la PML4).
+pub const USER_BASE: u64 = 0x4000_0000_0000;
+pub const USER_END: u64 = USER_BASE + (1 << 39);
+/// Dónde aparece la pantalla en el proceso que la abre.
+pub const DISPLAY_BASE: u64 = USER_BASE + 0x1000_0000;
+
+/// Un evento es un número: clase en los bits 56..64; el resto según la clase.
+pub mod input {
+    const KEY: u64 = 1;
+    const MOUSE: u64 = 2;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Event {
+        /// ASCII; 27 es Escape y 8 retroceso.
+        Key(u8),
+        /// Movimiento relativo (y hacia abajo) y botones (1 = izquierdo).
+        Mouse { dx: i16, dy: i16, buttons: u8 },
+    }
+
+    pub fn pack(event: Event) -> u64 {
+        match event {
+            Event::Key(key) => (KEY << 56) | u64::from(key),
+            Event::Mouse { dx, dy, buttons } => {
+                (MOUSE << 56)
+                    | u64::from(buttons)
+                    | (u64::from(dx as u16) << 16)
+                    | (u64::from(dy as u16) << 32)
+            }
+        }
+    }
+
+    pub fn unpack(value: u64) -> Option<Event> {
+        match value >> 56 {
+            KEY => Some(Event::Key(value as u8)),
+            MOUSE => Some(Event::Mouse {
+                dx: (value >> 16) as u16 as i16,
+                dy: (value >> 32) as u16 as i16,
+                buttons: value as u8,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Tamaños máximos de una petición y una respuesta de red.
+pub const REQUEST_BYTES: usize = 1024;
+pub const RESPONSE_BYTES: usize = 4096;
+/// Tamaño máximo de un mensaje.
+pub const MESSAGE_BYTES: usize = 64;
+
+pub mod call {
+    /// Devuelve [`super::VERSION`].
+    pub const VERSION: u64 = 0;
+    /// `rdi`: código de salida. No retorna.
+    pub const EXIT: u64 = 1;
+    /// `rdi`, `rsi`: texto y longitud.
+    pub const LOG: u64 = 2;
+    pub const YIELD: u64 = 3;
+    /// `rdi`: proceso destino; `rsi`, `rdx`: mensaje y longitud.
+    pub const SEND: u64 = 4;
+    /// `rdi`: búfer de [`super::MESSAGE_BYTES`]. Bloquea hasta que haya un
+    /// mensaje. Devuelve `emisor << 32 | longitud`.
+    pub const RECEIVE: u64 = 5;
+    /// `rdi`, `rsi`: búfer y capacidad. Bloquea hasta que llegue una petición
+    /// al puerto 80 y devuelve su longitud. El primero que llama se queda la
+    /// red.
+    pub const NET_RECEIVE: u64 = 6;
+    /// `rdi`, `rsi`: respuesta y longitud. La envía y cierra la conexión.
+    pub const NET_REPLY: u64 = 7;
+    /// `rdi`: búfer de cuatro `u32`: ancho, alto, puntos por fila y orden
+    /// (0 = RGB, 1 = BGR). Devuelve la dirección de la pantalla, de 32 bits por
+    /// punto. El primero que llama se queda pantalla y entrada.
+    pub const DISPLAY_OPEN: u64 = 8;
+    /// Bloquea hasta un evento de [`super::input`].
+    pub const INPUT_WAIT: u64 = 9;
+}
+
+pub mod error {
+    pub const NO_SUCH_CALL: u64 = u64::MAX;
+    pub const BAD_ADDRESS: u64 = u64::MAX - 1;
+    pub const TOO_BIG: u64 = u64::MAX - 2;
+    pub const NO_PROCESS: u64 = u64::MAX - 3;
+    pub const FULL: u64 = u64::MAX - 4;
+    /// Sin tarjeta, o la red es de otro proceso.
+    pub const NO_NETWORK: u64 = u64::MAX - 5;
+    /// No hay petición pendiente de respuesta.
+    pub const NOT_CONNECTED: u64 = u64::MAX - 6;
+    /// Sin pantalla, o es de otro proceso.
+    pub const NO_DISPLAY: u64 = u64::MAX - 7;
+}

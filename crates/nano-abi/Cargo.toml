@@ -1,0 +1,4 @@
+[package]
+name = "nano-abi"
+version.workspace = true
+edition.workspace = true

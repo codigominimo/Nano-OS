@@ -1,0 +1,7 @@
+[dependencies]
+nano-abi = { path = "../nano-abi" }
+
+[package]
+name = "nano-kernel"
+version.workspace = true
+edition.workspace = true

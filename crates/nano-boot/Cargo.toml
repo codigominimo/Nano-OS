@@ -1,0 +1,26 @@
+[package]
+name = "nano-boot"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nano-boot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Solo para las imágenes de prueba.
+selftest-panic = []
+selftest-fault = []
+selftest-null = []
+selftest-write-code = []
+selftest-exec-data = []
+selftest-overflow = []
+selftest-memory = []
+selftest-timer = []
+
+[dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }
+nano-abi = { path = "../nano-abi" }
+nano-kernel = { path = "../nano-kernel" }

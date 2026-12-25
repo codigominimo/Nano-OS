@@ -1,0 +1,172 @@
+//! Teclado y ratón PS/2: bytes a eventos, y la cola que los guarda.
+
+use alloc::collections::VecDeque;
+use nano_abi::input::Event;
+
+const CAPACITY: usize = 64;
+
+/// Juego de códigos 1, distribución estadounidense; 0 es «sin signo».
+const KEYS: &[u8; 58] =
+    b"\0\x1B1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0\0\0 ";
+
+#[derive(Default)]
+pub struct Decoder {
+    extended: bool,
+    packet: [u8; 3],
+    received: usize,
+}
+
+impl Decoder {
+    /// Solo pulsaciones; las teclas extendidas se ignoran.
+    pub fn keyboard(&mut self, code: u8) -> Option<Event> {
+        if code == 0xE0 {
+            self.extended = true;
+            return None;
+        }
+        if core::mem::take(&mut self.extended) {
+            return None;
+        }
+        let key = *KEYS.get(usize::from(code))?;
+        (key != 0).then_some(Event::Key(key))
+    }
+
+    /// Paquetes de tres bytes. El primero siempre tiene el bit 3.
+    pub fn mouse(&mut self, byte: u8) -> Option<Event> {
+        if self.received == 0 && byte & 0x08 == 0 {
+            return None;
+        }
+        self.packet[self.received] = byte;
+        self.received += 1;
+        if self.received < 3 {
+            return None;
+        }
+        self.received = 0;
+        let [flags, x, y] = self.packet;
+        if flags & 0xC0 != 0 {
+            return None;
+        }
+        let signed = |value: u8, negative: u8| {
+            i16::from(value) - if flags & negative != 0 { 256 } else { 0 }
+        };
+        Some(Event::Mouse {
+            dx: signed(x, 0x10),
+            // En pantalla, «y» crece hacia abajo.
+            dy: -signed(y, 0x20),
+            buttons: flags & 0x07,
+        })
+    }
+}
+
+/// Cola acotada. Los movimientos seguidos se suman, pero nunca sobre el evento
+/// en que cambian los botones: la pulsación ocurre donde estaba el cursor.
+pub struct Queue {
+    /// Cada evento, y si admite que se le sume otro.
+    events: VecDeque<(Event, bool)>,
+    buttons: u8,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            events: VecDeque::with_capacity(CAPACITY),
+            buttons: 0,
+        }
+    }
+}
+
+impl Queue {
+    pub fn push(&mut self, event: Event) {
+        let mut moving = false;
+        if let Event::Mouse { dx, dy, buttons } = event {
+            moving = buttons == self.buttons;
+            self.buttons = buttons;
+            if moving
+                && let Some((
+                    Event::Mouse {
+                        dx: last_x,
+                        dy: last_y,
+                        ..
+                    },
+                    true,
+                )) = self.events.back_mut()
+            {
+                *last_x = last_x.saturating_add(dx);
+                *last_y = last_y.saturating_add(dy);
+                return;
+            }
+        }
+        if self.events.len() < CAPACITY {
+            self.events.push_back((event, moving));
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<Event> {
+        self.events.pop_front().map(|(event, _)| event)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_keys() {
+        let mut d = Decoder::default();
+        for (code, key) in [
+            (0x23, b'h'),
+            (0x39, b' '),
+            (0x0E, 8),
+            (0x01, 27),
+            (0x34, b'.'),
+        ] {
+            assert_eq!(d.keyboard(code), Some(Event::Key(key)), "{code:#x}");
+        }
+        assert_eq!(d.keyboard(0x23 | 0x80), None, "soltar");
+        assert_eq!(d.keyboard(0xE0), None);
+        assert_eq!(d.keyboard(0x23), None, "tecla extendida");
+        assert_eq!(d.keyboard(0x7F), None);
+    }
+
+    #[test]
+    fn decodes_mouse_packets_and_resynchronizes() {
+        let mut d = Decoder::default();
+        assert_eq!(d.mouse(0), None, "no es un primer byte");
+        assert_eq!(d.mouse(0x29), None);
+        assert_eq!(d.mouse(5), None);
+        let moved = Event::Mouse {
+            dx: 5,
+            dy: 2,
+            buttons: 1,
+        };
+        assert_eq!(d.mouse(0xFE), Some(moved));
+    }
+
+    #[test]
+    fn merges_moves_but_keeps_button_changes() {
+        let mut q = Queue::default();
+        let at = |dx, buttons| Event::Mouse { dx, dy: 0, buttons };
+        let pushed = [
+            at(1, 0),
+            at(2, 0),
+            at(0, 1),
+            at(3, 1),
+            at(4, 1),
+            Event::Key(b'a'),
+        ];
+        for event in pushed {
+            q.push(event);
+        }
+        assert_eq!(q.pop(), Some(at(3, 0)));
+        assert_eq!(q.pop(), Some(at(0, 1)), "la pulsación queda donde fue");
+        assert_eq!(q.pop(), Some(at(7, 1)));
+        assert_eq!(q.pop(), Some(Event::Key(b'a')));
+        assert!(q.is_empty());
+        for _ in 0..CAPACITY + 9 {
+            q.push(Event::Key(b'x'));
+        }
+        assert_eq!(core::iter::from_fn(|| q.pop()).count(), CAPACITY);
+    }
+}

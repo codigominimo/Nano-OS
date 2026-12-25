@@ -1,0 +1,377 @@
+//! Arranque UEFI x86-64. Obtiene el mapa de memoria, abandona los servicios
+//! del firmware, toma el control de la memoria y arranca el temporizador.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod cpu;
+mod hardware;
+mod heap;
+mod intrinsics;
+mod modules;
+mod packages;
+mod paging;
+mod process;
+mod ps2;
+mod selftest;
+mod serial;
+mod timer;
+mod uefi;
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::fmt::Write;
+use core::hint::black_box;
+use nano_kernel::memory::{FrameAllocator, MemoryRegion, RegionKind};
+use nano_kernel::{BOOT_INFO_VERSION, BootInfo, initrd, net};
+use serial::Serial;
+
+const STACK_BYTES: usize = 64 * 1024;
+const MAP_BYTES: usize = 32 * 1024;
+const MAX_REGIONS: usize = 512;
+
+/// Almacenamiento estático de acceso exclusivo: solo hay una CPU activa y el
+/// kernel no es interrumpible mientras los usa.
+#[repr(C, align(16))]
+struct Exclusive<T>(UnsafeCell<T>);
+unsafe impl<T> Sync for Exclusive<T> {}
+
+/// Pila con una página de guarda debajo, que las tablas dejan sin mapear.
+#[repr(C, align(4096))]
+struct GuardedStack<const N: usize> {
+    guard: UnsafeCell<[u8; 4096]>,
+    stack: UnsafeCell<[u8; N]>,
+}
+// SAFETY: solo la usa la CPU como pila.
+unsafe impl<const N: usize> Sync for GuardedStack<N> {}
+
+impl<const N: usize> GuardedStack<N> {
+    const fn new() -> Self {
+        Self {
+            guard: UnsafeCell::new([0; 4096]),
+            stack: UnsafeCell::new([0; N]),
+        }
+    }
+
+    fn top(&self) -> *mut u8 {
+        self.stack.get().cast::<u8>().wrapping_add(N)
+    }
+
+    fn guard_address(&self) -> u64 {
+        self.guard.get() as u64
+    }
+
+    fn guards(&self, address: u64) -> bool {
+        address.wrapping_sub(self.guard_address()) < 4096
+    }
+}
+
+static STACK: GuardedStack<STACK_BYTES> = GuardedStack::new();
+static MAP: Exclusive<[u8; MAP_BYTES]> = Exclusive(UnsafeCell::new([0; MAP_BYTES]));
+static REGIONS: Exclusive<[MemoryRegion; MAX_REGIONS]> = Exclusive(UnsafeCell::new(
+    [MemoryRegion::new(0, 0, RegionKind::Reserved); MAX_REGIONS],
+));
+static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
+    regions: 0,
+    image: paging::Image { base: 0, size: 0 },
+    start_tsc: 0,
+    tsc_khz: 0,
+    rsdp: 0,
+    initrd: None,
+    packages: None,
+    installer: None,
+    selection: &[],
+    removal: None,
+    display: None,
+}));
+
+#[derive(Clone, Copy)]
+struct Handoff {
+    regions: usize,
+    image: paging::Image,
+    start_tsc: u64,
+    tsc_khz: u64,
+    /// 0 si el firmware no publica ACPI.
+    rsdp: u64,
+    initrd: Option<&'static [u8]>,
+    packages: Option<&'static [u8]>,
+    /// El propio ejecutable, solo si el medio pide instalar.
+    installer: Option<&'static [u8]>,
+    /// Macromódulos que instalar.
+    selection: &'static [u8],
+    /// Macromódulo que quitar del disco.
+    removal: Option<&'static [u8]>,
+    display: Option<uefi::Display>,
+}
+
+/// Punto de entrada que invoca el firmware.
+///
+/// # Safety
+/// `image` y `system_table` deben ser los que entrega UEFI.
+#[unsafe(no_mangle)]
+pub unsafe extern "efiapi" fn efi_main(
+    image: uefi::Handle,
+    system_table: *const uefi::SystemTable,
+) -> usize {
+    let start_tsc = cpu::rdtsc();
+    serial::init();
+    let _ = writeln!(Serial, "\nNANO boot version={}", env!("CARGO_PKG_VERSION"));
+
+    // SAFETY: punteros entregados por el firmware; MAP y REGIONS son exclusivos.
+    unsafe {
+        let services = (*system_table).boot_services;
+
+        let before = cpu::rdtsc();
+        ((*services).stall)(10_000);
+        let tsc_khz = (cpu::rdtsc() - before) / 10;
+
+        let Some((base, size)) = uefi::loaded_image(services, image) else {
+            fail("no se pudo consultar la imagen cargada");
+        };
+
+        let rsdp = uefi::rsdp(system_table).unwrap_or(0);
+
+        let file = |name| uefi::read_file(services, image, name);
+        let initrd = file("\\EFI\\NANO\\INITRD");
+        let packages = file("\\EFI\\NANO\\PACKAGES");
+        let selection = file("\\EFI\\NANO\\INSTALL");
+        let installer = selection.and_then(|_| file("\\EFI\\BOOT\\BOOTX64.EFI"));
+        let removal = file("\\EFI\\NANO\\REMOVE");
+        let display = uefi::display(services);
+
+        let map = &mut *MAP.0.get();
+        let map = match uefi::exit_boot_services(services, image, map) {
+            Ok(map) => map,
+            Err(status) => {
+                let _ = writeln!(Serial, "NANO uefi.status={status:#x}");
+                fail("ExitBootServices falló");
+            }
+        };
+        // A partir de aquí no existe ningún servicio de arranque.
+        asm!("cli", options(nomem, nostack));
+
+        let regions = &mut *REGIONS.0.get();
+        let Some(count) = uefi::convert_map(&map, regions) else {
+            fail("mapa de memoria demasiado grande");
+        };
+
+        *HANDOFF.0.get() = Handoff {
+            regions: count,
+            image: paging::Image { base, size },
+            start_tsc,
+            tsc_khz,
+            rsdp,
+            initrd,
+            packages,
+            installer,
+            selection: selection.unwrap_or_default(),
+            removal,
+            display,
+        };
+
+        // Pila propia: la del firmware vive en memoria recuperable.
+        asm!(
+            "mov rsp, {top}",
+            "sub rsp, 32",
+            "call {entry}",
+            top = in(reg) STACK.top(),
+            entry = sym run,
+            options(noreturn),
+        );
+    }
+}
+
+extern "efiapi" fn run() -> ! {
+    // SAFETY: efi_main terminó de escribir antes de saltar aquí.
+    let (handoff, regions) = unsafe {
+        let handoff = *HANDOFF.0.get();
+        let regions: &'static [MemoryRegion] = &(&*REGIONS.0.get())[..handoff.regions];
+        (handoff, regions)
+    };
+
+    // SAFETY: se ejecuta una sola vez, sin interrupciones externas activas.
+    unsafe { cpu::init_tables() };
+    cpu::breakpoint();
+    let _ = writeln!(Serial, "NANO cpu.exceptions=ok");
+
+    let (mut frames, mut paging) = init_memory(&handoff, regions);
+    check_frames(&mut frames);
+    check_heap();
+    let devices = hardware::report(handoff.rsdp, regions);
+    let (mut disks, mut nics) = (Vec::new(), Vec::new());
+    let mut platform = modules::Platform {
+        disks: &mut disks,
+        nics: &mut nics,
+        frames: &mut frames,
+        paging: &mut paging,
+        regions,
+        tsc_khz: handoff.tsc_khz,
+    };
+    modules::start(&mut platform, &devices);
+
+    timer::init();
+    // SAFETY: IDT cargada y temporizador programado. Límite: un segundo.
+    if unsafe { timer::wait_ticks(1, handoff.tsc_khz * 1000) }.is_none() {
+        fail("el temporizador no interrumpe");
+    }
+    let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
+
+    // Dirección fija: la de la red de usuario de QEMU. Sin DHCP todavía.
+    let service = nics.pop().map(|nic| {
+        let _ = writeln!(Serial, "NANO net.ip=10.0.2.15");
+        Box::leak(Box::new(net::Service::new(nic, [10, 0, 2, 15])))
+    });
+
+    // Un medio de instalación o mantenimiento no ejecuta programas.
+    if let Some(efi) = handoff.installer {
+        let bundle = handoff.packages;
+        packages::install(&mut frames, &mut disks, efi, bundle, handoff.selection);
+    } else if let Some(name) = handoff.removal {
+        packages::remove(&mut frames, &mut disks, name);
+    } else {
+        let programs = programs(&handoff);
+        if !programs.is_empty() {
+            // SAFETY: tablas propias activas, temporizador listo e IDT cargada.
+            unsafe { process::run(&mut frames, &paging, &programs, service, handoff.display) };
+        }
+    }
+    selftest::run(&mut frames, handoff.tsc_khz);
+
+    let _ = writeln!(Serial, "NANO mem.free_kib={}", frames.free_bytes() / 1024);
+    let elapsed_us = (cpu::rdtsc() - handoff.start_tsc) * 1000 / handoff.tsc_khz.max(1);
+    let _ = writeln!(Serial, "NANO boot.kernel_us={elapsed_us}");
+    let _ = writeln!(Serial, "NANO READY");
+    cpu::exit(cpu::ExitCode::Success)
+}
+
+/// Programas del initrd seguidos de los de los paquetes con firma válida.
+fn programs(handoff: &Handoff) -> Vec<(&'static str, &'static [u8])> {
+    let mut programs = Vec::new();
+    match handoff.initrd.map(initrd::parse) {
+        Some(Some(files)) => programs.extend(files.map(|f| (f.name, f.data))),
+        Some(None) => {
+            let _ = writeln!(Serial, "NANO initrd=invalid");
+        }
+        None => {
+            let _ = writeln!(Serial, "NANO initrd=absent");
+        }
+    }
+    if let Some(bundle) = handoff.packages {
+        let (accepted, _) = packages::verify(bundle);
+        programs.extend(accepted.iter().map(|p| (p.name, p.data)));
+    }
+    programs
+}
+
+/// Asignador de marcos, tablas propias, recuperación de la memoria del firmware
+/// y heap, en ese orden.
+fn init_memory(
+    handoff: &Handoff,
+    regions: &'static [MemoryRegion],
+) -> (FrameAllocator<'static>, paging::Paging) {
+    let words = FrameAllocator::bitmap_words(regions);
+    let Some(home) = FrameAllocator::bitmap_home(regions) else {
+        fail("sin memoria para el mapa de marcos");
+    };
+    // SAFETY: memoria libre, alineada y mapeada en identidad; se aparta abajo.
+    let bitmap = unsafe { core::slice::from_raw_parts_mut(home as *mut u64, words) };
+
+    let info = BootInfo {
+        version: BOOT_INFO_VERSION,
+        regions,
+        image_bytes: handoff.image.size,
+        stack_bytes: STACK_BYTES as u64,
+    };
+    let mut frames = match nano_kernel::init(&info, bitmap, &mut Serial) {
+        Ok(frames) => frames,
+        Err(error) => {
+            let _ = writeln!(Serial, "NANO kernel.error={error:?}");
+            fail("inicialización del kernel");
+        }
+    };
+    let bitmap_pages = (words * 8).div_ceil(4096);
+    if !frames.reserve(home, bitmap_pages) {
+        fail("no se pudo apartar el mapa de marcos");
+    }
+
+    let [fault, trap] = cpu::stack_guards();
+    let mut guards = [STACK.guard_address(), fault, trap];
+    guards.sort_unstable();
+    // SAFETY: mapa del firmware, esta imagen y guardas que nadie usa.
+    let paging = match unsafe { paging::activate(&mut frames, regions, handoff.image, &guards) } {
+        Ok(paging) => paging,
+        Err(error) => {
+            let _ = writeln!(Serial, "NANO paging.error={error:?}");
+            fail("tablas de páginas");
+        }
+    };
+    let _ = writeln!(Serial, "NANO paging=ok");
+
+    // Ya no se usa ni la pila ni las tablas del firmware.
+    let reclaimed = frames.reclaim_boot_memory();
+    // SAFETY: una sola vez, con las tablas propias activas.
+    if !unsafe { heap::init(&mut frames) } {
+        fail("sin memoria para el heap");
+    }
+    let _ = writeln!(Serial, "NANO mem.reclaimed_kib={}", reclaimed / 1024);
+    let _ = writeln!(Serial, "NANO mem.page_tables_kib={}", paging.bytes / 1024);
+    let _ = writeln!(Serial, "NANO mem.frame_bitmap_kib={}", bitmap_pages * 4);
+    let _ = writeln!(Serial, "NANO mem.heap_kib={}", heap::BYTES / 1024);
+    (frames, paging)
+}
+
+/// Un marco conserva lo escrito y, una vez liberado, vuelve a entregarse.
+fn check_frames(frames: &mut FrameAllocator) {
+    let Some(first) = frames.alloc() else {
+        fail("sin marcos libres");
+    };
+    // SAFETY: marco libre y mapeado.
+    let kept = unsafe {
+        let pointer = first as *mut u64;
+        pointer.write_volatile(!first);
+        pointer.read_volatile() == !first
+    };
+    let reused = frames.free(first).is_ok()
+        && frames.free(first).is_err()
+        && frames.alloc() == Some(first)
+        && frames.free(first).is_ok();
+    if !kept || !reused {
+        fail("el asignador de marcos no es coherente");
+    }
+    let _ = writeln!(Serial, "NANO mem.frames=ok");
+}
+
+fn check_heap() {
+    let before = heap::used_bytes();
+    {
+        let boxed = Box::new(0xA5_u64);
+        let mut list = Vec::new();
+        list.extend(0..1000_u64);
+        // `black_box` impide que el compilador elimine las reservas.
+        let (boxed, list) = (black_box(boxed), black_box(list));
+        if heap::used_bytes() < before + 8008 {
+            fail("las reservas no pasan por el heap");
+        }
+        if *boxed != 0xA5 || list.iter().sum::<u64>() != 499_500 {
+            fail("el heap no conserva los datos");
+        }
+    }
+    if heap::used_bytes() != before {
+        fail("el heap pierde memoria");
+    }
+    let _ = writeln!(Serial, "NANO heap=ok");
+}
+
+fn fail(reason: &str) -> ! {
+    let _ = writeln!(Serial, "NANO FAIL {reason}");
+    cpu::exit(cpu::ExitCode::Failure)
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    let _ = writeln!(Serial, "NANO PANIC {info}");
+    cpu::exit(cpu::ExitCode::Failure)
+}
