@@ -14,7 +14,6 @@ use crate::serial::Serial;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use nano_driver::virtio::wait;
 use nano_kernel::install::Disk;
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
 use nano_kernel::module::{self, Arch, Entry, Event, Manifest};

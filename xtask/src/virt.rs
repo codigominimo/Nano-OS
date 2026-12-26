@@ -69,7 +69,7 @@ pub fn run(name: &str) -> Result<(), String> {
     expect(&run, QEMU_SUCCESS, &["NANO READY"])
 }
 
-/// Lee y escribe un disco virtio y pide datos a virtio-rng.
+/// Lee y escribe un disco virtio, pide datos a virtio-rng y una dirección por red.
 fn disk(machine: &Machine) -> Result<(), String> {
     let path = root().join(format!("build/virt-{}.img", machine.name));
     let mut image = vec![0; 1 << 20];
@@ -79,12 +79,15 @@ fn disk(machine: &Machine) -> Result<(), String> {
     let mut args = machine.args.to_vec();
     args.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"]);
     args.extend(["-device", "virtio-rng-pci"]);
+    args.extend(["-netdev", "user,id=n0,restrict=on"]);
+    args.extend(["-device", "virtio-net-pci,netdev=n0"]);
     let kernel = build(machine, Some("selftest-disk-write"))?;
     let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
     for wanted in [
         "NANO module.virtio-blk=active sectors=2048 first=\"NANO-READ\"",
         "NANO disk.write=ok",
         "NANO module.virtio-rng=active",
+        "NANO net.ip=10.0.2.15 source=dhcp",
     ] {
         expect(&run, QEMU_SUCCESS, &[wanted, "NANO READY"])
             .map_err(|e| format!("{} disco: {e}", machine.name))?;
@@ -93,7 +96,7 @@ fn disk(machine: &Machine) -> Result<(), String> {
     if written[512..522] != *b"NANO-WRITE" {
         return Err(format!("{}: la escritura no llegó al disco", machine.name));
     }
-    println!("ok {}::virtio-disk-and-rng", machine.name);
+    println!("ok {}::virtio-disk-net-and-rng", machine.name);
     Ok(())
 }
 

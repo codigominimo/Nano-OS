@@ -8,6 +8,7 @@
 pub mod disk;
 pub mod virtio;
 pub mod virtio_blk;
+pub mod virtio_net;
 
 use core::ffi::c_void;
 

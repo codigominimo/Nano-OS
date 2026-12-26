@@ -6,8 +6,11 @@ use core::fmt::Write;
 use nano_driver::disk::Sectors;
 use nano_driver::virtio::{Bus, Part, Transport};
 use nano_driver::virtio_blk::{self, BlockDisk};
+use nano_driver::virtio_net;
 use nano_kernel::fdt::PciHost;
 use nano_kernel::memory::FrameAllocator;
+use nano_kernel::net::Nic;
+use nano_kernel::netcfg;
 use nano_kernel::pci;
 
 const MAX_DEVICES: usize = 16;
@@ -150,6 +153,23 @@ fn random(platform: &mut Platform, device: pci::Device) -> Result<(), &'static s
     Ok(())
 }
 
+/// Pide dirección por DHCP para demostrar que la tarjeta envía y recibe.
+fn network(platform: &mut Platform, device: pci::Device) -> Result<(), &'static str> {
+    let mut card = virtio_net::open(platform, device)?;
+    let [a, b, c, d, e, f] = card.mac();
+    println!("NANO module.virtio-net=active mac={a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+    let khz = platform.tsc_khz().max(1);
+    let mut clock = || arch::counter() / khz;
+    match netcfg::dhcp(&mut card, arch::counter() as u32, &mut clock) {
+        Ok(config) => {
+            let [a, b, c, d] = config.ip;
+            println!("NANO net.ip={a}.{b}.{c}.{d} source=dhcp");
+        }
+        Err(error) => println!("NANO net.dhcp=failed {error:?}"),
+    }
+    Ok(())
+}
+
 /// Con la paginación activa: pone en marcha lo que reconozca.
 pub fn start(found: &Found, frames: &mut FrameAllocator) {
     let mut platform = Platform {
@@ -164,6 +184,8 @@ pub fn start(found: &Found, frames: &mut FrameAllocator) {
         );
         let (name, result) = if virtio_blk::matches(device) {
             ("virtio-blk", disk(&mut platform, device))
+        } else if virtio_net::matches(device) {
+            ("virtio-net", network(&mut platform, device))
         } else if device.vendor == 0x1AF4 && matches!(device.id, 0x1005 | 0x1044) {
             ("virtio-rng", random(&mut platform, device))
         } else {
