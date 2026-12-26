@@ -26,7 +26,7 @@ El mismo ciclo, automático y además sirviendo HTTP desde el disco, está en la
 
 Por separado: `cargo xtask build` deja `build/nano-setup.iso`, que busca el repositorio en `10.0.2.2:8000` (el anfitrión visto desde QEMU), y `cargo xtask repo` lo sirve.
 
-En Windows también se puede usar `.\script\qemu.ps1` (instalador) y `.\script\qemu.ps1 -Instalado` (disco instalado, en una ventana). `-DiscoNuevo` borra `build/nano.img` antes.
+En Windows también se puede usar `.\script\qemu.ps1` (instalador) y `.\script\qemu.ps1 -Instalado` (disco instalado, en una ventana). `-DiscoNuevo` borra el disco antes. Con `-Disco build\nano.qcow2` se usa otro disco, en formato qcow2.
 
 ## Módulos y macromódulos
 
