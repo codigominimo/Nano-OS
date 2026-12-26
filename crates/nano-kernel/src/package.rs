@@ -14,6 +14,9 @@ pub const ARCH_X86_64: u16 = 1;
 /// Controlador para el kernel x86-64. La marca va firmada: un programa no puede
 /// hacerse pasar por controlador.
 pub const ARCH_X86_64_DRIVER: u16 = 0x0101;
+/// Kernel x86-64: su contenido es la versión de las dos ABI (dos u16) y la
+/// aplicación UEFI.
+pub const ARCH_X86_64_KERNEL: u16 = 0x0102;
 pub const ARCH_AARCH64_DRIVER: u16 = 0x0201;
 pub const ARCH_RISCV64_DRIVER: u16 = 0x0301;
 const MAX_PACKAGES: usize = 16;

@@ -11,7 +11,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::install::{self, Disk, InstallError};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
-use nano_kernel::module::{Arch, Kind};
+use nano_kernel::module::{Arch, Kind, Version};
 use nano_kernel::net_client::FetchError;
 use nano_kernel::netcfg::NetError;
 use nano_kernel::package::{self, Package};
@@ -25,6 +25,60 @@ pub const PROFILES: &[u8; 11] = b"PROFILES   ";
 pub const CATALOG: &[u8; 11] = b"CATALOG    ";
 pub const DRIVERS: &[u8; 11] = b"DRIVERS    ";
 pub const MODEL: &[u8; 11] = b"MODEL      ";
+/// Versión del kernel instalado: tres u16.
+pub const KERNEL: &[u8; 11] = b"KERNEL     ";
+
+/// La versión de este kernel, como la guarda el disco.
+pub fn own_version() -> [u8; 6] {
+    version_bytes(Version(
+        env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap_or(0),
+        env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0),
+        env!("CARGO_PKG_VERSION_PATCH").parse().unwrap_or(0),
+    ))
+}
+
+pub fn version_bytes(version: Version) -> [u8; 6] {
+    let [a, b] = version.0.to_le_bytes();
+    let [c, d] = version.1.to_le_bytes();
+    let [e, f] = version.2.to_le_bytes();
+    [a, b, c, d, e, f]
+}
+
+/// Los discos anteriores no la guardan: tienen la primera.
+pub fn read_version(file: &[u8]) -> Version {
+    match *file {
+        [a, b, c, d, e, f] => Version(
+            u16::from_le_bytes([a, b]),
+            u16::from_le_bytes([c, d]),
+            u16::from_le_bytes([e, f]),
+        ),
+        _ => Version(0, 1, 0),
+    }
+}
+
+/// El kernel publicado: su versión y la aplicación UEFI. Falla si usa unas
+/// ABI distintas de las de este medio, que no sabría elegirle los paquetes.
+pub fn kernel(data: &[u8]) -> Result<(Version, &[u8]), Failure> {
+    let key = public_key();
+    let found = package::driver(data, package::ARCH_X86_64_KERNEL, |data, signature| {
+        key.as_ref().is_some_and(|key| {
+            key.verify_strict(data, &Signature::from_bytes(signature))
+                .is_ok()
+        })
+    })
+    .map_err(|_| Failure::RejectedPackage)?;
+    let (abi, efi) = found
+        .data
+        .split_first_chunk::<4>()
+        .filter(|_| found.name == "kernel")
+        .ok_or(Failure::WrongPackage)?;
+    let programs = u16::from_le_bytes([abi[0], abi[1]]);
+    let drivers = u16::from_le_bytes([abi[2], abi[3]]);
+    if programs != nano_abi::VERSION as u16 || drivers != nano_driver::VERSION as u16 {
+        return Err(Failure::NewerMedium);
+    }
+    Ok((found.version, efi))
+}
 /// Módulo que necesita el modelo.
 pub const MODEL_MODULE: &str = "storyteller";
 
@@ -109,6 +163,8 @@ pub enum Failure {
     NotInstalled,
     /// El medio no trae el cargador.
     NoLoader,
+    /// El kernel publicado necesita un medio de instalación más nuevo.
+    NewerMedium,
     /// El repositorio ofrece algo más antiguo que lo instalado.
     Downgrade,
     /// El detalle solo se lee al imprimirlo.
@@ -126,6 +182,8 @@ pub struct Contents<'a> {
     pub model: &'a [u8],
     /// Paquetes de controladores que el disco carga al arrancar.
     pub drivers: &'a [u8],
+    /// Versión del kernel que se escribe, ver `version_bytes`.
+    pub kernel: [u8; 6],
 }
 
 /// Comprueba la firma de un catálogo y lo lee.
@@ -223,6 +281,7 @@ fn with_volume(
         (DRIVERS, contents.drivers),
         (PROFILES, contents.profiles.as_slice()),
         (MODEL, contents.model),
+        (KERNEL, contents.kernel.as_slice()),
     ] {
         if !data.is_empty() {
             files.push((name, data));
@@ -352,6 +411,7 @@ fn try_install(
             profiles: Vec::new(),
             model: model().unwrap_or_default(),
             drivers,
+            kernel: own_version(),
         }
     } else {
         let published = published.ok_or(Failure::BadCatalog)?;
@@ -368,6 +428,7 @@ fn try_install(
                 &[]
             },
             drivers,
+            kernel: own_version(),
         }
     };
     // El primer disco vacío.
@@ -419,6 +480,7 @@ fn try_remove(
                     &[]
                 },
                 drivers: fat::read(old, DRIVERS).unwrap_or_default(),
+                kernel: version_bytes(read_version(fat::read(old, KERNEL).unwrap_or_default())),
             };
             rewrite_disk(frames, disk, efi, &contents)?;
             Ok(index)

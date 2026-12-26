@@ -81,7 +81,7 @@ El sistema no escribe registro en el disco: si algo falla, haz una foto de la pa
 
 Arranca el medio de instalación con red y repositorio y, donde pregunta qué instalar, escribe `actualizar`. Descarga las versiones del catálogo firmado para los controladores y módulos ya elegidos, y pide `SI` antes de escribir. Si no hay cambios no escribe, y rechaza versiones anteriores a las instaladas (`Downgrade`).
 
-- **Conserva el kernel** instalado.
+- **El kernel** también se actualiza desde el repositorio, solo en discos con cargador. Con `NewerMedium`, genera un medio de instalación nuevo.
 - La versión nueva se escribe aparte y se **prueba en el siguiente arranque**: si no llega a confirmarse, se vuelve a la anterior (ver [vuelta atrás](KERNEL-UPDATE.md)). Si se cuelga, reinicia a mano. En discos sin cargador se sustituye en el sitio y un corte puede dejarlos sin arrancar.
 - Los discos instalados antes de esta función no tienen holgura en la partición: si la versión nueva ocupa más, falla con `TooSmall` y hay que reinstalar.
 - Solo x86-64.

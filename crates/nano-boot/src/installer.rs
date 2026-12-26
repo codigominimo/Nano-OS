@@ -28,6 +28,8 @@ const BUNDLE_BYTES: usize = 1536 * 1024;
 /// Espacio para recibir una respuesta HTTP.
 const RESPONSE_BYTES: usize = 512 * 1024;
 const CATALOG_BYTES: usize = 32 * 1024;
+/// Respuesta HTTP con el kernel.
+const KERNEL_BYTES: usize = 512 * 1024;
 /// Respuesta HTTP con un controlador; cabe en el heap.
 const DRIVER_BYTES: usize = 64 * 1024;
 
@@ -284,8 +286,8 @@ impl Installer<'_> {
         Ok(length)
     }
 
-    /// Lleva un disco instalado a las versiones del repositorio. Conserva su
-    /// kernel y lo que se eligió. `Ok(false)` si no había nada que hacer.
+    /// Lleva un disco instalado a las versiones del repositorio y conserva lo
+    /// que se eligió. El kernel solo cambia si se puede volver atrás. `Ok(false)` si no había nada que hacer.
     fn update(&mut self, catalog: &[u8], parsed: &Catalog) -> Result<bool, Failure> {
         let (disk, system) = packages::find_installed(self.disks)?;
         let question = format!(
@@ -298,61 +300,81 @@ impl Installer<'_> {
         let frames = self.frames.take().ok_or(Failure::NoMemory)?;
         // Fuera de la lista mientras se descarga con el resto del instalador.
         let mut target = self.disks.remove(disk);
+        let trial = nano_kernel::install::can_stage(target.as_mut());
         let result =
             packages::with_partition(frames, target.as_mut(), system, |frames, to, old| {
-                packages::with_memory(frames, BUNDLE_BYTES + RESPONSE_BYTES, |frames, arena| {
-                    let (bundle, response) = arena.split_at_mut(BUNDLE_BYTES);
-                    let file = |name| fat::read(old, name).unwrap_or_default();
-                    let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
-                    let chosen = core::str::from_utf8(file(packages::PROFILES))
-                        .map_err(|_| Failure::UnknownProfile)?;
-                    let selection: Vec<&str> = chosen.split_whitespace().collect();
-                    if selection.is_empty() {
-                        return Err(Failure::UnknownProfile);
-                    }
-                    let wanted: Vec<&Item> = packages::plan(parsed, &selection, self.devices)?
-                        .into_iter()
-                        .filter(|i| !i.builtin && i.manifest.kind != Kind::Driver)
-                        .collect();
-                    let length = self.gather(&wanted, bundle, response)?;
-                    let bundle = &bundle[..length];
+                packages::with_memory(
+                    frames,
+                    BUNDLE_BYTES + RESPONSE_BYTES + KERNEL_BYTES,
+                    |frames, arena| {
+                        let (bundle, rest) = arena.split_at_mut(BUNDLE_BYTES);
+                        let (response, published) = rest.split_at_mut(RESPONSE_BYTES);
+                        let file = |name| fat::read(old, name).unwrap_or_default();
+                        let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
+                        let chosen = core::str::from_utf8(file(packages::PROFILES))
+                            .map_err(|_| Failure::UnknownProfile)?;
+                        let selection: Vec<&str> = chosen.split_whitespace().collect();
+                        if selection.is_empty() {
+                            return Err(Failure::UnknownProfile);
+                        }
+                        let wanted: Vec<&Item> = packages::plan(parsed, &selection, self.devices)?
+                            .into_iter()
+                            .filter(|i| !i.builtin && i.manifest.kind != Kind::Driver)
+                            .collect();
+                        let length = self.gather(&wanted, bundle, response)?;
+                        let bundle = &bundle[..length];
 
-                    let mut new = packages::all_signed(bundle)?;
-                    new.extend(packages::all_signed(&self.drivers)?);
-                    for set in [packages::PACKAGES, packages::DRIVERS] {
-                        for had in packages::all_signed(file(set))? {
-                            let older = new.iter().any(|p| {
-                                p.name == had.name
-                                    && p.driver == had.driver
-                                    && p.version < had.version
-                            });
-                            if older {
-                                return Err(Failure::Downgrade);
+                        let mut new = packages::all_signed(bundle)?;
+                        new.extend(packages::all_signed(&self.drivers)?);
+                        for set in [packages::PACKAGES, packages::DRIVERS] {
+                            for had in packages::all_signed(file(set))? {
+                                let older = new.iter().any(|p| {
+                                    p.name == had.name
+                                        && p.driver == had.driver
+                                        && p.version < had.version
+                                });
+                                if older {
+                                    return Err(Failure::Downgrade);
+                                }
                             }
                         }
-                    }
-                    if bundle == file(packages::PACKAGES)
-                        && self.drivers == file(packages::DRIVERS)
-                        && catalog == file(packages::CATALOG)
-                    {
-                        return Ok(0);
-                    }
-                    let needs_model = wanted.iter().any(|i| i.manifest.name == MODEL_MODULE);
-                    let model = match fat::read(old, packages::MODEL) {
-                        _ if !needs_model => &[][..],
-                        Some(model) => model,
-                        None => packages::model().ok_or(Failure::MissingModel)?,
-                    };
-                    let contents = Contents {
-                        bundle,
-                        catalog,
-                        profiles: selection.join(" ").into_bytes(),
-                        model,
-                        drivers: &self.drivers,
-                    };
-                    packages::update_disk(frames, to, efi, &contents)?;
-                    Ok(1)
-                })
+                        let had = packages::read_version(file(packages::KERNEL));
+                        let (version, kernel) = if trial {
+                            let size = self.download("/kernel.npk", published)?;
+                            let (version, kernel) = packages::kernel(&published[..size])?;
+                            if version < had {
+                                return Err(Failure::Downgrade);
+                            }
+                            (version, kernel)
+                        } else {
+                            (had, efi)
+                        };
+                        if bundle == file(packages::PACKAGES)
+                            && kernel == efi
+                            && version == had
+                            && self.drivers == file(packages::DRIVERS)
+                            && catalog == file(packages::CATALOG)
+                        {
+                            return Ok(0);
+                        }
+                        let needs_model = wanted.iter().any(|i| i.manifest.name == MODEL_MODULE);
+                        let model = match fat::read(old, packages::MODEL) {
+                            _ if !needs_model => &[][..],
+                            Some(model) => model,
+                            None => packages::model().ok_or(Failure::MissingModel)?,
+                        };
+                        let contents = Contents {
+                            bundle,
+                            catalog,
+                            profiles: selection.join(" ").into_bytes(),
+                            model,
+                            drivers: &self.drivers,
+                            kernel: packages::version_bytes(version),
+                        };
+                        packages::update_disk(frames, to, kernel, &contents)?;
+                        Ok(1)
+                    },
+                )
             });
         self.disks.insert(disk, target);
         self.frames = Some(frames);
@@ -395,6 +417,7 @@ impl Installer<'_> {
                     profiles: selection.join(" ").into_bytes(),
                     model: model.unwrap_or_default(),
                     drivers: &self.drivers,
+                    kernel: packages::own_version(),
                 };
                 let disk = self.disks.get_mut(disk).ok_or(Failure::NoDisk)?;
                 packages::write_disk(frames, disk.as_mut(), self.efi, self.boot, &contents)?;

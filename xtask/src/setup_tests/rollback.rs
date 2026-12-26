@@ -41,6 +41,7 @@ fn copy(image: &mut Image, efi: Option<&[u8]>) -> Result<Vec<u8>, String> {
         b"DRIVERS    ",
         b"PROFILES   ",
         b"MODEL      ",
+        b"KERNEL     ",
     ];
     let files: Vec<fat::File> = names
         .into_iter()

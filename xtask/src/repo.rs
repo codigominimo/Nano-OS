@@ -2,11 +2,13 @@
 //! de los manifiestos y un paquete por módulo. El servidor es una herramienta
 //! del equipo anfitrión; el sistema no lleva servidor.
 
-use crate::{compile_driver, compile_elf_driver, compile_program, root, sign};
+use crate::{compile, compile_driver, compile_elf_driver, compile_program, root, sign};
 use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
 use nano_kernel::module::{Arch, Kind, Version};
-use nano_kernel::package::{ARCH_AARCH64_DRIVER, ARCH_RISCV64_DRIVER, ARCH_X86_64};
+use nano_kernel::package::{
+    ARCH_AARCH64_DRIVER, ARCH_RISCV64_DRIVER, ARCH_X86_64, ARCH_X86_64_KERNEL,
+};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -96,6 +98,11 @@ pub fn generate() -> Result<PathBuf, String> {
         let package = sign::driver(&key, name, version, &compile_driver(name)?);
         write(&format!("{name}.npk"), &package)?;
     }
+    // El kernel, con la versión de este árbol.
+    let mut parts = env!("CARGO_PKG_VERSION").split('.').map(str::parse);
+    let mut part = || parts.next().and_then(Result::ok).ok_or("versión del árbol");
+    let version = Version(part()?, part()?, part()?);
+    publish_kernel(&out, version, &compile("nano-boot", &[], "nano-boot")?)?;
     // Los controladores que el manifiesto declara también para otra arquitectura.
     let others = [
         (Arch::Aarch64, "aarch64", ARCH_AARCH64_DRIVER),
@@ -138,6 +145,16 @@ pub fn publish_newer(directory: &Path, name: &str, version: Version) -> Result<(
     let program = compile_program(name)?;
     let package = sign::driver_for(&key, name, version, ARCH_X86_64, &program);
     fs::write(directory.join(format!("{name}.npk")), package).map_err(|e| e.to_string())
+}
+
+/// Publica `efi` como el kernel de la versión `version`.
+pub fn publish_kernel(directory: &Path, version: Version, efi: &[u8]) -> Result<(), String> {
+    let mut data = Vec::new();
+    data.extend((nano_abi::VERSION as u16).to_le_bytes());
+    data.extend((nano_driver::VERSION as u16).to_le_bytes());
+    data.extend(efi);
+    let package = sign::driver_for(&sign::key()?, "kernel", version, ARCH_X86_64_KERNEL, &data);
+    fs::write(directory.join("kernel.npk"), package).map_err(|e| e.to_string())
 }
 
 /// Rutas pedidas, en orden.

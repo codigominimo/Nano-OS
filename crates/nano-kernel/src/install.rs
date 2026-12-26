@@ -317,6 +317,11 @@ pub fn rewrite(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
     write_checked(disk, layout.system(layout.active())?, volume)
 }
 
+/// ¿Admite el disco probar un sistema nuevo y volver atrás?
+pub fn can_stage(disk: &mut dyn Disk) -> bool {
+    layout(disk).is_ok_and(|l| l.state.is_some() && l.systems[1].is_some())
+}
+
 /// Escribe `volume` en el sistema libre y lo deja a prueba para el siguiente
 /// arranque. `false`, sin escribir, si el disco no admite pruebas.
 pub fn stage(disk: &mut dyn Disk, volume: &[u8]) -> Result<bool, InstallError> {

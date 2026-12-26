@@ -4,7 +4,8 @@
 mod rollback;
 
 use crate::install_tests::{blank_disk, disk_args, read};
-use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, net_tests, qemu, repo};
+use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, compile, expect};
+use crate::{net_tests, qemu, repo};
 use nano_kernel::module::Version;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -68,6 +69,10 @@ fn contains(serial: &str, wanted: &[&str]) -> Result<(), String> {
         Some(missing) => Err(format!("falta `{missing}`:\n{serial}")),
         None => Ok(()),
     }
+}
+
+fn extra_of(disk: &Path) -> [String; 4] {
+    disk_args(disk, "")
 }
 
 /// Elegir, confirmar y reiniciar.
@@ -181,6 +186,39 @@ pub fn run() -> Result<(), String> {
     )?;
     println!("ok setup::updates-an-installed-disk");
     rollback::run(&disk)?;
+
+    // Un kernel del repositorio que falla: se prueba y se vuelve al anterior.
+    let broken = compile(
+        "nano-boot",
+        &["--features", "selftest-early-panic"],
+        "nano-boot",
+    )?;
+    repo::publish_kernel(&directory, Version(0, 1, 1), &broken)?;
+    converse(&online, &disk, true, &newer, true)?;
+    let run = qemu::headless(
+        None,
+        &extra_of(&disk)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        TIMEOUT,
+    )?;
+    expect(&run, 0, &["NANO loader.trial", "NANO PANIC"])?;
+    let serial = net_tests::serve(&disk, &["logger http 200"])?;
+    if serial.contains("NANO PANIC") {
+        return Err("se quedó el kernel que falla".into());
+    }
+    println!("ok setup::returns-from-a-bad-kernel");
+
+    let good = compile("nano-boot", &[], "nano-boot")?;
+    repo::publish_kernel(&directory, Version(0, 1, 2), &good)?;
+    converse(&online, &disk, true, &newer, true)?;
+    let serial = net_tests::serve(&disk, &["logger http 200"])?;
+    contains(
+        &serial,
+        &["NANO loader.trial", "NANO update.confirmed disk=0"],
+    )?;
+    println!("ok setup::updates-the-kernel");
 
     // Un catálogo antiguo, aunque esté firmado, no deshace la actualización.
     repo::generate()?;
