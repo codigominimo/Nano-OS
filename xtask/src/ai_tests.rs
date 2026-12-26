@@ -82,6 +82,7 @@ pub fn run() -> Result<(), String> {
         packages: Some(bundle(&["logger", "storyteller"])?),
         install: None,
         remove: None,
+        setup: None,
         model: None,
     };
     let iso = crate::build_media("nano-ai-empty", None, media)?.iso;

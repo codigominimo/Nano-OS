@@ -17,6 +17,13 @@ pub fn init() {
     outb(COM1 + 4, 0x03); // DTR + RTS
 }
 
+/// El siguiente byte recibido, si lo hay.
+pub fn read() -> Option<u8> {
+    let status = inb(COM1 + 5);
+    // 0xFF: no hay UART.
+    (status != 0xFF && status & 1 != 0).then(|| inb(COM1))
+}
+
 pub struct Serial;
 
 impl Serial {

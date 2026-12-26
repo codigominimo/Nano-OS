@@ -1,0 +1,5 @@
+[module]
+name = virtio-pci
+version = 1.0.0
+kind = driver
+arch = x86_64

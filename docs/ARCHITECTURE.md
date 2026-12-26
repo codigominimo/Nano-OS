@@ -45,7 +45,7 @@ Manifiesto de módulo: identidad, versión, arquitecturas, tipo, dependencias, c
 
 El controlador y TCP/IP están en el kernel; los protocolos de aplicación, en procesos. El contrato es de petición y respuesta (`NET_RECEIVE`, `NET_REPLY`), no de sockets: basta para un servidor estático y habrá que ampliarlo. TCP es propio y mínimo para no añadir dependencias.
 
-Un macromódulo es una lista de paquetes. Instalar toma la unión; retirar uno recalcula la unión de los que quedan, así que lo compartido se conserva. El disco guarda la lista en `EFI/NANO/PROFILES`.
+Un macromódulo es una lista declarativa de módulos (ver [instalación modular](INSTALL.md)). Instalar toma la unión; retirar uno recalcula la unión de los que quedan, así que lo compartido se conserva. El disco guarda la elección en `EFI/NANO/PROFILES` y el catálogo firmado en `EFI/NANO/CATALOG`.
 
 ## Escritorio
 
@@ -67,7 +67,9 @@ Un paquete lleva nombre, versión, arquitectura, contenido y firma Ed25519 sobre
 
 **Excepción a «sin dependencias»:** `ed25519-dalek` para verificar firmas, porque la criptografía no se escribe a mano (detalle en el [informe de la fase 6](reports/PHASE-6.md)).
 
-**(Pendiente)** actualización con vuelta atrás, dependencias entre paquetes y repositorios en línea.
+Un medio con `EFI/NANO/SETUP` abre el instalador interactivo, que puede descargar el catálogo y los paquetes de un repositorio HTTP externo.
+
+**(Pendiente)** actualización con vuelta atrás, HTTPS, DHCP y controladores cargables.
 
 ## Portabilidad
 

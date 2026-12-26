@@ -1,7 +1,7 @@
 //! Lanza QEMU con firmware UEFI y captura la consola serie.
 
 use std::env;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -165,6 +165,82 @@ fn collect(command: Command, timeout: Duration) -> Result<Run, String> {
         serial,
         exit_code: status.code(),
         ready_after,
+    })
+}
+
+/// Mantiene un diálogo por la consola serie: cada paso espera su pregunta (que
+/// no acaba en salto de línea) y escribe la respuesta. Con `exits`, espera a que
+/// QEMU termine; si no, lo apaga.
+pub fn converse(
+    iso: &Path,
+    extra: &[&str],
+    steps: &[(&str, &str)],
+    exits: bool,
+    timeout: Duration,
+) -> Result<Run, String> {
+    let start = Instant::now();
+    let mut command = uefi(Some(iso), extra)?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("no se pudo lanzar QEMU: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("sin entrada de QEMU")?;
+    let mut stdout = child.stdout.take().ok_or("sin salida de QEMU")?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut chunk = [0; 512];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 || sender.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut output = Vec::new();
+    let mut from = 0;
+    let receive = |output: &mut Vec<u8>| {
+        receiver
+            .recv_timeout(timeout.saturating_sub(start.elapsed()))
+            .map(|chunk| output.extend(chunk))
+    };
+    let mut talk = || -> Result<(), String> {
+        for (question, reply) in steps {
+            loop {
+                let at = output[from..]
+                    .windows(question.len())
+                    .position(|w| w == question.as_bytes());
+                if let Some(at) = at {
+                    from += at + question.len();
+                    break;
+                }
+                receive(&mut output).map_err(|_| format!("no preguntó `{question}`"))?;
+            }
+            writeln!(stdin, "{reply}")
+                .and_then(|()| stdin.flush())
+                .map_err(|e| e.to_string())?;
+        }
+        if !exits {
+            return Ok(());
+        }
+        loop {
+            match receive(&mut output) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(_) => return Err("QEMU no terminó".into()),
+            }
+        }
+    };
+    let result = talk();
+    if result.is_err() || !exits {
+        stop(&mut child);
+    }
+    let serial = String::from_utf8_lossy(&output).into_owned();
+    result.map_err(|e| format!("{e}. Salida:\n{serial}"))?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    Ok(Run {
+        serial,
+        exit_code: status.code(),
+        ready_after: None,
     })
 }
 

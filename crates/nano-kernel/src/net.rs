@@ -74,17 +74,17 @@ struct Segment<'a> {
     data: &'a [u8],
 }
 
-fn be16(data: &[u8], at: usize) -> u16 {
+pub(crate) fn be16(data: &[u8], at: usize) -> u16 {
     u16::from_be_bytes([data[at], data[at + 1]])
 }
 
-fn be32(data: &[u8], at: usize) -> u32 {
+pub(crate) fn be32(data: &[u8], at: usize) -> u32 {
     (u32::from(be16(data, at)) << 16) | u32::from(be16(data, at + 2))
 }
 
 /// Suma en complemento a uno de Internet sobre varios trozos (pares salvo el
 /// último).
-fn checksum(parts: &[&[u8]]) -> u16 {
+pub(crate) fn checksum(parts: &[&[u8]]) -> u16 {
     let mut sum = 0_u32;
     for part in parts {
         for pair in part.chunks(2) {
@@ -97,7 +97,7 @@ fn checksum(parts: &[&[u8]]) -> u16 {
     !(sum as u16)
 }
 
-fn pseudo_header(source: [u8; 4], destination: [u8; 4], length: usize) -> [u8; 12] {
+pub(crate) fn pseudo_header(source: [u8; 4], destination: [u8; 4], length: usize) -> [u8; 12] {
     let mut out = [0; 12];
     out[..4].copy_from_slice(&source);
     out[4..8].copy_from_slice(&destination);

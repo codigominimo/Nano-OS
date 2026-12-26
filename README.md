@@ -16,6 +16,8 @@ En un host que no sea Windows: `rustup target add x86_64-pc-windows-msvc` (no pr
 
 ## Uso
 
+La ISO abre un instalador que descarga los módulos elegidos: ver [instalación modular](docs/INSTALL.md).
+
 ```powershell
 cargo xtask build
 ```
@@ -40,7 +42,7 @@ cargo xtask serve
 
 `installer` deja `build/nano-install.iso`, que **instala sin preguntar** en el primer disco virtio vacío. Los paquetes se firman con una clave de desarrollo pública salvo que `NANO_SIGNING_KEY` apunte a una propia.
 
-`build` deja la imagen en `build/nano.iso`. Si QEMU o el firmware no se detectan, define `NANO_QEMU` y `NANO_OVMF`.
+`build` deja la ISO del instalador en `build/nano-setup.iso`; `run` la abre con red y repositorio, `boot` arranca el disco instalado y `demo` arranca el sistema de ejemplo sin instalar. Si QEMU o el firmware no se detectan, define `NANO_QEMU` y `NANO_OVMF`.
 
 ## ARM64 y RISC-V
 
@@ -72,7 +74,8 @@ Continúa un cuento en inglés dentro de QEMU. Detalles y límites en el [inform
 | `crates/nano-gui` | Ventanas y letra del escritorio |
 | `crates/nano-ai` | Lector GGUF e inferencia |
 | `crates/nano-virt` | Arranque en ARM64 y RISC-V |
-| `crates/nano-user` | Programas de usuario del initrd |
+| `crates/nano-user` | Programas de usuario |
+| `crates/modules`, `crates/macro-modules` | Manifiestos de módulos y macromódulos |
 | `crates/nano-boot` | Arranque UEFI y código x86-64 |
 | `xtask` | Construcción de la ISO, QEMU, pruebas y medidas |
 | `docs/` | [Arquitectura](docs/ARCHITECTURE.md), [hoja de ruta](docs/ROADMAP.md) e [informes](docs/reports/) |

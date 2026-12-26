@@ -1,0 +1,3 @@
+[macro]
+name = monitor
+modules = beacon

@@ -1,0 +1,7 @@
+[module]
+name = beacon
+version = 0.1.0
+kind = service
+arch = x86_64
+abi = 4
+depends = logger>=0.1.0

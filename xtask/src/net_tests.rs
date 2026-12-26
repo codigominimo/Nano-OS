@@ -59,7 +59,7 @@ fn check_site(port: u16) -> Result<(), String> {
 }
 
 /// Arranca del disco con red, comprueba el sitio y devuelve la consola.
-fn serve(disk: &Path, wanted: &[&str]) -> Result<String, String> {
+pub fn serve(disk: &Path, wanted: &[&str]) -> Result<String, String> {
     let port = free_port()?;
     let args = [&disk_args(disk, "")[..], &net_args(port)].concat();
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -93,6 +93,7 @@ fn medium(name: &str, install: Option<&str>, remove: Option<&str>) -> Result<Pat
         packages,
         install,
         remove,
+        setup: None,
         model: None,
     };
     Ok(build_media(name, None, media)?.iso)

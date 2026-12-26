@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_kernel::install::Disk;
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
-use nano_kernel::module::{self, Arch, Entry, Event};
+use nano_kernel::module::{self, Arch, Entry, Event, Manifest};
 use nano_kernel::net::Nic;
 use nano_kernel::pci;
 
@@ -51,6 +51,18 @@ impl Platform<'_> {
     fn used_bytes(&self) -> u64 {
         (heap::used_bytes() as u64).wrapping_sub(self.frames.free_bytes())
     }
+}
+
+/// ¿Trae este kernel el controlador que declara el catálogo?
+pub fn has(wanted: &Manifest) -> bool {
+    [
+        &virtio_pci::MANIFEST,
+        &virtio_rng::MANIFEST,
+        &virtio_blk::MANIFEST,
+        &virtio_net::MANIFEST,
+    ]
+    .iter()
+    .any(|m| m.name == wanted.name && m.version == wanted.version)
 }
 
 /// Activa los módulos que pide el hardware e informa de lo que queda sin usar.

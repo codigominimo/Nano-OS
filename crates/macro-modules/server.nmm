@@ -1,0 +1,3 @@
+[macro]
+name = server
+modules = httpd

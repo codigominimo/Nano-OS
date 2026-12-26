@@ -1,0 +1,71 @@
+# Instalación modular
+
+La ISO base abre directamente el instalador. El sistema instalado arranca del disco y no necesita red.
+
+## Reproducir el ciclo en QEMU
+
+```powershell
+cargo xtask run
+```
+
+Genera el repositorio en `build/repo`, lo sirve en `127.0.0.1:8000`, crea `build/nano.img` si no existe (16 MiB) y abre la ISO en una ventana. Se puede escribir en la ventana o en el terminal:
+
+1. `server` cuando pregunte qué instalar.
+2. `0` como disco de destino y `SI` para confirmar.
+3. Intro para reiniciar: QEMU se cierra.
+
+Para arrancar el disco instalado, sin ISO ni red:
+
+```powershell
+cargo xtask boot
+```
+
+Con `server`, sin tarjeta de red, `httpd` informa `sin red` y el arranque termina. El instalador no escribe en un disco con datos: borra `build/nano.img` para repetir.
+
+El mismo ciclo, automático y además sirviendo HTTP desde el disco, está en las pruebas `setup::` de `cargo xtask test`.
+
+Por separado: `cargo xtask build` deja `build/nano-setup.iso`, que busca el repositorio en `10.0.2.2:8000` (el anfitrión visto desde QEMU), y `cargo xtask repo` lo sirve.
+
+En Windows también se puede usar `.\script\qemu.ps1` (instalador) y `.\script\qemu.ps1 -Instalado` (disco instalado, en una ventana). `-DiscoNuevo` borra `build/nano.img` antes.
+
+## Módulos y macromódulos
+
+Cada módulo declara sus datos en `crates/modules/<nombre>/module.nmf`:
+
+```
+[module]
+name = httpd
+version = 0.1.0
+kind = service          # service o driver
+arch = x86_64
+abi = 4                 # llamadas al sistema; los controladores no lo ponen
+depends = logger>=0.1.0
+hardware = 1af4:1041    # solo controladores: fabricante:dispositivo PCI
+```
+
+Un macromódulo (`crates/macro-modules/<nombre>.nmm`) solo lista módulos:
+
+```
+[macro]
+name = server
+modules = httpd
+```
+
+El código de los servicios sigue en `crates/nano-user/src/bin` y el de los controladores en `crates/nano-boot/src/modules`. Las versiones y dependencias de los manifiestos de controlador deben coincidir con las del kernel.
+
+El catálogo es la unión de los manifiestos, firmada. El instalador añade los controladores del hardware detectado, resuelve dependencias (cada módulo una vez) y descarga solo los paquetes que el medio no trae. Comprueba la firma del catálogo y de cada paquete, y que nombre y versión sean los pedidos.
+
+## Qué incluye la ISO base
+
+Kernel, los cuatro controladores virtio, consola (serie y pantalla), teclado PS/2, detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Mide unos 232 KiB.
+
+## Lo que todavía no hace
+
+- **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
+- No hay DHCP ni DNS: IP fija `10.0.2.15`, puerta de enlace `10.0.2.2` y repositorio por dirección numérica. Fuera de QEMU la descarga no funcionará.
+- Los controladores van enlazados en el kernel: no se descargan ni se pueden cargar desde USB. Solo hay virtio, así que en un PC real no verá disco ni red.
+- No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
+- El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
+- No hay SSH: `server` es solo el servidor HTTP estático.
+- La firma usa la clave de desarrollo pública salvo que se defina `NANO_SIGNING_KEY`.
+- No se ha probado en hardware real.

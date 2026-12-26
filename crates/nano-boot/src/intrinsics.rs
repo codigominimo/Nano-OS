@@ -113,3 +113,11 @@ unsafe extern "C" fn memcmp(_left: *const c_void, _right: *const c_void, _len: u
         "ret",
     )
 }
+
+/// El `alloc` ya compilado trae tablas de desenrollado que nombran esta
+/// rutina. Con `panic = "abort"` nada desenrolla, así que no se llama nunca.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __CxxFrameHandler3() {
+    naked_asm!("ud2")
+}

@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod acpi;
 mod bitmap;
+pub mod catalog;
 pub mod fat;
 pub mod fdt;
 pub mod heap;
@@ -16,13 +17,13 @@ pub mod install;
 pub mod memory;
 pub mod module;
 pub mod net;
+pub mod net_client;
 pub mod package;
 pub mod paging39;
 pub mod paging_x86_64;
 pub mod pci;
 pub mod pe;
 pub mod process;
-pub mod profile;
 pub mod virtio;
 
 use core::fmt::{self, Write};

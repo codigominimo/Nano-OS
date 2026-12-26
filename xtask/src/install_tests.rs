@@ -65,6 +65,7 @@ pub fn run() -> Result<(), String> {
                 packages: Some(bundle.to_vec()),
                 install: install.then_some("*"),
                 remove: None,
+                setup: None,
                 model: None,
             },
         )

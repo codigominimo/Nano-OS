@@ -1,0 +1,274 @@
+//! Instalador interactivo: lo que arranca el medio de instalación.
+
+use crate::console::Console;
+use crate::cpu::{outb, rdtsc};
+use crate::modules;
+use crate::packages::{self, Contents, Failure, MODEL_MODULE};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+use nano_kernel::catalog::{Catalog, Item};
+use nano_kernel::install::{Disk, SECTOR};
+use nano_kernel::memory::FrameAllocator;
+use nano_kernel::module::Kind;
+use nano_kernel::net::Nic;
+use nano_kernel::net_client::{self, Endpoint};
+use nano_kernel::package::Package;
+use nano_kernel::pci;
+
+/// Direcciones fijas de la red de usuario de QEMU: todavía no hay DHCP.
+const ADDRESS: [u8; 4] = [10, 0, 2, 15];
+const GATEWAY: [u8; 4] = [10, 0, 2, 2];
+/// Paquetes reunidos para el disco; FAT12 no admite mucho más.
+const BUNDLE_BYTES: usize = 1536 * 1024;
+/// Espacio para recibir una respuesta HTTP.
+const RESPONSE_BYTES: usize = 512 * 1024;
+const CATALOG_BYTES: usize = 32 * 1024;
+
+pub struct Installer<'a> {
+    pub console: Console,
+    /// Se saca mientras se usa junto con el resto del instalador.
+    pub frames: Option<&'a mut FrameAllocator<'static>>,
+    pub disks: &'a mut Vec<Box<dyn Disk>>,
+    pub nic: Option<Box<dyn Nic>>,
+    pub devices: &'a [pci::Device],
+    pub efi: &'a [u8],
+    /// Paquetes y catálogo que trae el medio, si los trae.
+    pub bundle: Option<&'a [u8]>,
+    pub catalog: Option<&'a [u8]>,
+    /// `dirección:puerto` del repositorio.
+    pub repository: &'a [u8],
+    pub tsc_khz: u64,
+    /// Cada conexión usa un puerto distinto.
+    pub connections: u16,
+}
+
+fn endpoint(text: &[u8]) -> Option<Endpoint> {
+    let (address, port) = core::str::from_utf8(text).ok()?.trim().split_once(':')?;
+    let mut parts = address.split('.').map(|p| p.parse::<u8>().ok());
+    let mut server = [0; 4];
+    for byte in &mut server {
+        *byte = parts.next()??;
+    }
+    Some(Endpoint {
+        ip: ADDRESS,
+        gateway: GATEWAY,
+        server,
+        port: port.parse().ok()?,
+    })
+}
+
+macro_rules! say {
+    ($console:expr, $($text:tt)*) => {
+        let _ = writeln!($console, $($text)*);
+    };
+}
+
+impl Installer<'_> {
+    fn ask(&mut self, question: &str) -> String {
+        let _ = write!(self.console, "{question} ");
+        String::from(self.console.line().trim())
+    }
+
+    /// Descarga `path` a `out` y devuelve la longitud del cuerpo, al principio.
+    fn download(&mut self, path: &str, out: &mut [u8]) -> Result<usize, Failure> {
+        let to = endpoint(self.repository).ok_or(Failure::NoRepository)?;
+        let nic = self.nic.as_mut().ok_or(Failure::NoNetwork)?;
+        let khz = self.tsc_khz.max(1);
+        let mut clock = || rdtsc() / khz;
+        self.connections = self.connections.wrapping_add(1);
+        let port = 49152 + (rdtsc() as u16 % 8000) + self.connections;
+        say!(self.console, "Descargando {path}...");
+        let body = net_client::get(nic.as_mut(), &to, port, path, out, &mut clock)
+            .map_err(Failure::Network)?;
+        let length = body.len();
+        out.copy_within(body, 0);
+        Ok(length)
+    }
+
+    /// El catálogo del medio o, si no trae, el del repositorio.
+    fn load_catalog(&mut self) -> Result<(Vec<u8>, Catalog), Failure> {
+        let data = match self.catalog {
+            Some(data) => data.to_vec(),
+            None => {
+                let mut response = alloc::vec![0; CATALOG_BYTES];
+                let length = self.download("/catalog", &mut response)?;
+                response.truncate(length);
+                response
+            }
+        };
+        let catalog = packages::catalog(&data)?;
+        Ok((data, catalog))
+    }
+
+    fn describe(&mut self) {
+        say!(self.console, "\n== Instalador de Nano OS ==");
+        say!(self.console, "Arquitectura: x86_64");
+        say!(self.console, "Dispositivos PCI: {}", self.devices.len());
+        for (index, disk) in self.disks.iter().enumerate() {
+            let mib = disk.sectors() * SECTOR as u64 / (1 << 20);
+            say!(self.console, "Disco {index}: {mib} MiB");
+        }
+        if self.disks.is_empty() {
+            say!(self.console, "No se ha detectado ningún disco compatible.");
+        }
+        match &self.nic {
+            Some(nic) => {
+                let [a, b, c, d, e, f] = nic.mac();
+                say!(
+                    self.console,
+                    "Red: {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x} (IP fija 10.0.2.15)"
+                );
+            }
+            None => {
+                say!(self.console, "Red: no hay ningún adaptador compatible.");
+            }
+        }
+    }
+
+    fn offer(&mut self, catalog: &Catalog) {
+        say!(self.console, "\nMacromódulos:");
+        for found in &catalog.macros {
+            say!(
+                self.console,
+                "  {}: {}",
+                found.name,
+                found.modules.join(" ")
+            );
+        }
+        let single: Vec<&str> = catalog
+            .items
+            .iter()
+            .filter(|i| i.manifest.kind != Kind::Driver)
+            .map(|i| i.manifest.name)
+            .collect();
+        say!(self.console, "Módulos: {}", single.join(" "));
+    }
+
+    /// Reúne los paquetes del plan (del medio o descargados) y los instala.
+    fn install(
+        &mut self,
+        plan: &[&Item],
+        catalog: &[u8],
+        selection: &[&str],
+        disk: usize,
+    ) -> Result<(), Failure> {
+        let wanted: Vec<&Item> = plan.iter().copied().filter(|i| !i.builtin).collect();
+        let model = if wanted.iter().any(|i| i.manifest.name == MODEL_MODULE) {
+            Some(packages::model().ok_or(Failure::MissingModel)?)
+        } else {
+            None
+        };
+        let frames = self.frames.take().ok_or(Failure::NoMemory)?;
+        let result =
+            packages::with_memory(frames, BUNDLE_BYTES + RESPONSE_BYTES, |frames, arena| {
+                let (bundle, response) = arena.split_at_mut(BUNDLE_BYTES);
+                let local = match self.bundle {
+                    Some(data) => packages::all_signed(data)?,
+                    None => Vec::new(),
+                };
+                let mut length = 0;
+                for item in &wanted {
+                    let (name, version) = (item.manifest.name, item.manifest.version);
+                    let fits = |p: &&Package| p.name == name && p.version == version;
+                    let raw = match local.iter().find(fits) {
+                        Some(package) => package.raw,
+                        None => {
+                            let size = self.download(&format!("/{name}.npk"), response)?;
+                            // Exactamente el paquete pedido y con firma válida.
+                            let found = packages::all_signed(&response[..size])?;
+                            match &found[..] {
+                                [one] if fits(&one) => &response[..size],
+                                _ => return Err(Failure::WrongPackage),
+                            }
+                        }
+                    };
+                    bundle
+                        .get_mut(length..length + raw.len())
+                        .ok_or(Failure::TooBig)?
+                        .copy_from_slice(raw);
+                    length += raw.len();
+                    say!(self.console, "NANO install.package name={name}");
+                }
+                let contents = Contents {
+                    bundle: &bundle[..length],
+                    catalog,
+                    profiles: selection.join(" ").into_bytes(),
+                    model: model.unwrap_or_default(),
+                };
+                let disk = self.disks.get_mut(disk).ok_or(Failure::NoDisk)?;
+                packages::write_disk(frames, disk.as_mut(), self.efi, &contents)?;
+                Ok(0)
+            });
+        self.frames = Some(frames);
+        result.map(drop)
+    }
+
+    /// Una vuelta completa de preguntas. `Ok(true)` si se instaló.
+    fn attempt(&mut self) -> Result<bool, Failure> {
+        let (data, catalog) = self.load_catalog()?;
+        self.offer(&catalog);
+        let line = self.ask("\nQué instalar (nombres separados por espacios):");
+        let selection: Vec<&str> = line.split_whitespace().collect();
+        if selection.is_empty() {
+            return Ok(false);
+        }
+        let plan = packages::plan(&catalog, &selection, self.devices)?;
+
+        say!(self.console, "\nPlan:");
+        for item in &plan {
+            let name = item.manifest.name;
+            if item.builtin {
+                if !modules::has(item.manifest) {
+                    return Err(Failure::MissingDriver);
+                }
+                say!(self.console, "  controlador {name} (incluido en el kernel)");
+            } else {
+                say!(self.console, "  módulo {name}");
+            }
+        }
+
+        let answer = self.ask("Disco de destino (número):");
+        let disk = answer
+            .parse()
+            .ok()
+            .filter(|&d| d < self.disks.len())
+            .ok_or(Failure::NoDisk)?;
+        let question = format!("Se escribirá en el disco {disk}. Escribe SI para continuar:");
+        if !self.ask(&question).eq_ignore_ascii_case("si") {
+            say!(self.console, "No se ha escrito nada.");
+            return Ok(false);
+        }
+        self.install(&plan, &data, &selection, disk)?;
+        say!(self.console, "NANO install=ok disk={disk}");
+        Ok(true)
+    }
+
+    pub fn run(mut self) -> ! {
+        self.describe();
+        loop {
+            match self.attempt() {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(failure) => {
+                    say!(self.console, "NANO install=failed {failure:?}");
+                    self.ask("Pulsa Enter para volver a intentarlo.");
+                }
+            }
+        }
+        self.ask("Retira el medio de instalación y pulsa Enter para reiniciar.");
+        say!(self.console, "NANO reboot");
+        // Reinicio por el controlador 8042 y, si no, por el puerto 0xCF9.
+        outb(0x64, 0xFE);
+        let pause = rdtsc() + self.tsc_khz * 500;
+        while rdtsc() < pause {
+            core::hint::spin_loop();
+        }
+        outb(0xCF9, 0x06);
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+}

@@ -4,7 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-mod font;
+pub mod font;
 
 use nano_abi::input::Event;
 

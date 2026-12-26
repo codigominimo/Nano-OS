@@ -1,4 +1,4 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|test|measure|installer|serve|desktop|ai|virt>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt>`.
 
 mod ai_tests;
 mod gui_tests;
@@ -7,6 +7,8 @@ mod install_tests;
 mod net_tests;
 mod png;
 mod qemu;
+mod repo;
+mod setup_tests;
 mod sign;
 mod virt;
 
@@ -60,6 +62,8 @@ struct Media<'a> {
     /// Macromódulo que quitar del disco instalado.
     remove: Option<&'a str>,
     model: Option<Vec<u8>>,
+    /// Repositorio dirección:puerto: el arranque abre el instalador.
+    setup: Option<String>,
 }
 
 struct Artifacts {
@@ -112,6 +116,7 @@ fn build(name: &str, feature: Option<&str>, initrd: Initrd) -> Result<Artifacts,
         install: None,
         remove: None,
         model: None,
+        setup: None,
     };
     build_media(name, feature, media)
 }
@@ -141,6 +146,17 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
     }
     if let Some(packages) = &media.packages {
         files.push((b"PACKAGES   ", packages));
+    }
+    // Los paquetes del medio se eligen con el catálogo de este árbol.
+    let catalog = match media.packages {
+        Some(_) => Some(repo::catalog()?),
+        None => None,
+    };
+    if let Some(catalog) = &catalog {
+        files.push((b"CATALOG    ", catalog));
+    }
+    if let Some(repository) = &media.setup {
+        files.push((b"SETUP      ", repository.as_bytes()));
     }
     if let Some(selection) = media.install {
         files.push((b"INSTALL    ", selection.as_bytes()));
@@ -259,6 +275,7 @@ fn test() -> Result<(), String> {
     inventory()?;
     userland()?;
     install_tests::run()?;
+    setup_tests::run()?;
     net_tests::run()?;
     gui_tests::run()?;
     ai_tests::run()?;
@@ -280,13 +297,20 @@ fn installer(selection: &str) -> Result<PathBuf, String> {
     } else {
         selection
     };
-    if nano_kernel::profile::parse(selection.as_bytes()).is_none() {
-        return Err(format!("macromódulo desconocido en `{selection}`"));
-    }
+    let names: Vec<&str> = selection.split_whitespace().collect();
+    repo::parsed()?
+        .plan(
+            &names,
+            &[],
+            nano_kernel::module::Arch::X86_64,
+            nano_abi::VERSION as u16,
+        )
+        .map_err(|e| format!("selección `{selection}`: {e:?}"))?;
     let media = Media {
         initrd: None,
         packages: Some(bundle(&net_tests::REPOSITORY)?),
         install: Some(selection),
+        setup: None,
         remove: None,
         model: if selection.split_whitespace().any(|s| s == "ai") {
             Some(model()?)
@@ -302,6 +326,7 @@ fn serve() -> Result<(), String> {
     let media = Media {
         initrd: None,
         packages: Some(bundle(&["logger", "httpd"])?),
+        setup: None,
         install: None,
         remove: None,
         model: None,
@@ -317,6 +342,7 @@ fn desktop() -> Result<(), String> {
     let media = Media {
         initrd: None,
         packages: Some(bundle(&["logger", "desktop"])?),
+        setup: None,
         install: None,
         remove: None,
         model: None,
@@ -330,6 +356,7 @@ fn ai() -> Result<(), String> {
     let media = Media {
         initrd: None,
         packages: Some(bundle(&["logger", "storyteller"])?),
+        setup: None,
         install: None,
         remove: None,
         model: Some(model()?),
@@ -543,12 +570,57 @@ fn measure() -> Result<(), String> {
     Ok(())
 }
 
+/// Puerto del repositorio cuando no se indica otro.
+const REPOSITORY_PORT: u16 = 8000;
+
+/// Sirve el repositorio en este equipo hasta que se cierre.
+fn serve_repository() -> Result<(), String> {
+    let directory = repo::generate()?;
+    repo::serve(directory, REPOSITORY_PORT, repo::Log::default())?;
+    println!("http://127.0.0.1:{REPOSITORY_PORT}/catalog (Ctrl+C para cerrar)");
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Abre el instalador en una ventana, con red, repositorio y `build/nano.img`.
+/// El disco solo se crea si no existe.
+fn run_installer() -> Result<(), String> {
+    let directory = repo::generate()?;
+    repo::serve(directory, REPOSITORY_PORT, repo::Log::default())?;
+    let iso = setup_tests::medium("nano-setup", REPOSITORY_PORT, None)?;
+    let disk = root().join("build").join("nano.img");
+    if !disk.exists() {
+        install_tests::blank_disk("nano.img")?;
+    }
+    let args = install_tests::disk_args(&disk, "");
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(setup_tests::NETWORK);
+    qemu::interactive(&iso, &extra, true)
+}
+
+/// Arranca el sistema instalado en `build/nano.img`, sin ISO.
+fn boot_disk() -> Result<(), String> {
+    let disk = root().join("build").join("nano.img");
+    if !disk.exists() {
+        return Err("no hay build/nano.img; instala antes con `cargo xtask run`".into());
+    }
+    let args = install_tests::disk_args(&disk, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = qemu::headless(None, &extra, TIMEOUT)?;
+    print!("{}", run.serial);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let task = env::args().nth(1).unwrap_or_default();
     let result = match task.as_str() {
-        "build" => build("nano", None, Initrd::Programs(&PROGRAMS))
-            .map(|a| println!("{}", a.iso.display())),
-        "run" => build("nano", None, Initrd::Programs(&PROGRAMS))
+        "build" => setup_tests::medium("nano-setup", REPOSITORY_PORT, None)
+            .map(|iso| println!("{}", iso.display())),
+        "run" => run_installer(),
+        "boot" => boot_disk(),
+        "repo" => serve_repository(),
+        "demo" => build("nano", None, Initrd::Programs(&PROGRAMS))
             .and_then(|a| qemu::interactive(&a.iso, &[], false)),
         "test" => test(),
         "measure" => measure(),
@@ -561,7 +633,7 @@ fn main() -> ExitCode {
         "ai" => ai(),
         "virt" => virt::run(&env::args().nth(2).unwrap_or_default()),
         _ => {
-            Err("uso: cargo xtask <build|run|test|measure|installer|serve|desktop|ai|virt>".into())
+            Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt>".into())
         }
     };
     match result {

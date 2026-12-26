@@ -1,0 +1,165 @@
+//! Ciclo completo: la ISO abre el instalador, instala desde el repositorio o
+//! desde el propio medio, y el disco arranca sin conexión.
+
+use crate::install_tests::{blank_disk, disk_args, read};
+use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, net_tests, qemu, repo};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Dirección del anfitrión vista desde la red de usuario de QEMU.
+const HOST: &str = "10.0.2.2";
+
+/// ISO del instalador; con `packages`, no necesita red.
+pub fn medium(name: &str, port: u16, packages: Option<Vec<u8>>) -> Result<PathBuf, String> {
+    let media = Media {
+        initrd: None,
+        packages,
+        install: None,
+        remove: None,
+        model: None,
+        setup: Some(format!("{HOST}:{port}")),
+    };
+    Ok(build_media(name, None, media)?.iso)
+}
+
+/// Red con salida al anfitrión, para llegar al repositorio.
+pub const NETWORK: [&str; 4] = [
+    "-netdev",
+    "user,id=n0",
+    "-device",
+    "virtio-net-pci,netdev=n0",
+];
+
+fn converse(
+    iso: &Path,
+    disk: &Path,
+    network: bool,
+    steps: &[(&str, &str)],
+    reboots: bool,
+) -> Result<String, String> {
+    let args = disk_args(disk, "");
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    if network {
+        extra.extend(NETWORK);
+    }
+    let run = qemu::converse(iso, &extra, steps, reboots, TIMEOUT)?;
+    // Al reiniciar, `-no-reboot` cierra QEMU con 0.
+    if reboots && run.exit_code != Some(0) {
+        return Err(format!("código {:?}:\n{}", run.exit_code, run.serial));
+    }
+    Ok(run.serial)
+}
+
+fn contains(serial: &str, wanted: &[&str]) -> Result<(), String> {
+    match wanted.iter().find(|w| !serial.contains(*w)) {
+        Some(missing) => Err(format!("falta `{missing}`:\n{serial}")),
+        None => Ok(()),
+    }
+}
+
+/// Elegir, confirmar y reiniciar.
+fn answers(selection: &str) -> [(&'static str, &str); 4] {
+    [
+        ("Qué instalar", selection),
+        ("Disco de destino", "0"),
+        ("para continuar:", "SI"),
+        ("pulsa Enter para reiniciar", ""),
+    ]
+}
+
+pub fn run() -> Result<(), String> {
+    let directory = repo::generate()?;
+    let log = repo::Log::default();
+    let port = repo::serve(directory.clone(), 0, log.clone())?;
+    let online = medium("nano-setup-test", port, None)?;
+
+    // Se niega a seguir sin confirmación y no escribe nada.
+    let disk = blank_disk("disk-setup.img")?;
+    let mut refused = answers("server");
+    refused[2].1 = "no";
+    let serial = converse(&online, &disk, true, &refused[..3], false)?;
+    contains(&serial, &["== Instalador de Nano OS ==", "Disco 0: 16 MiB"])?;
+    if read(&disk)?.iter().any(|&b| b != 0) {
+        return Err("se escribió sin confirmación".into());
+    }
+    println!("ok setup::opens-the-installer-and-asks-first");
+
+    log.lock().map_err(|e| e.to_string())?.clear();
+    let serial = converse(&online, &disk, true, &answers("server"), true)?;
+    contains(
+        &serial,
+        &[
+            "Red: ",
+            "controlador virtio-pci (incluido en el kernel)",
+            "controlador virtio-blk (incluido en el kernel)",
+            "controlador virtio-net (incluido en el kernel)",
+            "NANO install.package name=logger",
+            "NANO install.package name=httpd",
+            "NANO install=ok disk=0",
+            "NANO reboot",
+        ],
+    )?;
+    let asked = log.lock().map_err(|e| e.to_string())?.clone();
+    if asked != ["/catalog", "/logger.npk", "/httpd.npk"] {
+        return Err(format!("descargas inesperadas: {asked:?}"));
+    }
+    println!("ok setup::installs-from-the-repository");
+
+    // Sin ISO, sin repositorio y sin salida a la red.
+    let serial = net_tests::serve(&disk, &["logger http 200", "logger http 404"])?;
+    contains(
+        &serial,
+        &["NANO package name=httpd version=0.1.0 signature=ok"],
+    )?;
+    let args = disk_args(&disk, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = qemu::headless(None, &extra, TIMEOUT)?;
+    expect(&run, QEMU_SUCCESS, &["name=httpd sin red", "NANO READY"])?;
+    println!("ok setup::boots-from-disk-offline");
+
+    // Un paquete alterado en el repositorio no llega al disco.
+    let package = directory.join("httpd.npk");
+    let good = fs::read(&package).map_err(|e| e.to_string())?;
+    let mut bad = good.clone();
+    bad[good.len() / 2] ^= 1;
+    fs::write(&package, bad).map_err(|e| e.to_string())?;
+    let blank = blank_disk("disk-setup-altered.img")?;
+    let mut steps = answers("server");
+    steps[3] = ("volver a intentarlo", "");
+    let serial = converse(&online, &blank, true, &steps, false);
+    fs::write(&package, good).map_err(|e| e.to_string())?;
+    contains(
+        &serial?,
+        &[
+            "NANO package.rejected name=httpd reason=Signature",
+            "NANO install=failed RejectedPackage",
+        ],
+    )?;
+    if read(&blank)?.iter().any(|&b| b != 0) {
+        return Err("un paquete alterado llegó al disco".into());
+    }
+    println!("ok setup::rejects-an-altered-download");
+
+    let without = [("volver a intentarlo", "")];
+    let serial = converse(&online, &blank, false, &without, false)?;
+    contains(
+        &serial,
+        &[
+            "Red: no hay ningún adaptador",
+            "NANO install=failed NoNetwork",
+        ],
+    )?;
+    println!("ok setup::reports-missing-network");
+
+    let packages = bundle(&["logger", "beacon"])?;
+    let local = medium("nano-setup-local", port, Some(packages))?;
+    let serial = converse(&local, &blank, false, &answers("monitor"), true)?;
+    contains(&serial, &["NANO install=ok disk=0"])?;
+    let args = disk_args(&blank, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = qemu::headless(None, &extra, TIMEOUT)?;
+    expect(&run, QEMU_SUCCESS, &["NANO READY"])?;
+    contains(&run.serial, &["NANO package name=beacon"])?;
+    println!("ok setup::installs-from-the-medium");
+    Ok(())
+}

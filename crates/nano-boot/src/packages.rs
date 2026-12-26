@@ -1,24 +1,43 @@
 //! Paquetes firmados, instalación y retirada de macromódulos. La clave pública
 //! se fija al compilar.
 
+use crate::Exclusive;
 use crate::serial::Serial;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 use core::fmt::Write;
 use ed25519_dalek::{Signature, VerifyingKey};
+use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::install::{self, Disk, InstallError};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
+use nano_kernel::module::Arch;
+use nano_kernel::net_client::FetchError;
 use nano_kernel::package::{self, Package};
-use nano_kernel::{fat, profile};
+use nano_kernel::{fat, pci};
 
 /// 64 cifras hexadecimales; la pone `xtask`. Sin ella no se acepta ningún paquete.
 const PUBLIC_KEY: Option<&str> = option_env!("NANO_PUBLIC_KEY");
 
 const PACKAGES: &[u8; 11] = b"PACKAGES   ";
 const PROFILES: &[u8; 11] = b"PROFILES   ";
+const CATALOG: &[u8; 11] = b"CATALOG    ";
 const MODEL: &[u8; 11] = b"MODEL      ";
-/// Macromódulo que necesita el modelo.
-const MODEL_PROFILE: &str = "ai";
+/// Módulo que necesita el modelo.
+pub const MODEL_MODULE: &str = "storyteller";
+
+/// El modelo que trae el medio. Se guarda al arrancar.
+static MODEL_DATA: Exclusive<Option<&[u8]>> = Exclusive(UnsafeCell::new(None));
+
+pub fn set_model(model: Option<&'static [u8]>) {
+    // SAFETY: una sola CPU y sin otra referencia viva.
+    unsafe { *MODEL_DATA.0.get() = model };
+}
+
+pub fn model() -> Option<&'static [u8]> {
+    // SAFETY: copia de una referencia compartida.
+    unsafe { *MODEL_DATA.0.get() }
+}
 
 fn public_key() -> Option<VerifyingKey> {
     let text = PUBLIC_KEY?.as_bytes();
@@ -68,13 +87,20 @@ pub fn verify(bundle: &[u8]) -> (Vec<Package<'_>>, usize) {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub enum Failure {
     RejectedPackage,
     NoPackages,
     NoDisk,
     TooBig,
     NoMemory,
     UnknownProfile,
+    BadCatalog,
+    MissingDriver,
+    NoNetwork,
+    NoRepository,
+    Network(#[allow(dead_code)] FetchError),
+    WrongPackage,
+    Plan(#[allow(dead_code)] catalog::Error),
     MissingPackage,
     MissingModel,
     NotInstalled,
@@ -82,40 +108,68 @@ enum Failure {
     Disk(#[allow(dead_code)] InstallError),
 }
 
-/// Contenido del volumen instalado: el lote y los macromódulos.
-struct Contents<'a> {
-    bundle: Vec<u8>,
-    profiles: Vec<u8>,
-    /// Vacío si ningún macromódulo lo usa. Prestado: no cabe en el heap.
-    model: &'a [u8],
+/// Contenido del volumen instalado.
+pub struct Contents<'a> {
+    pub bundle: &'a [u8],
+    /// Catálogo firmado: hace falta para retirar módulos sin conexión.
+    pub catalog: &'a [u8],
+    /// Lo elegido: macromódulos o módulos, separados por espacios.
+    pub profiles: Vec<u8>,
+    /// Vacío si ningún módulo lo usa. Prestado: no cabe en el heap.
+    pub model: &'a [u8],
 }
 
-/// Los paquetes que piden los macromódulos, tomados de un lote verificado.
-fn select<'a>(
+/// Comprueba la firma de un catálogo y lo lee.
+pub fn catalog(data: &[u8]) -> Result<Catalog, Failure> {
+    let (text, signature) = catalog::split_signed(data).ok_or(Failure::BadCatalog)?;
+    let signed = public_key().is_some_and(|key| {
+        key.verify_strict(text, &Signature::from_bytes(signature))
+            .is_ok()
+    });
+    if !signed || !text.starts_with(catalog::HEADER.as_bytes()) {
+        return Err(Failure::BadCatalog);
+    }
+    let text = core::str::from_utf8(text).map_err(|_| Failure::BadCatalog)?;
+    catalog::parse(text).map_err(Failure::Plan)
+}
+
+pub fn plan<'c>(
+    catalog: &'c Catalog,
+    selection: &[&str],
+    devices: &[pci::Device],
+) -> Result<Vec<&'c Item>, Failure> {
+    catalog
+        .plan(selection, devices, Arch::X86_64, nano_abi::VERSION as u16)
+        .map_err(Failure::Plan)
+}
+
+fn names(text: &[u8]) -> Result<Vec<&str>, Failure> {
+    let text = core::str::from_utf8(text).map_err(|_| Failure::UnknownProfile)?;
+    Ok(text.split_whitespace().collect())
+}
+
+/// Los paquetes que pide la selección, tomados de un lote verificado.
+fn select(
     accepted: &[Package],
-    profiles: &[&str],
-    model: Option<&'a [u8]>,
-) -> Result<Contents<'a>, Failure> {
-    let model = if profiles.contains(&MODEL_PROFILE) {
-        model.ok_or(Failure::MissingModel)?
-    } else {
-        &[]
-    };
+    catalog: &Catalog,
+    selection: &[&str],
+) -> Result<(Vec<u8>, bool), Failure> {
     let mut bundle = Vec::new();
-    for name in profile::packages(profiles) {
-        let package = accepted.iter().find(|p| p.name == name);
+    let mut needs_model = false;
+    for item in plan(catalog, selection, &[])?.iter().filter(|i| !i.builtin) {
+        let (name, version) = (item.manifest.name, item.manifest.version);
+        let package = accepted
+            .iter()
+            .find(|p| p.name == name && p.version == version);
         bundle.extend_from_slice(package.ok_or(Failure::MissingPackage)?.raw);
+        needs_model |= name == MODEL_MODULE;
         let _ = writeln!(Serial, "NANO install.package name={name}");
     }
-    Ok(Contents {
-        bundle,
-        profiles: profiles.join(" ").into_bytes(),
-        model,
-    })
+    Ok((bundle, needs_model))
 }
 
 /// Todo o nada: un paquete dudoso aborta antes de tocar el disco.
-fn all_signed(bundle: &[u8]) -> Result<Vec<Package<'_>>, Failure> {
+pub fn all_signed(bundle: &[u8]) -> Result<Vec<Package<'_>>, Failure> {
     match verify(bundle) {
         (accepted, 0) => Ok(accepted),
         _ => Err(Failure::RejectedPackage),
@@ -123,7 +177,7 @@ fn all_signed(bundle: &[u8]) -> Result<Vec<Package<'_>>, Failure> {
 }
 
 /// Reserva marcos contiguos, los presta a `use_it` y los libera.
-fn with_memory(
+pub fn with_memory(
     frames: &mut FrameAllocator,
     bytes: usize,
     use_it: impl FnOnce(&mut FrameAllocator, &mut [u8]) -> Result<usize, Failure>,
@@ -148,7 +202,8 @@ fn with_volume(
 ) -> Result<usize, Failure> {
     let mut files: Vec<fat::File> = Vec::new();
     for (name, data) in [
-        (PACKAGES, contents.bundle.as_slice()),
+        (PACKAGES, contents.bundle),
+        (CATALOG, contents.catalog),
         (PROFILES, contents.profiles.as_slice()),
         (MODEL, contents.model),
     ] {
@@ -163,45 +218,73 @@ fn with_volume(
     })
 }
 
-/// `selection` son nombres de macromódulos, o `*` para todo el lote.
+/// Instala en un disco vacío.
+pub fn write_disk(
+    frames: &mut FrameAllocator,
+    disk: &mut dyn Disk,
+    efi: &[u8],
+    contents: &Contents,
+) -> Result<(), Failure> {
+    with_volume(frames, efi, contents, |volume| {
+        install::install(disk, volume).map_err(Failure::Disk)?;
+        Ok(0)
+    })
+    .map(drop)
+}
+
+/// Instalación sin preguntas. `selection` son macromódulos o módulos, o `*`
+/// para todo el lote.
 fn try_install(
     frames: &mut FrameAllocator,
     disks: &mut [Box<dyn Disk>],
     efi: &[u8],
     bundle: Option<&[u8]>,
-    model: Option<&[u8]>,
+    published: Option<&[u8]>,
     selection: &[u8],
 ) -> Result<usize, Failure> {
     let bundle = bundle.ok_or(Failure::NoPackages)?;
     let accepted = all_signed(bundle)?;
+    let selected;
     let contents = if selection == b"*" {
         Contents {
-            bundle: bundle.to_vec(),
+            bundle,
+            catalog: &[],
             profiles: Vec::new(),
-            model: model.unwrap_or_default(),
+            model: model().unwrap_or_default(),
         }
     } else {
-        let profiles = profile::parse(selection).ok_or(Failure::UnknownProfile)?;
-        select(&accepted, &profiles, model)?
+        let published = published.ok_or(Failure::BadCatalog)?;
+        let names = names(selection)?;
+        let needs_model;
+        (selected, needs_model) = select(&accepted, &catalog(published)?, &names)?;
+        Contents {
+            bundle: &selected,
+            catalog: published,
+            profiles: names.join(" ").into_bytes(),
+            model: if needs_model {
+                model().ok_or(Failure::MissingModel)?
+            } else {
+                &[]
+            },
+        }
     };
     // El primer disco vacío.
-    with_volume(frames, efi, &contents, |volume| {
-        let mut last = Failure::NoDisk;
-        for (index, disk) in disks.iter_mut().enumerate() {
-            match install::install(disk.as_mut(), volume) {
-                Ok(()) => return Ok(index),
-                Err(error) => {
-                    let _ = writeln!(Serial, "NANO install.skipped disk={index} {error:?}");
-                    last = Failure::Disk(error);
-                }
+    let mut last = Failure::NoDisk;
+    for (index, disk) in disks.iter_mut().enumerate() {
+        match write_disk(frames, disk.as_mut(), efi, &contents) {
+            Ok(()) => return Ok(index),
+            Err(Failure::Disk(error)) => {
+                let _ = writeln!(Serial, "NANO install.skipped disk={index} {error:?}");
+                last = Failure::Disk(error);
             }
+            Err(other) => return Err(other),
         }
-        Err(last)
-    })
+    }
+    Err(last)
 }
 
-/// Quita un macromódulo del primer disco instalado. Conserva su kernel y los
-/// paquetes que sigan haciendo falta.
+/// Quita un macromódulo o módulo del primer disco instalado. Conserva su kernel
+/// y los paquetes que sigan haciendo falta.
 fn try_remove(
     frames: &mut FrameAllocator,
     disks: &mut [Box<dyn Disk>],
@@ -221,17 +304,26 @@ fn try_remove(
         disk.read(install::PARTITION_START, old)
             .map_err(|e| Failure::Disk(e.into()))?;
         let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
-        let mut profiles = fat::read(old, PROFILES)
-            .and_then(profile::parse)
-            .ok_or(Failure::UnknownProfile)?;
-        let before = profiles.len();
-        profiles.retain(|p| p.as_bytes() != name.trim_ascii());
-        if profiles.len() == before {
+        let mut selection = names(fat::read(old, PROFILES).ok_or(Failure::UnknownProfile)?)?;
+        let before = selection.len();
+        selection.retain(|p| p.as_bytes() != name.trim_ascii());
+        if selection.len() == before {
             return Err(Failure::UnknownProfile);
         }
+        let published = fat::read(old, CATALOG).ok_or(Failure::BadCatalog)?;
         let bundle = fat::read(old, PACKAGES).ok_or(Failure::NoPackages)?;
-        let model = fat::read(old, MODEL);
-        let contents = select(&all_signed(bundle)?, &profiles, model)?;
+        let (selected, needs_model) =
+            select(&all_signed(bundle)?, &catalog(published)?, &selection)?;
+        let contents = Contents {
+            bundle: &selected,
+            catalog: published,
+            profiles: selection.join(" ").into_bytes(),
+            model: if needs_model {
+                fat::read(old, MODEL).ok_or(Failure::MissingModel)?
+            } else {
+                &[]
+            },
+        };
         with_volume(frames, efi, &contents, |volume| {
             install::rewrite(disk, volume).map_err(Failure::Disk)?;
             Ok(index)
@@ -244,10 +336,10 @@ pub fn install(
     disks: &mut [Box<dyn Disk>],
     efi: &[u8],
     bundle: Option<&[u8]>,
-    model: Option<&[u8]>,
+    catalog: Option<&[u8]>,
     selection: &[u8],
 ) {
-    let _ = match try_install(frames, disks, efi, bundle, model, selection) {
+    let _ = match try_install(frames, disks, efi, bundle, catalog, selection) {
         Ok(index) => writeln!(Serial, "NANO install=ok disk={index}"),
         Err(failure) => writeln!(Serial, "NANO install=failed {failure:?}"),
     };

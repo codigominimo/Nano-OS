@@ -1,0 +1,148 @@
+//! Repositorio de paquetes generado desde este árbol: catálogo firmado a partir
+//! de los manifiestos y un paquete por módulo. El servidor es una herramienta
+//! del equipo anfitrión; el sistema no lleva servidor.
+
+use crate::{compile_program, root, sign};
+use ed25519_dalek::{Signer, SigningKey};
+use nano_kernel::catalog::{self, Catalog};
+use nano_kernel::module::Kind;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+/// Todos los manifiestos, en orden fijo, tras la cabecera.
+fn text() -> Result<String, String> {
+    let mut files = Vec::new();
+    let read_dir =
+        |path: PathBuf| fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()));
+    for entry in read_dir(root().join("crates/modules"))? {
+        files.push(entry.map_err(|e| e.to_string())?.path().join("module.nmf"));
+    }
+    for entry in read_dir(root().join("crates/macro-modules"))? {
+        files.push(entry.map_err(|e| e.to_string())?.path());
+    }
+    files.sort();
+    let mut text = format!("{}\n", catalog::HEADER);
+    for path in files {
+        let part = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Un salto de línea de Windows no cambia el catálogo firmado.
+        text.push_str(&part.replace('\r', ""));
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+pub fn parsed() -> Result<Catalog, String> {
+    catalog::parse(&text()?).map_err(|e| format!("manifiestos: {e:?}"))
+}
+
+fn signed_catalog(key: &SigningKey) -> Result<Vec<u8>, String> {
+    parsed()?;
+    let mut data = text()?.into_bytes();
+    let signature = key.sign(&data).to_bytes();
+    data.extend(signature);
+    Ok(data)
+}
+
+pub fn catalog() -> Result<Vec<u8>, String> {
+    signed_catalog(&sign::key()?)
+}
+
+/// Nombres de los módulos que se distribuyen como paquete.
+pub fn packaged() -> Result<Vec<&'static str>, String> {
+    Ok(parsed()?
+        .items
+        .iter()
+        .filter(|i| i.manifest.kind != Kind::Driver)
+        .map(|i| i.manifest.name)
+        .collect())
+}
+
+/// Genera `build/repo` con el catálogo y los paquetes.
+pub fn generate() -> Result<PathBuf, String> {
+    let key = sign::key()?;
+    let out = root().join("build").join("repo");
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let write = |name: &str, data: &[u8]| {
+        fs::write(out.join(name), data).map_err(|e| format!("{name}: {e}"))
+    };
+    write("catalog", &signed_catalog(&key)?)?;
+    for name in packaged()? {
+        let package = sign::package(&key, name, &compile_program(name)?);
+        write(&format!("{name}.npk"), &package)?;
+    }
+    Ok(out)
+}
+
+/// Rutas pedidas, en orden.
+pub type Log = Arc<Mutex<Vec<String>>>;
+
+fn answer(mut stream: TcpStream, directory: &Path, log: &Log) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request = String::new();
+    reader.read_line(&mut request)?;
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 && line.trim_end() != "" {
+        line.clear();
+    }
+    let path = request.split_whitespace().nth(1).unwrap_or_default();
+    if let Ok(mut log) = log.lock() {
+        log.push(path.into());
+    }
+    let name = path.trim_start_matches('/');
+    // Solo nombres planos: nada fuera del directorio.
+    let plain = !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    let (status, body) = match plain.then(|| fs::read(directory.join(name))) {
+        Some(Ok(body)) => ("200 OK", body),
+        _ => ("404 Not Found", Vec::new()),
+    };
+    write!(
+        stream,
+        "HTTP/1.0 {status}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(&body)
+}
+
+/// Sirve `directory` en 127.0.0.1 mientras viva el proceso. Con puerto 0 elige
+/// uno libre. Devuelve el puerto.
+pub fn serve(directory: PathBuf, port: u16, log: Log) -> Result<u16, String> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            // Un cliente que se corta no detiene el servidor.
+            let _ = answer(stream, &directory, &log);
+        }
+    });
+    Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nano_kernel::module::{Arch, Version};
+
+    #[test]
+    fn every_macro_module_resolves() {
+        let catalog = parsed().unwrap();
+        assert!(catalog.macros.len() >= 4);
+        for found in &catalog.macros {
+            catalog
+                .plan(&[found.name], &[], Arch::X86_64, nano_abi::VERSION as u16)
+                .unwrap();
+        }
+        // `sign::package` firma siempre esta versión.
+        for item in catalog.items.iter().filter(|i| !i.builtin) {
+            assert_eq!(item.manifest.version, Version(0, 1, 0));
+        }
+    }
+}

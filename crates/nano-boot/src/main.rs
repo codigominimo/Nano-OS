@@ -5,9 +5,11 @@
 
 extern crate alloc;
 
+mod console;
 mod cpu;
 mod hardware;
 mod heap;
+mod installer;
 mod intrinsics;
 mod modules;
 mod packages;
@@ -87,6 +89,8 @@ static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
     removal: None,
     display: None,
     model: None,
+    catalog: None,
+    setup: None,
 }));
 
 #[derive(Clone, Copy)]
@@ -107,6 +111,9 @@ struct Handoff {
     removal: Option<&'static [u8]>,
     display: Option<uefi::Display>,
     model: Option<&'static [u8]>,
+    catalog: Option<&'static [u8]>,
+    /// Repositorio; presente en el medio que abre el instalador.
+    setup: Option<&'static [u8]>,
 }
 
 /// Punto de entrada que invoca el firmware.
@@ -140,7 +147,11 @@ pub unsafe extern "efiapi" fn efi_main(
         let initrd = file("\\EFI\\NANO\\INITRD");
         let packages = file("\\EFI\\NANO\\PACKAGES");
         let selection = file("\\EFI\\NANO\\INSTALL");
-        let installer = selection.and_then(|_| file("\\EFI\\BOOT\\BOOTX64.EFI"));
+        let setup = file("\\EFI\\NANO\\SETUP");
+        let installer = selection
+            .or(setup)
+            .and_then(|_| file("\\EFI\\BOOT\\BOOTX64.EFI"));
+        let catalog = file("\\EFI\\NANO\\CATALOG");
         let removal = file("\\EFI\\NANO\\REMOVE");
         let display = uefi::display(services);
         let model = file("\\EFI\\NANO\\MODEL");
@@ -174,6 +185,8 @@ pub unsafe extern "efiapi" fn efi_main(
             removal,
             display,
             model,
+            catalog,
+            setup,
         };
 
         // Pila propia: la del firmware vive en memoria recuperable.
@@ -201,6 +214,7 @@ extern "efiapi" fn run() -> ! {
     cpu::breakpoint();
     let _ = writeln!(Serial, "NANO cpu.exceptions=ok");
 
+    packages::set_model(handoff.model);
     let (mut frames, mut paging) = init_memory(&handoff, regions);
     check_frames(&mut frames);
     check_heap();
@@ -223,6 +237,29 @@ extern "efiapi" fn run() -> ! {
     }
     let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
 
+    // El medio de instalación abre el instalador y nada más.
+    if let (Some(repository), Some(efi)) = (handoff.setup, handoff.installer) {
+        let screen = handoff.display.filter(|d| {
+            let bytes = u64::from(d.stride) * u64::from(d.height) * 4;
+            paging.map_mmio(&mut frames, regions, d.base, bytes).is_ok()
+        });
+        installer::Installer {
+            // SAFETY: la pantalla acaba de mapearse.
+            console: unsafe { console::Console::new(screen) },
+            frames: Some(&mut frames),
+            disks: &mut disks,
+            nic: nics.pop(),
+            devices: &devices,
+            efi,
+            bundle: handoff.packages,
+            catalog: handoff.catalog,
+            repository,
+            tsc_khz: handoff.tsc_khz,
+            connections: 0,
+        }
+        .run();
+    }
+
     // Dirección fija: la de la red de usuario de QEMU. Sin DHCP todavía.
     let service = nics.pop().map(|nic| {
         let _ = writeln!(Serial, "NANO net.ip=10.0.2.15");
@@ -232,13 +269,13 @@ extern "efiapi" fn run() -> ! {
     // Un medio de instalación o mantenimiento no ejecuta programas.
     if let Some(efi) = handoff.installer {
         let bundle = handoff.packages;
-        let model = handoff.model;
+        let catalog = handoff.catalog;
         packages::install(
             &mut frames,
             &mut disks,
             efi,
             bundle,
-            model,
+            catalog,
             handoff.selection,
         );
     } else if let Some(name) = handoff.removal {
