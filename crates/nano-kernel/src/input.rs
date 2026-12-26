@@ -13,23 +13,83 @@ const KEYS: &[u8; 58] =
 const PLAIN: &[u8; 21] = b"1234567890-=[]\\;'`,./";
 const SHIFTED: &[u8; 21] = b"!@#$%^&*()_+{}|:\"~<>?";
 
-/// Aplica Mayús y Bloq Mayús; este último solo afecta a las letras.
-fn shifted(key: u8, shift: bool, caps: bool) -> u8 {
-    if key.is_ascii_lowercase() && shift != caps {
-        return key.to_ascii_uppercase();
-    }
-    match PLAIN.iter().position(|&plain| plain == key) {
-        Some(at) if shift => SHIFTED[at],
-        _ => key,
+/// Distribución del teclado. La española salvo que se compile con
+/// `NANO_KEYBOARD=us`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    Es,
+    Us,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        match option_env!("NANO_KEYBOARD") {
+            Some("us") => Layout::Us,
+            _ => Layout::Es,
+        }
     }
 }
 
+/// Teclas de la distribución española, nombradas por el signo estadounidense de
+/// su posición (`<` es la tecla de más de los teclados europeos): sola, con
+/// Mayús y con AltGr. 0: el signo no es ASCII y no se escribe.
+#[allow(clippy::byte_char_slices, reason = "en columnas se comprueba mejor")]
+const SPANISH: &[[u8; 4]; 22] = &[
+    [b'1', b'1', b'!', b'|'],
+    [b'2', b'2', b'"', b'@'],
+    [b'3', b'3', 0, b'#'],
+    [b'4', b'4', b'$', b'~'],
+    [b'5', b'5', b'%', 0],
+    [b'6', b'6', b'&', 0],
+    [b'7', b'7', b'/', 0],
+    [b'8', b'8', b'(', 0],
+    [b'9', b'9', b')', 0],
+    [b'0', b'0', b'=', 0],
+    [b'-', b'\'', b'?', 0],
+    [b'=', 0, 0, 0],
+    [b'[', b'`', b'^', b'['],
+    [b']', b'+', b'*', b']'],
+    [b';', 0, 0, 0],
+    [b'\'', 0, 0, b'{'],
+    [b'`', 0, 0, b'\\'],
+    [b'\\', 0, 0, b'}'],
+    [b',', b',', b';', 0],
+    [b'.', b'.', b':', 0],
+    [b'/', b'-', b'_', 0],
+    [b'<', b'<', b'>', 0],
+];
+
+/// Mayús, Bloq Mayús (solo letras) y AltGr sobre la tecla `key`; 0 si esa
+/// combinación no da ningún signo.
+fn typed(layout: Layout, key: u8, shift: bool, caps: bool, altgr: bool) -> u8 {
+    let altgr = altgr && layout == Layout::Es;
+    if key.is_ascii_lowercase() {
+        return match shift != caps {
+            _ if altgr => 0,
+            true => key.to_ascii_uppercase(),
+            false => key,
+        };
+    }
+    match layout {
+        Layout::Es => match SPANISH.iter().find(|entry| entry[0] == key) {
+            Some(entry) => entry[if altgr { 3 } else { 1 + usize::from(shift) }],
+            None if altgr => 0,
+            None => key,
+        },
+        Layout::Us => match PLAIN.iter().position(|&plain| plain == key) {
+            Some(at) if shift => SHIFTED[at],
+            _ => key,
+        },
+    }
+}
 #[derive(Default)]
 pub struct Decoder {
     extended: bool,
     /// Mayús izquierda (bit 0) y derecha (bit 1) pulsadas.
     shift: u8,
     caps: bool,
+    altgr: bool,
+    layout: Layout,
     packet: [u8; 3],
     received: usize,
 }
@@ -42,6 +102,12 @@ impl Decoder {
             return None;
         }
         if core::mem::take(&mut self.extended) {
+            // Alt derecha.
+            match code {
+                0x38 => self.altgr = true,
+                0xB8 => self.altgr = false,
+                _ => {}
+            }
             return None;
         }
         match code {
@@ -52,8 +118,15 @@ impl Decoder {
             0x3A => self.caps = !self.caps,
             _ => {}
         }
-        let key = *KEYS.get(usize::from(code))?;
-        (key != 0).then(|| Event::Key(shifted(key, self.shift != 0, self.caps)))
+        let key = match code {
+            0x56 if self.layout == Layout::Es => b'<',
+            _ => *KEYS.get(usize::from(code))?,
+        };
+        if key == 0 {
+            return None;
+        }
+        let key = typed(self.layout, key, self.shift != 0, self.caps, self.altgr);
+        (key != 0).then_some(Event::Key(key))
     }
 
     /// Paquetes de tres bytes. El primero siempre tiene el bit 3.
@@ -92,6 +165,7 @@ pub struct Hid {
     /// Teclas del informe anterior: una tecla mantenida no se repite.
     held: [u8; 6],
     caps: bool,
+    layout: Layout,
 }
 
 impl Hid {
@@ -106,15 +180,25 @@ impl Hid {
         }
         // Bits 1 y 5 de los modificadores: Mayús izquierda y derecha.
         let shift = report[0] & 0x22 != 0;
+        // Bit 6: Alt derecha.
+        let altgr = report[0] & 0x40 != 0;
         for &usage in keys.iter().filter(|u| !self.held.contains(u)) {
             if usage == 0x39 {
                 self.caps = !self.caps;
             }
-            let key = usage
-                .checked_sub(4)
-                .and_then(|i| USAGES.get(usize::from(i)));
-            if let Some(&key) = key.filter(|&&k| k != 0) {
-                event(Event::Key(shifted(key, shift, self.caps)));
+            let key = match usage {
+                // Las dos teclas que no tiene un teclado estadounidense.
+                0x32 if self.layout == Layout::Es => Some(b'\\'),
+                0x64 if self.layout == Layout::Es => Some(b'<'),
+                _ => usage
+                    .checked_sub(4)
+                    .and_then(|i| USAGES.get(usize::from(i)).copied()),
+            };
+            if let Some(key) = key.filter(|&k| k != 0) {
+                let key = typed(self.layout, key, shift, self.caps, altgr);
+                if key != 0 {
+                    event(Event::Key(key));
+                }
             }
         }
         self.held.copy_from_slice(keys);
@@ -188,7 +272,10 @@ mod tests {
 
     #[test]
     fn hid_reports_become_events_once() {
-        let mut hid = Hid::default();
+        let mut hid = Hid {
+            layout: Layout::Us,
+            ..Hid::default()
+        };
         let mut keys = alloc::vec::Vec::new();
         for report in [
             [0, 0, 0x04, 0, 0, 0, 0, 0],
@@ -214,12 +301,18 @@ mod tests {
 
     #[test]
     fn shift_and_caps_lock() {
-        let mut d = Decoder::default();
+        let mut d = Decoder {
+            layout: Layout::Us,
+            ..Decoder::default()
+        };
         // Mayús+a, Mayús+2, soltar, Bloq Mayús, a, 2.
         let codes = [0x2A, 0x1E, 0x03, 0xAA, 0x3A, 0xBA, 0x1E, 0x03];
         let typed: alloc::vec::Vec<_> = codes.iter().filter_map(|&c| d.keyboard(c)).collect();
         assert_eq!(typed, (*b"A@A2").map(Event::Key));
-        let mut hid = Hid::default();
+        let mut hid = Hid {
+            layout: Layout::Us,
+            ..Hid::default()
+        };
         let mut keys = alloc::vec::Vec::new();
         for (modifiers, usage) in [(0x02, 0x04), (0x20, 0x33), (0, 0x39), (0x02, 0x04)] {
             hid.keyboard(&[modifiers, 0, usage, 0, 0, 0, 0, 0], |e| keys.push(e));
@@ -228,8 +321,40 @@ mod tests {
     }
 
     #[test]
+    fn spanish_layout() {
+        let mut d = Decoder {
+            layout: Layout::Es,
+            ..Decoder::default()
+        };
+        // -, Mayús+7, Mayús+., la tecla de más, AltGr+2, soltar y 2; la ñ.
+        let codes = [
+            0x35, 0x2A, 0x08, 0x34, 0xAA, 0x56, 0xE0, 0x38, 0x03, 0xE0, 0xB8, 0x03, 0x27,
+        ];
+        let typed: alloc::vec::Vec<_> = codes.iter().filter_map(|&c| d.keyboard(c)).collect();
+        assert_eq!(typed, (*b"-/:<@2").map(Event::Key));
+        let mut hid = Hid {
+            layout: Layout::Es,
+            ..Hid::default()
+        };
+        let mut keys = alloc::vec::Vec::new();
+        for (modifiers, usage) in [
+            (0, 0x38),
+            (0x40, 0x2F),
+            (0x02, 0x30),
+            (0, 0x33),
+            (0x40, 0x32),
+        ] {
+            hid.keyboard(&[modifiers, 0, usage, 0, 0, 0, 0, 0], |e| keys.push(e));
+        }
+        assert_eq!(keys, (*b"-[*}").map(Event::Key));
+    }
+
+    #[test]
     fn decodes_keys() {
-        let mut d = Decoder::default();
+        let mut d = Decoder {
+            layout: Layout::Us,
+            ..Decoder::default()
+        };
         for (code, key) in [
             (0x23, b'h'),
             (0x39, b' '),
@@ -247,7 +372,10 @@ mod tests {
 
     #[test]
     fn decodes_mouse_packets_and_resynchronizes() {
-        let mut d = Decoder::default();
+        let mut d = Decoder {
+            layout: Layout::Us,
+            ..Decoder::default()
+        };
         assert_eq!(d.mouse(0), None, "no es un primer byte");
         assert_eq!(d.mouse(0x29), None);
         assert_eq!(d.mouse(5), None);

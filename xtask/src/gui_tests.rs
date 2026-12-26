@@ -294,7 +294,17 @@ fn usb_installer() -> Result<(), String> {
             let mut monitor = Monitor::connect(port)?;
             thread::sleep(Duration::from_secs(5));
             // Las mayúsculas se escriben y se borran antes de contestar.
-            let shifted = ["shift-x", "shift-q", "backspace", "backspace"];
+            // Y dos signos de la distribución española.
+            let shifted = [
+                "shift-x",
+                "shift-q",
+                "backspace",
+                "backspace",
+                "shift-7",
+                "alt_r-2",
+                "backspace",
+                "backspace",
+            ];
             for key in shifted
                 .into_iter()
                 .chain(["s", "e", "r", "v", "e", "r", "ret"])
@@ -306,8 +316,8 @@ fn usb_installer() -> Result<(), String> {
             Ok(())
         },
     )?;
-    if !serial.contains("XQ") {
-        return Err(format!("sin mayúsculas en el eco:\n{serial}"));
+    if !serial.contains("XQ") || !serial.contains("/@") {
+        return Err(format!("sin mayúsculas o signos en el eco:\n{serial}"));
     }
     println!("ok gui::installer-answers-from-usb");
     Ok(())
