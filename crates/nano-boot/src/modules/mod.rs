@@ -1,5 +1,8 @@
 //! Catálogo de módulos de esta plataforma y lo que se les presta.
 
+mod card;
+mod intel_net;
+mod realtek_net;
 mod virtio_net;
 mod virtio_pci;
 mod virtio_rng;
@@ -46,6 +49,8 @@ pub fn has(wanted: &Manifest) -> bool {
         &virtio_pci::MANIFEST,
         &virtio_rng::MANIFEST,
         &virtio_net::MANIFEST,
+        &intel_net::MANIFEST,
+        &realtek_net::MANIFEST,
     ]
     .iter()
     .any(|m| m.name == wanted.name && m.version == wanted.version)
@@ -66,6 +71,14 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) -> Summary {
         Entry {
             manifest: &virtio_net::MANIFEST,
             load: virtio_net::load,
+        },
+        Entry {
+            manifest: &intel_net::MANIFEST,
+            load: intel_net::load,
+        },
+        Entry {
+            manifest: &realtek_net::MANIFEST,
+            load: realtek_net::load,
         },
     ];
 

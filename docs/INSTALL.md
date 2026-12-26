@@ -85,13 +85,21 @@ Ninguno se ha probado en hardware real. En un equipo con disco, el instalador es
 
 ## Qué incluye la ISO base
 
-Kernel, los controladores virtio de bus, red y aleatoriedad, consola (serie y pantalla), teclado PS/2, detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
+Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red Intel y Realtek, consola (serie y pantalla), teclado PS/2, detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
+
+| Red en la ISO | Tarjetas | Probado en |
+| --- | --- | --- |
+| `virtio-net` | máquinas virtuales | QEMU |
+| `intel-net` | e1000 y e1000e (incluidas I217, I218 e I219), 82576, I210, I350, I225 e I226 | QEMU: `e1000`, `e1000e`, `igb` |
+| `realtek-net` | 8139C+, 8168/8111, 8125 y 8126 | QEMU: `rtl8139` |
+
+Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han probado**: QEMU no las emula. Con varias tarjetas se usa la primera que consigue dirección; sin cable, cada una retrasa el arranque unos segundos.
 
 ## Lo que todavía no hace
 
 - **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- La única red es virtio, así que en un PC real todavía no puede descargar nada. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe.
+- No hay Wi-Fi ni adaptadores de red USB, y el teclado y el ratón USB aún no funcionan. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.

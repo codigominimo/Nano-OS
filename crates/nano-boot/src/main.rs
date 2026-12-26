@@ -249,10 +249,15 @@ extern "efiapi" fn run() -> ! {
     }
     let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
 
-    let mut nic = nics.pop();
-    let network = nic
-        .as_mut()
-        .and_then(|nic| configure(nic.as_mut(), handoff.tsc_khz));
+    // Con varias tarjetas, la primera que consigue dirección.
+    let (mut nic, mut network) = (None, None);
+    while let Some(mut card) = nics.pop() {
+        network = configure(card.as_mut(), handoff.tsc_khz);
+        nic = Some(card);
+        if network.is_some() {
+            break;
+        }
+    }
     // El medio de instalación abre el instalador y nada más.
     if let (Some(repository), Some(efi)) = (handoff.setup, handoff.installer) {
         let screen = handoff.display.filter(|d| {

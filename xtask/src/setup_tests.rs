@@ -195,5 +195,31 @@ pub fn run() -> Result<(), String> {
     expect(&run, QEMU_SUCCESS, &["NANO READY"])?;
     contains(&run.serial, &["NANO package name=beacon"])?;
     println!("ok setup::installs-from-the-medium");
+
+    // Las tarjetas Intel y Realtek que sabe emular QEMU.
+    for (model, module) in [
+        ("e1000", "intel-net"),
+        ("e1000e", "intel-net"),
+        ("igb", "intel-net"),
+        ("rtl8139", "realtek-net"),
+    ] {
+        let disk = blank_disk("disk-nic.img")?;
+        let args = disk_args(&disk, "");
+        let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let device = format!("{model},netdev=n0");
+        extra.extend([NETWORK[0], NETWORK[1], NETWORK[2], &device]);
+        let run = qemu::converse(&online, &extra, &answers("server"), true, TIMEOUT)?;
+        let active = format!("NANO module.{module}=active devices=1");
+        contains(
+            &run.serial,
+            &[
+                &active,
+                "NANO net.ip=10.0.2.15 source=dhcp",
+                "NANO install=ok disk=0",
+            ],
+        )
+        .map_err(|e| format!("{model}: {e}"))?;
+        println!("ok setup::installs-over-{model}");
+    }
     Ok(())
 }

@@ -131,8 +131,7 @@ impl Bus for Kernel<'_> {
 }
 
 /// Activa memoria y DMA y devuelve la dirección de la BAR de memoria `index`.
-pub fn memory_bar(kernel: &mut Kernel, device: pci::Device, index: u8) -> Option<u64> {
-    use pci::ConfigSpace;
+pub fn memory_bar(kernel: &mut impl Bus, device: pci::Device, index: u8) -> Option<u64> {
     let offset = 0x10 + index * 4;
     let mut read = |at| kernel.read(device.bus, device.device, device.function, at);
     let low = read(offset);
