@@ -128,16 +128,24 @@ fn write_checked(disk: &mut dyn Disk, sector: u64, data: &[u8]) -> Result<(), In
     Ok(())
 }
 
-/// Crea la tabla de particiones y copia `volume` (FAT) en la partición EFI.
-pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
+/// ¿Se puede instalar en `disk` un volumen de `bytes`? No escribe nada.
+pub fn check(disk: &mut dyn Disk, bytes: usize) -> Result<(), InstallError> {
     let total = disk.sectors();
-    let sectors = volume.len().div_ceil(SECTOR) as u64;
+    let sectors = bytes.div_ceil(SECTOR) as u64;
     if total < PARTITION_START + sectors + GUARD {
         return Err(InstallError::TooSmall);
     }
     if !is_blank(disk, 0, GUARD)? || !is_blank(disk, total - GUARD, GUARD)? {
         return Err(InstallError::NotEmpty);
     }
+    Ok(())
+}
+
+/// Crea la tabla de particiones y copia `volume` (FAT) en la partición EFI.
+pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
+    check(disk, volume.len())?;
+    let total = disk.sectors();
+    let sectors = volume.len().div_ceil(SECTOR) as u64;
 
     // Las tablas van al final: un corte antes deja el disco «vacío».
     write_checked(disk, PARTITION_START, volume)?;

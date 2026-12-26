@@ -1,8 +1,9 @@
-//! Instalación en un disco vacío del volumen del que se arrancó, si lleva la
-//! marca `EFI/NANO/INSTALL`. Lo instalado no la lleva.
+//! Instalador por el puerto serie, si el volumen del que se arrancó lleva la
+//! marca `EFI/NANO/INSTALL`: se elige un disco vacío y se confirma. Lo
+//! instalado no lleva la marca.
 
 use crate::devices::Platform;
-use crate::{arch, println};
+use crate::{Serial, arch, println};
 use core::fmt::Write;
 use nano_driver::Block;
 use nano_kernel::fat;
@@ -48,7 +49,43 @@ fn clean(platform: &mut Platform, source: &[u8]) -> Option<&'static [u8]> {
     Some(volume)
 }
 
-/// Escribe en el primer disco vacío; los que tengan datos no se tocan.
+/// Una línea del puerto serie, con eco y borrado; los signos que no sean ASCII
+/// imprimible se ignoran. Espera lo que haga falta.
+fn line(buffer: &mut [u8; 16]) -> &str {
+    let mut length = 0;
+    loop {
+        let Some(byte) = arch::get() else {
+            core::hint::spin_loop();
+            continue;
+        };
+        match byte {
+            b'\r' => break,
+            // El salto que sigue a un retorno no es otra respuesta.
+            b'\n' if length > 0 => break,
+            8 | 127 if length > 0 => {
+                length -= 1;
+                [8, b' ', 8].into_iter().for_each(arch::put);
+            }
+            b' '..=b'~' if length < buffer.len() => {
+                buffer[length] = byte;
+                length += 1;
+                arch::put(byte);
+            }
+            _ => {}
+        }
+    }
+    arch::put(b'\n');
+    core::str::from_utf8(&buffer[..length]).unwrap_or_default()
+}
+
+fn ask<'a>(question: core::fmt::Arguments, buffer: &'a mut [u8; 16]) -> &'a str {
+    // Lo tecleado antes de preguntar no cuenta.
+    while arch::get().is_some() {}
+    let _ = write!(Serial, "{question} ");
+    line(buffer).trim()
+}
+
+/// Enseña los discos, pregunta y escribe. Sin un «SI» no se toca nada.
 pub fn install(platform: &mut Platform, source: &[u8]) {
     if fat::read(source, b"INSTALL    ").is_none() {
         return;
@@ -57,14 +94,40 @@ pub fn install(platform: &mut Platform, source: &[u8]) {
         println!("NANO install=failed volumen de arranque incompleto");
         return;
     };
+    let mut usable = false;
     for (index, block) in platform.disks.iter().enumerate() {
-        match install::install(&mut External(block), volume) {
+        let mib = block.sectors / 2048;
+        match install::check(&mut External(block), volume.len()) {
             Ok(()) => {
-                println!("NANO install=ok disk={index}");
-                return;
+                println!("  disco {index}: {mib} MiB, vacío");
+                usable = true;
             }
             Err(error) => println!("NANO install.skipped disk={index} {error:?}"),
         }
     }
-    println!("NANO install=failed sin disco vacío");
+    if !usable {
+        println!("NANO install=failed sin disco vacío");
+        return;
+    }
+    let mut buffer = [0; 16];
+    let chosen = ask(format_args!("Disco de destino (número):"), &mut buffer)
+        .parse::<usize>()
+        .ok();
+    let Some((index, block)) = chosen.and_then(|i| Some((i, platform.disks.get(i)?))) else {
+        println!("No se ha escrito nada.");
+        return;
+    };
+    if let Err(error) = install::check(&mut External(block), volume.len()) {
+        println!("Ese disco no sirve ({error:?}). No se ha escrito nada.");
+        return;
+    }
+    let question = format_args!("Se escribirá en el disco {index}. Escribe SI para continuar:");
+    if !ask(question, &mut buffer).eq_ignore_ascii_case("si") {
+        println!("No se ha escrito nada.");
+        return;
+    }
+    match install::install(&mut External(block), volume) {
+        Ok(()) => println!("NANO install=ok disk={index}"),
+        Err(error) => println!("NANO install=failed {error:?}"),
+    }
 }

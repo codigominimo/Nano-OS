@@ -92,7 +92,16 @@ fn read8(address: u64) -> u8 {
     unsafe { (address as *const u8).read_volatile() }
 }
 
-pub fn init_console() {}
+pub fn init_console() {
+    // Cola de entrada con umbral de 14: con menos se pierde lo que llega seguido.
+    // SAFETY: registro de control de la cola de la UART.
+    unsafe { ((UART + 2) as *mut u8).write_volatile(0xC1) };
+}
+
+pub fn get() -> Option<u8> {
+    // LSR.DR: hay un byte.
+    (read8(UART + 5) & 1 != 0).then(|| read8(UART))
+}
 
 pub fn put(byte: u8) {
     while read8(UART + 5) & (1 << 5) == 0 {}

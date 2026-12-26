@@ -119,7 +119,12 @@ pub fn media(name: &str, repository: &str) -> Result<(), String> {
 }
 
 /// QEMU con su firmware UEFI, arrancando de `disk`.
-fn uefi_run(machine: &Machine, disk: &Path, extra: &[&str]) -> Result<qemu::Run, String> {
+fn uefi_run(
+    machine: &Machine,
+    disk: &Path,
+    extra: &[&str],
+    steps: &[(&str, &str)],
+) -> Result<qemu::Run, String> {
     let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
     let mut args = machine.args.to_vec();
     // Sin ACPI, el firmware publica el árbol de dispositivos.
@@ -131,7 +136,7 @@ fn uefi_run(machine: &Machine, disk: &Path, extra: &[&str]) -> Result<qemu::Run,
         "arm64" => ["edk2-aarch64-code.fd", "edk2-arm-vars.fd"],
         _ => ["edk2-riscv-code.fd", "edk2-riscv-vars.fd"],
     };
-    qemu::firmware(machine.qemu, &args, code, TIMEOUT)
+    qemu::firmware(machine.qemu, &args, code, steps, TIMEOUT)
 }
 
 /// Desde un disco de arranque con la marca de instalar, escribe otro vacío y
@@ -170,7 +175,25 @@ fn installs(machine: &Machine) -> Result<(), String> {
         "virtio-blk-pci,drive=d0",
     ];
     let blank = [&disks[..], &network].concat();
-    let run = uefi_run(machine, &source, &blank)?;
+    const DISK: &str = "Disco de destino";
+    const CONFIRM: &str = "Escribe SI para continuar:";
+    let empty = vec![0; 16 << 20];
+    // Elegir el disco con datos o no confirmar no escribe en ninguno.
+    for steps in [&[(DISK, "1")][..], &[(DISK, "2"), (CONFIRM, "no")]] {
+        let run = uefi_run(machine, &source, &blank, steps)?;
+        expect(
+            &run,
+            QEMU_SUCCESS,
+            &["No se ha escrito nada.", "NANO READY"],
+        )
+        .map_err(|e| format!("{} negarse: {e}", machine.name))?;
+        if fs::read(&target).map_err(|e| e.to_string())? != empty {
+            return Err(format!("{}: se escribió sin confirmar", machine.name));
+        }
+    }
+    println!("ok {}::writes-nothing-without-confirmation", machine.name);
+
+    let run = uefi_run(machine, &source, &blank, &[(DISK, "2"), (CONFIRM, "SI")])?;
     for wanted in [
         "NANO install.skipped disk=1 NotEmpty",
         "NANO install=ok disk=2",
@@ -183,7 +206,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::installs-to-empty-disk", machine.name);
 
-    let run = uefi_run(machine, &target, &network)?;
+    let run = uefi_run(machine, &target, &network, &[])?;
     expect(
         &run,
         QEMU_SUCCESS,
@@ -203,7 +226,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
 /// Arranca desde el firmware UEFI de QEMU, sin `-kernel`.
 fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
     let disk = uefi_disk(machine, &[])?;
-    let run = uefi_run(machine, &disk, &[])?;
+    let run = uefi_run(machine, &disk, &[], &[])?;
     expect(
         &run,
         QEMU_SUCCESS,
@@ -213,7 +236,7 @@ fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
     println!("ok {}::boots-from-uefi", machine.name);
     // Las placas ARM64 suelen entregar el control en EL2.
     if machine.name == "arm64" {
-        let run = uefi_run(machine, &disk, &["-machine", "virtualization=on"])?;
+        let run = uefi_run(machine, &disk, &["-machine", "virtualization=on"], &[])?;
         expect(
             &run,
             QEMU_SUCCESS,

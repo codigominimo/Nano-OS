@@ -55,6 +55,7 @@ pub fn firmware(
     qemu: &str,
     args: &[&str],
     [code, vars]: [&str; 2],
+    steps: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<Run, String> {
     let program = sibling(qemu)?;
@@ -74,7 +75,11 @@ pub fn firmware(
         .args(["-nic", "none", "-no-reboot", "-serial", "stdio"])
         .args(["-drive", &pflash(0, &share.join(code), ",readonly=on")])
         .args(["-drive", &pflash(1, &copy, "")]);
-    collect(command, timeout)
+    if steps.is_empty() {
+        collect(command, timeout)
+    } else {
+        dialogue(command, steps, true, timeout)
+    }
 }
 
 fn find_firmware(qemu: &Path) -> Result<PathBuf, String> {
@@ -206,8 +211,16 @@ pub fn converse(
     exits: bool,
     timeout: Duration,
 ) -> Result<Run, String> {
+    dialogue(uefi(Some(iso), extra)?, steps, exits, timeout)
+}
+
+fn dialogue(
+    mut command: Command,
+    steps: &[(&str, &str)],
+    exits: bool,
+    timeout: Duration,
+) -> Result<Run, String> {
     let start = Instant::now();
-    let mut command = uefi(Some(iso), extra)?;
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command
         .spawn()

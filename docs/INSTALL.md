@@ -40,7 +40,7 @@ La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; 
 
 ## ARM64 y RISC-V
 
-Genera un disco que arranca por UEFI e instala **sin preguntar** en el primer disco vacío; los discos con datos no se tocan. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
+Genera un disco que arranca por UEFI y abre un instalador **por el puerto serie**: enseña los discos vacíos, pide el número y después `SI`. Los discos con datos no se tocan, y sin respuesta el arranque se queda esperando. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
 
 ```powershell
 cargo xtask virt arm64 media 10.0.2.2:8000

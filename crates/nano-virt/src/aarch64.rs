@@ -108,6 +108,11 @@ fn read32(address: u64) -> u32 {
 
 pub fn init_console() {}
 
+pub fn get() -> Option<u8> {
+    // FR.RXFE: nada que leer.
+    (read32(UART + 0x18) & (1 << 4) == 0).then(|| read32(UART) as u8)
+}
+
 pub fn put(byte: u8) {
     while read32(UART + 0x18) & (1 << 5) != 0 {}
     write32(UART, u32::from(byte));
