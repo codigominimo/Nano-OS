@@ -221,11 +221,14 @@ pub fn run() -> Result<(), String> {
     // Primero con el teclado y el ratón PS/2 y después con los USB.
     let usb = [
         "-device",
-        "qemu-xhci",
+        "qemu-xhci,id=xhci",
         "-device",
-        "usb-kbd",
+        "usb-hub,bus=xhci.0,port=1",
+        // Uno detrás del concentrador y otro directo.
         "-device",
-        "usb-mouse",
+        "usb-kbd,bus=xhci.0,port=1.1",
+        "-device",
+        "usb-mouse,bus=xhci.0,port=2",
     ];
     for (name, devices, loaded) in [
         ("window-keyboard-and-mouse", &[][..], "NANO modules"),

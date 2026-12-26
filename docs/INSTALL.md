@@ -55,7 +55,7 @@ Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure B
    cargo xtask repo --lan
    ```
 
-4. Arranca el PC desde la memoria (menú de arranque del firmware, entrada UEFI), sin concentradores USB de por medio.
+4. Arranca el PC desde la memoria (menú de arranque del firmware, entrada UEFI), mejor sin concentradores USB de por medio (solo se han probado en QEMU).
 
 **Primera prueba, sin escribir nada:** llega hasta la lista de discos y apaga antes de confirmar. Anota qué red, teclado y discos aparecen.
 
@@ -106,7 +106,7 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento
 | `ahci` | discos SATA | QEMU |
 | `nvme` | SSD NVMe (primer espacio de nombres, bloques de 512 bytes) | QEMU |
 | `sdhci` | tarjetas SD y eMMC en controladores SDHCI (primera ranura; el arranque desde ellas depende del firmware) | QEMU |
-| `usb-storage` | discos y memorias USB (conectados al encender y directamente a un puerto xHCI; sectores de 512 bytes, hasta 2 TiB) | QEMU |
+| `usb-storage` | discos y memorias USB (conectados al encender a un puerto xHCI o a un concentrador; sectores de 512 bytes, hasta 2 TiB) | QEMU |
 
 Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
 
@@ -126,7 +126,7 @@ Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han pro
 
 `usb-input` maneja el controlador xHCI (USB 2 y 3) y los teclados y ratones con protocolo de arranque. Probado en QEMU, no en hardware real.
 
-Solo ve lo conectado al encender y **directamente a un puerto**: no hay concentradores (incluidos los de algunos monitores, teclados o cajas) ni conexión en caliente. La distribución del teclado (PS/2 y USB) es la estadounidense, con Mayús y Bloq Mayús; no hay teclas muertas, AltGr ni letras fuera de ASCII.
+Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinco niveles); no hay conexión en caliente. De los concentradores solo se ha probado el de QEMU (USB 1.1): los de USB 2 y 3 están sin probar. La distribución del teclado (PS/2 y USB) es la estadounidense, con Mayús y Bloq Mayús; no hay teclas muertas, AltGr ni letras fuera de ASCII.
 
 ## Lo que todavía no hace
 

@@ -209,6 +209,27 @@ struct Controller {
     tsc_khz: u64,
 }
 
+/// Dónde cuelga un dispositivo.
+#[derive(Clone, Copy)]
+struct Place {
+    /// Puerto raíz, desde cero.
+    port: u32,
+    /// Cuatro bits de puerto por cada concentrador atravesado.
+    route: u32,
+    depth: u32,
+    speed: u32,
+    /// Traductor de un concentrador rápido: ranura y puerto.
+    tt: u32,
+}
+
+/// Concentrador ya configurado.
+struct Hub {
+    slot: u32,
+    ring: Ring,
+    input: u64,
+    data: u64,
+}
+
 struct Completion {
     kind: u32,
     code: u32,
@@ -394,13 +415,109 @@ impl Controller {
         (state & ENABLED != 0).then_some(state >> 10 & 0xF)
     }
 
-    /// Da dirección al dispositivo de `port` y prepara sus teclados y ratones.
-    fn attach(
+    /// Enciende los puertos de un concentrador y atiende lo que cuelgue.
+    fn hub(
         &mut self,
         platform: &mut Platform,
-        port: u32,
-        speed: u32,
+        mut hub: Hub,
+        place: Place,
     ) -> Result<(), &'static str> {
+        /// Peticiones de puerto y sus características.
+        const SET: u8 = 3;
+        const CLEAR: u8 = 1;
+        const POWER_PORT: u8 = 8;
+        const RESET_PORT: u8 = 4;
+        const RESET_DONE: u8 = 20;
+        let tsc_khz = self.tsc_khz;
+        let Hub {
+            slot, input, data, ..
+        } = hub;
+        let byte = |at: u64| {
+            // SAFETY: `at < 4096`, dentro del marco de datos.
+            unsafe { read_volatile((data + at) as *const u8) }
+        };
+        let superspeed = place.speed >= 4;
+        let descriptor = [0xA0, 6, 0, if superspeed { 0x2A } else { 0x29 }];
+        self.control(slot, &mut hub.ring, descriptor, 0, data, 8)?;
+        // Un nibble de ruta por nivel: no caben más de 15 puertos.
+        let ports = u32::from(byte(2)).min(15);
+        let power_ms = u64::from(byte(5)) * 2;
+
+        // El controlador necesita saber que la ranura es un concentrador.
+        let slot_context = input + self.context;
+        set(input + 4, 1);
+        set(slot_context, get(slot_context) | 1 << 26);
+        set(slot_context + 4, get(slot_context + 4) | ports << 24);
+        self.order(input, CONFIGURE_ENDPOINT << 10 | slot << 24)?;
+        if superspeed {
+            let depth = [0x20, 12, place.depth as u8, 0];
+            self.control(slot, &mut hub.ring, depth, 0, 0, 0)?;
+        }
+        let _ = writeln!(Serial, "NANO usb.hub ports={ports} port={}", place.port + 1);
+
+        let request = |code, feature| [0x23, code, feature, 0];
+        for port in 1..=ports {
+            let power = request(SET, POWER_PORT);
+            self.control(slot, &mut hub.ring, power, port as u16, 0, 0)?;
+        }
+        settle(tsc_khz, power_ms + 200, || false);
+        for port in 1..=ports {
+            let index = port as u16;
+            let status = [0xA3, 0, 0, 0];
+            self.control(slot, &mut hub.ring, status, index, data, 4)?;
+            if byte(0) & 1 == 0 {
+                continue;
+            }
+            self.control(slot, &mut hub.ring, request(SET, RESET_PORT), index, 0, 0)?;
+            let mut state = 0;
+            for _ in 0..50 {
+                settle(tsc_khz, 10, || false);
+                self.control(slot, &mut hub.ring, status, index, data, 4)?;
+                state = u32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]);
+                if state & 1 << RESET_DONE != 0 {
+                    break;
+                }
+            }
+            let done = request(CLEAR, RESET_DONE);
+            self.control(slot, &mut hub.ring, done, index, 0, 0)?;
+            // Habilitado; si no, ahí no hay nada que se pueda usar.
+            if state & 2 == 0 {
+                continue;
+            }
+            settle(tsc_khz, 10, || false);
+            let speed = match state {
+                _ if superspeed => place.speed,
+                _ if state & 1 << 9 != 0 => 2,
+                _ if state & 1 << 10 != 0 => 3,
+                _ => 1,
+            };
+            let child = Place {
+                port: place.port,
+                route: place.route | port << (4 * place.depth),
+                depth: place.depth + 1,
+                speed,
+                tt: if speed < 3 && place.speed == 3 {
+                    slot | port << 8
+                } else {
+                    place.tt
+                },
+            };
+            // Uno que falle no impide usar los demás.
+            if let Err(reason) = self.attach(platform, child) {
+                let _ = writeln!(
+                    Serial,
+                    "NANO usb.failed port={}.{port} {reason}",
+                    place.port + 1
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Da dirección a un dispositivo y prepara sus teclados, ratones o disco;
+    /// si es un concentrador, sigue por sus puertos.
+    fn attach(&mut self, platform: &mut Platform, place: Place) -> Result<(), &'static str> {
+        let Place { port, speed, .. } = place;
         let slot = self.order(0, ENABLE_SLOT << 10)?;
         let device = page(platform)?;
         set64(self.contexts + u64::from(slot) * 8, device);
@@ -414,11 +531,12 @@ impl Controller {
             3 => 64,
             _ => 512,
         };
-        let entries = |last: u32| speed << 20 | last << 27;
+        let entries = |last: u32| place.route | speed << 20 | last << 27;
         let endpoint0 = |packet: u32| 3 << 1 | 4 << 3 | packet << 16;
         set(input + 4, 0b11);
         set(slot_context, entries(1));
         set(slot_context + 4, (port + 1) << 16);
+        set(slot_context + 8, place.tt);
         set(first + 4, endpoint0(packet));
         set64(first + 8, ring.base | 1);
         set(first + 16, 8);
@@ -431,6 +549,7 @@ impl Controller {
         };
         let device_descriptor = [0x80, 6, 0, 1];
         self.control(slot, &mut ring, device_descriptor, 0, data, 8)?;
+        let class = byte(4);
         // A velocidad completa, el tamaño real se sabe al leerlo.
         if speed == 1 && u32::from(byte(7)) != packet {
             packet = u32::from(byte(7));
@@ -442,6 +561,18 @@ impl Controller {
         self.control(slot, &mut ring, configuration, 0, data, 9)?;
         let total = u16::from_le_bytes([byte(2), byte(3)]).min(4096);
         self.control(slot, &mut ring, configuration, 0, data, total)?;
+
+        // Cinco niveles de concentradores, como admite la ruta.
+        if class == 9 && place.depth < 5 {
+            self.control(slot, &mut ring, [0, 9, byte(5), 0], 0, 0, 0)?;
+            let hub = Hub {
+                slot,
+                ring,
+                input,
+                data,
+            };
+            return self.hub(platform, hub, place);
+        }
 
         // Interfaces HID de arranque y sus puntos de interrupción.
         let mut found: Vec<Endpoint> = Vec::new();
@@ -674,7 +805,14 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
             continue;
         };
         // Un dispositivo que falle no impide usar los demás.
-        if let Err(reason) = controller.attach(platform, port, speed) {
+        let place = Place {
+            port,
+            route: 0,
+            depth: 0,
+            speed,
+            tt: 0,
+        };
+        if let Err(reason) = controller.attach(platform, place) {
             let _ = writeln!(Serial, "NANO usb.failed port={} {reason}", port + 1);
         }
     }

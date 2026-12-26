@@ -33,6 +33,11 @@ fn controllers(installer: &Path) -> Result<(), String> {
         ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
         ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
         ("usb", "usb-storage", "qemu-xhci usb-storage,drive=d0"),
+        (
+            "usb-hub",
+            "usb-storage",
+            "qemu-xhci,id=x usb-hub,bus=x.0,port=1 usb-storage,bus=x.0,port=1.1,drive=d0",
+        ),
     ] {
         let disk = blank_disk(&format!("disk-{name}.img"))?;
         let args = drive(&disk, device);
