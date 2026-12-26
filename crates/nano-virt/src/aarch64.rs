@@ -10,6 +10,8 @@ pub const NAME: &str = "aarch64";
 pub const PAGING: Arch = Arch::Aarch64;
 pub const MODULE_ARCH: nano_kernel::module::Arch = nano_kernel::module::Arch::Aarch64;
 pub const ELF_MACHINE: u16 = nano_kernel::elf::AARCH64;
+/// Nombre corto y largo del ejecutable de arranque.
+pub const BOOT_FILE: (&[u8; 11], Option<&str>) = (b"BOOTAA64EFI", None);
 pub const DRIVER_PACKAGE: u16 = nano_kernel::package::ARCH_AARCH64_DRIVER;
 
 /// Hace visible a la búsqueda de instrucciones el código recién escrito.

@@ -10,6 +10,8 @@ pub const NAME: &str = "riscv64";
 pub const PAGING: Arch = Arch::Sv39;
 pub const MODULE_ARCH: nano_kernel::module::Arch = nano_kernel::module::Arch::Riscv64;
 pub const ELF_MACHINE: u16 = nano_kernel::elf::RISCV;
+/// Nombre corto y largo del ejecutable de arranque.
+pub const BOOT_FILE: (&[u8; 11], Option<&str>) = (b"BOOTRI~1EFI", Some("BOOTRISCV64.EFI"));
 pub const DRIVER_PACKAGE: u16 = nano_kernel::package::ARCH_RISCV64_DRIVER;
 
 /// Hace visible a la búsqueda de instrucciones el código y los mapeos nuevos.

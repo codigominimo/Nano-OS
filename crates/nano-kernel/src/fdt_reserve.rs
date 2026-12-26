@@ -12,9 +12,18 @@ fn put(out: &mut [u8], at: &mut usize, bytes: &[u8]) -> Option<()> {
     Some(())
 }
 
+/// Nombre de la propiedad de la raíz con el volumen de arranque.
+pub const BOOT_VOLUME: &[u8] = b"nano,boot-volume\0";
+
 /// Devuelve cuántos bytes de `out` ocupa la copia; `extra` son tramos
-/// `[inicio, fin)`. `None` si el árbol está dañado o no cabe.
-pub fn with_reservations(blob: &[u8], extra: &[(u64, u64)], out: &mut [u8]) -> Option<usize> {
+/// `[inicio, fin)` y `volume` la dirección y longitud del volumen de arranque.
+/// `None` si el árbol está dañado o no cabe.
+pub fn with_reservations(
+    blob: &[u8],
+    extra: &[(u64, u64)],
+    volume: Option<(u64, u64)>,
+    out: &mut [u8],
+) -> Option<usize> {
     if be32(blob, 0)? != 0xD00D_FEED {
         return None;
     }
@@ -39,9 +48,27 @@ pub fn with_reservations(blob: &[u8], extra: &[(u64, u64)], out: &mut [u8]) -> O
     }
     put(out, &mut at, &[0; 16])?;
     let structure_at = at;
-    put(out, &mut at, structure)?;
+    match volume {
+        None => put(out, &mut at, structure)?,
+        Some((address, length)) => {
+            // Las propiedades van antes que los nodos: justo tras abrir la raíz.
+            if structure.get(..8)? != [0, 0, 0, 1, 0, 0, 0, 0] {
+                return None;
+            }
+            put(out, &mut at, &structure[..8])?;
+            for word in [3, 16, u32::try_from(strings.len()).ok()?] {
+                put(out, &mut at, &word.to_be_bytes())?;
+            }
+            put(out, &mut at, &address.to_be_bytes())?;
+            put(out, &mut at, &length.to_be_bytes())?;
+            put(out, &mut at, &structure[8..])?;
+        }
+    }
     let strings_at = at;
     put(out, &mut at, strings)?;
+    if volume.is_some() {
+        put(out, &mut at, BOOT_VOLUME)?;
+    }
     let header = [
         0xD00D_FEED,
         at,
@@ -51,8 +78,8 @@ pub fn with_reservations(blob: &[u8], extra: &[(u64, u64)], out: &mut [u8]) -> O
         17,
         16,
         be32(blob, 28)?,
-        strings.len(),
-        structure.len(),
+        at - strings_at,
+        strings_at - structure_at,
     ];
     let mut to = 0;
     for value in header {
@@ -79,18 +106,18 @@ mod tests {
         blob[55] = 2;
         blob[72..].copy_from_slice(b"abcdef");
         let mut out = [0xFF; 128];
-        let length = with_reservations(&blob, &[(0x1000, 0x3000)], &mut out).unwrap();
+        let length = with_reservations(&blob, &[(0x1000, 0x3000)], None, &mut out).unwrap();
         assert_eq!(length, 94);
         assert_eq!(
             &out[56..72],
             [0x1000_u64.to_be_bytes(), 0x2000_u64.to_be_bytes()].concat()
         );
         assert_eq!(&out[88..length], b"abcdef");
-        assert_eq!(with_reservations(&blob, &[], &mut out[..40]), None);
+        assert_eq!(with_reservations(&blob, &[], None, &mut out[..40]), None);
         for at in 0..blob.len() {
             let mut bad = blob;
             bad[at] ^= 0xFF;
-            let _ = with_reservations(&bad, &[(0, 1)], &mut out);
+            let _ = with_reservations(&bad, &[(0, 1)], Some((1, 2)), &mut out);
         }
     }
 }

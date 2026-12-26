@@ -12,6 +12,7 @@ mod devices;
 #[path = "../../nano-boot/src/heap.rs"]
 mod heap;
 mod repo;
+mod setup;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -19,6 +20,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::hint::black_box;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use nano_kernel::fat;
 use nano_kernel::fdt::{self, Machine};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion, PAGE_SIZE, RegionKind};
 use nano_kernel::paging39::{self, BLOCK, Kind, PAGE, Tables};
@@ -143,8 +145,18 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     check_timer(arch::timer_frequency(machine.timebase));
     if let Some((_, found)) = &pci {
         let khz = arch::timer_frequency(machine.timebase) / 1000;
-        let repository = machine.argument("nano.repo").unwrap_or_default();
-        devices::start(found, &mut frames, root, khz, repository);
+        // SAFETY: el cargador copió ahí el volumen; está apartado y mapeado.
+        let volume = machine.boot_volume.map(|(at, length)| unsafe {
+            core::slice::from_raw_parts(at as *const u8, length as usize)
+        });
+        // El volumen manda sobre los argumentos de arranque.
+        let repository = volume
+            .and_then(|v| fat::read(v, b"REPO       "))
+            .and_then(|text| core::str::from_utf8(text).ok())
+            .map(str::trim)
+            .or_else(|| machine.argument("nano.repo"))
+            .unwrap_or_default();
+        devices::start(found, &mut frames, root, khz, repository, volume);
     }
     selftest();
 
@@ -169,17 +181,20 @@ fn read_machine(dtb: u64) -> (Machine, u64, u64) {
 
 fn init_memory(machine: &Machine, image: &Image, dtb: (u64, u64)) -> FrameAllocator<'static> {
     let reserved = machine.reserved.as_slice();
-    let mut list = [(0, 0, RegionKind::Reserved); 18];
+    let mut list = [(0, 0, RegionKind::Reserved); 19];
     for (out, &(start, end)) in list.iter_mut().zip(reserved) {
         *out = (start, end, RegionKind::Reserved);
     }
     let used = reserved.len();
     list[used] = (dtb.0, dtb.1, RegionKind::Reserved);
     list[used + 1] = (image.start, image.end, RegionKind::Kernel);
+    // Se aparta, pero sigue mapeado: el instalador lo lee.
+    let (volume, length) = machine.boot_volume.unwrap_or_default();
+    list[used + 2] = (volume, volume.saturating_add(length), RegionKind::Reserved);
 
     // SAFETY: se ejecuta una sola vez.
     let regions = unsafe { &mut *REGIONS.0.get() };
-    let Some(count) = fdt::regions(machine.ram.as_slice(), &list[..used + 2], regions) else {
+    let Some(count) = fdt::regions(machine.ram.as_slice(), &list[..used + 3], regions) else {
         fail("mapa de memoria demasiado grande");
     };
     let regions: &'static [MemoryRegion] = &regions[..count];

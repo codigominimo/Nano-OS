@@ -26,6 +26,17 @@ mod boot {
         0xD5, 0x21, 0xB6, 0xB1, 0x9C, 0xF1, 0xA5, 0x41, 0x83, 0x0B, 0xD9, 0x15, 0x2C, 0x69, 0xAA,
         0xE0,
     ];
+    const LOADED_IMAGE: [u8; 16] = [
+        0xA1, 0x31, 0x1B, 0x5B, 0x62, 0x95, 0xD2, 0x11, 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72,
+        0x3B,
+    ];
+    const BLOCK_IO: [u8; 16] = [
+        0x21, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72,
+        0x3B,
+    ];
+    /// Un volumen de arranque nuestro no mide más.
+    const MAX_VOLUME: u64 = 4 << 20;
+    const ANY_ADDRESS: u32 = 0;
     const BY_ADDRESS: u32 = 2;
     const LOADER_DATA: u32 = 2;
     const MAX_RESERVED: usize = 14;
@@ -41,6 +52,8 @@ mod boot {
     type GetMemoryMap =
         extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> usize;
     type ExitBootServices = extern "efiapi" fn(*mut c_void, usize) -> usize;
+    type HandleProtocol = extern "efiapi" fn(u64, *const [u8; 16], *mut u64) -> usize;
+    type ReadBlocks = extern "efiapi" fn(u64, u32, u64, usize, *mut u8) -> usize;
     type OutputString = extern "efiapi" fn(u64, *const u16) -> usize;
 
     /// # Safety
@@ -105,6 +118,36 @@ mod boot {
         Some(count)
     }
 
+    /// Copia en memoria el volumen del que se arrancó: dirección y longitud.
+    fn boot_volume(image: u64, system: u64, allocate: AllocatePages) -> Option<(u64, u64)> {
+        // SAFETY: `HandleProtocol` de los servicios de arranque, y campos de los
+        // protocolos en sus posiciones de la especificación.
+        unsafe {
+            let services = read(system + 96);
+            let protocol: HandleProtocol = core::mem::transmute(read(services + 152));
+            let find = |handle, guid: &[u8; 16]| {
+                let mut found = 0;
+                (protocol(handle, guid, &mut found) == 0).then_some(found)
+            };
+            let device = read(find(image, &LOADED_IMAGE)? + 24);
+            let block = find(device, &BLOCK_IO)?;
+            let media = read(block + 8);
+            let id = read(media) as u32;
+            let size = read(media + 8) >> 32;
+            let bytes = read(media + 24).checked_add(1)?.checked_mul(size)?;
+            if bytes == 0 || bytes > MAX_VOLUME {
+                return None;
+            }
+            let mut at = 0;
+            let pages = bytes.div_ceil(4096) as usize;
+            if allocate(ANY_ADDRESS, LOADER_DATA, pages, &mut at) != 0 {
+                return None;
+            }
+            let load: ReadBlocks = core::mem::transmute(read(block + 24));
+            (load(block, id, 0, bytes as usize, at as *mut u8) == 0).then_some((at, bytes))
+        }
+    }
+
     fn start(image: *mut c_void, system: u64) -> Result<(), &'static str> {
         let blob = device_tree(system).ok_or("sin arbol de dispositivos")?;
         // SAFETY: servicios de arranque de la tabla del sistema, en sus
@@ -125,6 +168,7 @@ mod boot {
         // SAFETY: páginas recién reservadas, sin nada más en ellas.
         unsafe { core::ptr::copy_nonoverlapping(KERNEL.as_ptr(), at as *mut u8, KERNEL.len()) };
 
+        let volume = boot_volume(image as u64, system, allocate);
         // SAFETY: búferes propios, usados solo aquí.
         let (map, tree) = unsafe { (&mut *MAP.0.get(), &mut *TREE.0.get()) };
         let (mut size, mut key, mut stride, mut version) = (map.len(), 0, 0, 0);
@@ -141,24 +185,28 @@ mod boot {
         }
         let mut ranges = [(0, 0); MAX_RESERVED];
         let count = reserved(&map[..size], stride, &mut ranges).ok_or("mapa muy fragmentado")?;
-        let length = fdt_reserve::with_reservations(blob, &ranges[..count], tree)
+        let length = fdt_reserve::with_reservations(blob, &ranges[..count], volume, tree)
             .ok_or("arbol de dispositivos no valido")?;
         // Sin nada entre el mapa y la salida: la clave debe seguir valiendo.
         if leave(image, key) != 0 {
             return Err("el firmware no suelta el equipo");
         }
-        jump(tree.as_ptr() as u64, length as u64)
+        jump(
+            tree.as_ptr() as u64,
+            length as u64,
+            volume.unwrap_or_default(),
+        )
     }
 
     /// Deja la máquina como la espera el kernel (sin paginación ni
     /// interrupciones) y entra en él.
     #[cfg(target_arch = "aarch64")]
-    fn jump(tree: u64, length: u64) -> ! {
+    fn jump(tree: u64, length: u64, volume: (u64, u64)) -> ! {
         // SAFETY: lo escrito se lleva a memoria antes de apagar las cachés, y a
         // partir de ahí no se toca la pila. El código está en identidad.
         unsafe {
             asm!("msr daifset, #0xf", "msr cntv_ctl_el0, xzr");
-            for (start, size) in [(BASE, KERNEL.len() as u64), (tree, length)] {
+            for (start, size) in [(BASE, KERNEL.len() as u64), (tree, length), volume] {
                 for line in (start & !63..start + size).step_by(16) {
                     asm!("dc civac, {}", in(reg) line);
                 }
@@ -184,7 +232,7 @@ mod boot {
     }
 
     #[cfg(target_arch = "riscv64")]
-    fn jump(tree: u64, _length: u64) -> ! {
+    fn jump(tree: u64, _length: u64, _volume: (u64, u64)) -> ! {
         // SAFETY: el firmware deja todo en identidad.
         unsafe {
             asm!(

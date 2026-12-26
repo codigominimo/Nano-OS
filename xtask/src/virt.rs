@@ -5,7 +5,7 @@ use nano_kernel::{elf, fat};
 use std::env;
 use std::fs;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Machine {
     pub name: &'static str,
@@ -57,7 +57,7 @@ fn build(machine: &Machine, feature: Option<&str>) -> Result<PathBuf, String> {
 
 /// El disco de arranque UEFI: un volumen FAT con el kernel dentro de su
 /// cargador.
-fn uefi_disk(machine: &Machine) -> Result<PathBuf, String> {
+fn uefi_disk(machine: &Machine, files: &[fat::File]) -> Result<PathBuf, String> {
     let kernel = fs::read(build(machine, None)?).map_err(|e| e.to_string())?;
     let (elf_machine, pe_machine, name, long) = match machine.name {
         "arm64" => (elf::AARCH64, 0xAA64, b"BOOTAA64EFI", None),
@@ -85,28 +85,105 @@ fn uefi_disk(machine: &Machine) -> Result<PathBuf, String> {
     let loader = directory.join(machine.target).join("release/nano-efi");
     let loader = fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
     let efi = pe::efi(&loader, elf_machine, pe_machine)?;
-    let size = fat::volume_bytes(&efi, &[]).ok_or("el cargador no cabe en FAT12")?;
+    let size = fat::volume_bytes(&efi, files).ok_or("el cargador no cabe en FAT12")?;
     let mut volume = vec![0; size];
-    fat::write_volume_as(&mut volume, name, long, &efi, &[])
+    fat::write_volume_as(&mut volume, name, long, &efi, files)
         .ok_or("no se pudo crear el volumen")?;
     let disk = root().join(format!("build/uefi-{}.img", machine.name));
     fs::write(&disk, volume).map_err(|e| e.to_string())?;
     Ok(disk)
 }
 
-/// Arranca desde el firmware UEFI de QEMU, sin `-kernel`.
-fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
-    let disk = uefi_disk(machine)?;
+/// QEMU con su firmware UEFI, arrancando de `disk`.
+fn uefi_run(machine: &Machine, disk: &Path, extra: &[&str]) -> Result<qemu::Run, String> {
     let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
     let mut args = machine.args.to_vec();
     // Sin ACPI, el firmware publica el árbol de dispositivos.
     args[1] = "virt,acpi=off";
-    args.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=boot"]);
+    args.extend(["-drive", &drive]);
+    args.extend(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
+    args.extend(extra);
     let code = match machine.name {
         "arm64" => ["edk2-aarch64-code.fd", "edk2-arm-vars.fd"],
         _ => ["edk2-riscv-code.fd", "edk2-riscv-vars.fd"],
     };
-    let run = qemu::firmware(machine.qemu, &args, code, TIMEOUT)?;
+    qemu::firmware(machine.qemu, &args, code, TIMEOUT)
+}
+
+/// Desde un disco de arranque con la marca de instalar, escribe otro vacío y
+/// no toca uno con datos; después arranca solo de lo instalado.
+fn installs(machine: &Machine) -> Result<(), String> {
+    let port = repo::serve(
+        repo::generate()?,
+        Ipv4Addr::LOCALHOST,
+        0,
+        repo::Log::default(),
+    )?;
+    let address = format!("10.0.2.2:{port}\n");
+    let source = uefi_disk(
+        machine,
+        &[(b"REPO       ", address.as_bytes()), (b"INSTALL    ", b"1")],
+    )?;
+    let target = root().join(format!("build/installed-{}.img", machine.name));
+    fs::write(&target, vec![0; 16 << 20]).map_err(|e| e.to_string())?;
+    let drive = format!("file={},format=raw,if=none,id=d0", target.display());
+    let network = [
+        "-netdev",
+        "user,id=n0",
+        "-device",
+        "virtio-net-pci,netdev=n0",
+    ];
+    let used = root().join(format!("build/used-{}.img", machine.name));
+    let mut data = vec![0; 16 << 20];
+    data[..9].copy_from_slice(b"NANO-READ");
+    fs::write(&used, &data).map_err(|e| e.to_string())?;
+    let kept = format!("file={},format=raw,if=none,id=d1", used.display());
+    // El disco con datos va antes que el vacío.
+    let disks = [
+        "-drive",
+        &kept,
+        "-device",
+        "virtio-blk-pci,drive=d1",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=d0",
+    ];
+    let blank = [&disks[..], &network].concat();
+    let run = uefi_run(machine, &source, &blank)?;
+    for wanted in [
+        "NANO install.skipped disk=1 NotEmpty",
+        "NANO install=ok disk=2",
+    ] {
+        expect(&run, QEMU_SUCCESS, &[wanted, "NANO READY"])
+            .map_err(|e| format!("{} instalar: {e}", machine.name))?;
+    }
+    if fs::read(&used).map_err(|e| e.to_string())? != data {
+        return Err(format!("{}: se escribió un disco con datos", machine.name));
+    }
+    println!("ok {}::installs-to-empty-disk", machine.name);
+
+    let run = uefi_run(machine, &target, &network)?;
+    expect(
+        &run,
+        QEMU_SUCCESS,
+        &[
+            "NANO module.virtio-blk=active devices=1 source=repository",
+            "NANO READY",
+        ],
+    )
+    .map_err(|e| format!("{} instalado: {e}", machine.name))?;
+    if run.serial.contains("NANO install") {
+        return Err(format!("{}: lo instalado vuelve a instalar", machine.name));
+    }
+    println!("ok {}::boots-from-installed-disk", machine.name);
+    Ok(())
+}
+
+/// Arranca desde el firmware UEFI de QEMU, sin `-kernel`.
+fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
+    let disk = uefi_disk(machine, &[])?;
+    let run = uefi_run(machine, &disk, &[])?;
     expect(
         &run,
         QEMU_SUCCESS,
@@ -297,6 +374,7 @@ pub fn test() -> Result<(), String> {
             println!("ok {}::{name}", machine.name);
         }
         boots_from_uefi(machine)?;
+        installs(machine)?;
         disk(machine)?;
         other_disks(machine)?;
     }

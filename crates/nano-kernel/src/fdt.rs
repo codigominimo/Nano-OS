@@ -44,6 +44,8 @@ pub struct Machine {
     pub pci: Option<PciHost>,
     /// Argumentos de arranque (`/chosen/bootargs`), recortados si no caben.
     pub bootargs: [u8; 128],
+    /// Dirección y longitud del volumen de arranque que dejó el cargador.
+    pub boot_volume: Option<(u64, u64)>,
 }
 
 impl Machine {
@@ -140,6 +142,7 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
         timebase: 0,
         pci: None,
         bootargs: [0; 128],
+        boot_volume: None,
     };
 
     // Bloque de reservas de la cabecera, terminado en (0, 0).
@@ -197,6 +200,9 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                         node.pci = names.any(|n| n == b"pci-host-ecam-generic");
                     }
                     b"ranges" => node.ranges = value,
+                    b"nano,boot-volume" if depth == 1 => {
+                        machine.boot_volume = Some((be64(value, 0)?, be64(value, 8)?));
+                    }
                     b"bootargs" => {
                         let length = value.len().min(machine.bootargs.len() - 1);
                         machine.bootargs[..length].copy_from_slice(&value[..length]);
@@ -336,6 +342,37 @@ mod tests {
         out.extend(tree);
         out.extend(strings);
         out
+    }
+
+    #[test]
+    fn finds_the_boot_volume_added_by_the_loader() {
+        // Raíz vacía sin reservas.
+        let words: [u32; 18] = [
+            0xD00D_FEED,
+            72,
+            56,
+            72,
+            40,
+            17,
+            16,
+            0,
+            0,
+            16,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            2,
+            9,
+        ];
+        let blob: alloc::vec::Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let mut out = [0; 256];
+        let length =
+            crate::fdt_reserve::with_reservations(&blob, &[], Some((0x1000, 512)), &mut out);
+        let machine = parse(&out[..length.unwrap()]).unwrap();
+        assert_eq!(machine.boot_volume, Some((0x1000, 512)));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! el kernel reparte aquí las direcciones de los dispositivos. La red y la
 //! aleatoriedad van enlazadas; el disco llega del repositorio.
 
-use crate::{Physical, arch, fail, println, repo};
+use crate::{Physical, arch, fail, println, repo, setup};
 use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_driver::Block;
@@ -187,7 +187,14 @@ fn check(platform: &mut Platform) {
 
 /// Con la paginación activa: pone en marcha lo que reconozca y pide al
 /// repositorio los controladores de lo demás.
-pub fn start(found: &Found, frames: &mut FrameAllocator, root: u64, khz: u64, repository: &str) {
+pub fn start(
+    found: &Found,
+    frames: &mut FrameAllocator,
+    root: u64,
+    khz: u64,
+    repository: &str,
+    volume: Option<&[u8]>,
+) {
     let mut platform = Platform {
         ecam: Ecam(found.ecam),
         frames,
@@ -227,6 +234,9 @@ pub fn start(found: &Found, frames: &mut FrameAllocator, root: u64, khz: u64, re
     };
     if let Err(reason) = repo::load(&mut platform, &mut card, config, repository, &others) {
         println!("NANO repository=failed {reason}");
+    }
+    if let Some(volume) = volume {
+        setup::install(&mut platform, volume);
     }
     check(&mut platform);
 }
