@@ -4,6 +4,7 @@
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, net_tests, qemu, repo};
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 /// Dirección del anfitrión vista desde la red de usuario de QEMU.
@@ -79,7 +80,7 @@ fn answers(selection: &str) -> [(&'static str, &str); 4] {
 pub fn run() -> Result<(), String> {
     let directory = repo::generate()?;
     let log = repo::Log::default();
-    let port = repo::serve(directory.clone(), 0, log.clone())?;
+    let port = repo::serve(directory.clone(), Ipv4Addr::LOCALHOST, 0, log.clone())?;
     let online = medium("nano-setup-test", host(port), None)?;
 
     // Se niega a seguir sin confirmación y no escribe nada.

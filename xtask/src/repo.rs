@@ -136,10 +136,10 @@ fn answer(mut stream: TcpStream, directory: &Path, log: &Log) -> std::io::Result
     stream.write_all(&body)
 }
 
-/// Sirve `directory` en 127.0.0.1 mientras viva el proceso. Con puerto 0 elige
+/// Sirve `directory` en `address` mientras viva el proceso. Con puerto 0 elige
 /// uno libre. Devuelve el puerto.
-pub fn serve(directory: PathBuf, port: u16, log: Log) -> Result<u16, String> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| e.to_string())?;
+pub fn serve(directory: PathBuf, address: Ipv4Addr, port: u16, log: Log) -> Result<u16, String> {
+    let listener = TcpListener::bind((address, port)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {

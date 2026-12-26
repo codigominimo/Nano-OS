@@ -36,7 +36,32 @@ Al arrancar, la dirección, la máscara, la puerta de enlace y el DNS se piden p
 cargo xtask build repo.example:8000
 ```
 
-La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; `cargo xtask test` solo comprueba el caso de un nombre que no existe, para no depender de Internet. `cargo xtask repo` solo escucha en este equipo.
+La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; `cargo xtask test` solo comprueba el caso de un nombre que no existe, para no depender de Internet. `cargo xtask repo` solo escucha en este equipo; con `--lan`, en toda la red local.
+
+## Probar en un PC real
+
+Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.
+
+1. Genera los archivos con la dirección de este equipo en la red local (la que muestra `ipconfig`):
+
+   ```powershell
+   cargo xtask build 192.168.1.10:8000
+   ```
+
+2. Copia el **contenido** de `build/usb` (la carpeta `EFI`) a la raíz de una memoria USB en FAT32. No hace falta formatearla ni escribir la ISO. `cargo xtask build` y `run` vuelven a generar esa carpeta.
+3. Sirve el repositorio y deja la orden abierta. Si Windows pregunta, permite el acceso solo en redes privadas:
+
+   ```powershell
+   cargo xtask repo --lan
+   ```
+
+4. Arranca el PC desde la memoria (menú de arranque del firmware, entrada UEFI), sin concentradores USB de por medio.
+
+**Primera prueba, sin escribir nada:** llega hasta la lista de discos y apaga antes de confirmar. Anota qué red, teclado y discos aparecen.
+
+**Instalar:** el instalador solo escribe en un disco vacío (principio y final a cero). Usa otra memoria USB como destino. Vaciarla con `diskpart` (`list disk`, `select disk N`, `clean all`) **borra todo lo que contenga**; comprueba bien el número.
+
+El sistema no escribe registro en el disco: si algo falla, haz una foto de la pantalla.
 
 ## Módulos y macromódulos
 

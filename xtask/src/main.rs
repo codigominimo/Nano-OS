@@ -14,6 +14,7 @@ mod virt;
 
 use std::env;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -189,7 +190,9 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
         files.push((b"REMOVE     ", name.as_bytes()));
     }
     let iso = image::iso(&image::esp(&efi, &files)?);
-
+    if name == "nano-setup" {
+        usb_folder(&efi, &files)?;
+    }
     let out = root().join("build");
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let path = out.join(format!("{name}.iso"));
@@ -200,6 +203,25 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
         iso_bytes: iso.len(),
         iso: path,
     })
+}
+
+/// Los mismos archivos que lleva la ISO, sueltos: copiados a una memoria USB en
+/// FAT32 arrancan en un equipo UEFI.
+fn usb_folder(efi: &[u8], files: &[(&[u8; 11], &[u8])]) -> Result<(), String> {
+    let out = root().join("build").join("usb");
+    if out.exists() {
+        fs::remove_dir_all(&out).map_err(|e| e.to_string())?;
+    }
+    let boot = out.join("EFI").join("BOOT");
+    let nano = out.join("EFI").join("NANO");
+    fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&nano).map_err(|e| e.to_string())?;
+    fs::write(boot.join("BOOTX64.EFI"), efi).map_err(|e| e.to_string())?;
+    for (name, data) in files {
+        let name = String::from_utf8_lossy(*name);
+        fs::write(nano.join(name.trim_end()), data).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn expect(run: &qemu::Run, code: i32, markers: &[&str]) -> Result<(), String> {
@@ -598,11 +620,17 @@ fn measure() -> Result<(), String> {
 /// Puerto del repositorio cuando no se indica otro.
 const REPOSITORY_PORT: u16 = 8000;
 
-/// Sirve el repositorio en este equipo hasta que se cierre.
-fn serve_repository() -> Result<(), String> {
+/// Sirve el repositorio hasta que se cierre: solo a este equipo o, con `lan`, a
+/// toda la red local.
+fn serve_repository(lan: bool) -> Result<(), String> {
     let directory = repo::generate()?;
-    repo::serve(directory, REPOSITORY_PORT, repo::Log::default())?;
-    println!("http://127.0.0.1:{REPOSITORY_PORT}/catalog (Ctrl+C para cerrar)");
+    let address = if lan {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        Ipv4Addr::LOCALHOST
+    };
+    repo::serve(directory, address, REPOSITORY_PORT, repo::Log::default())?;
+    println!("escuchando en {address}:{REPOSITORY_PORT} (Ctrl+C para cerrar)");
     loop {
         std::thread::park();
     }
@@ -612,7 +640,8 @@ fn serve_repository() -> Result<(), String> {
 /// El disco solo se crea si no existe.
 fn run_installer() -> Result<(), String> {
     let directory = repo::generate()?;
-    repo::serve(directory, REPOSITORY_PORT, repo::Log::default())?;
+    let local = Ipv4Addr::LOCALHOST;
+    repo::serve(directory, local, REPOSITORY_PORT, repo::Log::default())?;
     let iso = setup_tests::medium("nano-setup", setup_tests::host(REPOSITORY_PORT), None)?;
     let disk = root().join("build").join("nano.img");
     if !disk.exists() {
@@ -651,7 +680,7 @@ fn main() -> ExitCode {
         .map(|iso| println!("{}", iso.display())),
         "run" => run_installer(),
         "boot" => boot_disk(),
-        "repo" => serve_repository(),
+        "repo" => serve_repository(env::args().any(|a| a == "--lan")),
         "demo" => build("nano", None, Initrd::Programs(&PROGRAMS))
             .and_then(|a| qemu::interactive(&a.iso, &[], false)),
         "test" => test(),

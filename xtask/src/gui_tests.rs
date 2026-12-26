@@ -266,7 +266,7 @@ pub fn run() -> Result<(), String> {
 /// El instalador se contesta desde un teclado USB, sin usar el puerto serie.
 fn usb_installer() -> Result<(), String> {
     let log = repo::Log::default();
-    let repository = repo::serve(repo::generate()?, 0, log)?;
+    let repository = repo::serve(repo::generate()?, std::net::Ipv4Addr::LOCALHOST, 0, log)?;
     let iso = medium("nano-setup-test", host(repository), None)?;
     let disk = blank_disk("disk-usb.img")?;
     let port = free_port()?;
