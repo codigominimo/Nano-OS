@@ -1,0 +1,245 @@
+//! `virt` de AArch64: EL1, PL011, GICv2, temporizador genérico y salida por
+//! semihosting.
+
+use crate::{BREAKPOINT_SEEN, Fault, TICKS};
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicU64, Ordering};
+use nano_kernel::paging39::Arch;
+
+pub const NAME: &str = "aarch64";
+pub const PAGING: Arch = Arch::Aarch64;
+const UART: u64 = 0x0900_0000;
+const GICD: u64 = 0x0800_0000;
+const GICC: u64 = 0x0801_0000;
+pub const DEVICES: &[u64] = &[UART, GICD, GICC];
+/// `ret`.
+#[allow(dead_code)]
+pub const RETURN: u32 = 0xD65F_03C0;
+/// Interrupción del temporizador físico.
+const TIMER_IRQ: u32 = 30;
+
+// El kernel corre con SP_EL0; las excepciones cambian solas a SP_EL1, así que un
+// desbordamiento de pila se puede informar.
+global_asm!(
+    r#"
+    .section .text.boot, "ax"
+    .global _start
+_start:
+    msr spsel, #1
+    ldr x1, =__trap_stack_top
+    mov sp, x1
+    msr spsel, #0
+    ldr x1, =__stack_top
+    mov sp, x1
+    ldr x1, =vectors
+    msr vbar_el1, x1
+    isb
+    bl kernel_main
+
+    .section .text.vectors, "ax"
+.macro vector kind
+    .balign 0x80
+    sub sp, sp, #176
+    stp x0, x1, [sp]
+    mov x0, #\kind
+    b trap_common
+.endm
+    .balign 0x800
+vectors:
+    vector 0
+    vector 1
+    .rept 14
+    vector 2
+    .endr
+
+trap_common:
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x8, x9, [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    stp x16, x17, [sp, #128]
+    stp x18, x30, [sp, #144]
+    bl nano_trap
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x8, x9, [sp, #64]
+    ldp x10, x11, [sp, #80]
+    ldp x12, x13, [sp, #96]
+    ldp x14, x15, [sp, #112]
+    ldp x16, x17, [sp, #128]
+    ldp x18, x30, [sp, #144]
+    ldp x0, x1, [sp]
+    add sp, sp, #176
+    eret
+    "#
+);
+
+static INTERVAL: AtomicU64 = AtomicU64::new(0);
+
+fn write32(address: u64, value: u32) {
+    // SAFETY: registro de un dispositivo de la máquina, mapeado como tal.
+    unsafe { (address as *mut u32).write_volatile(value) }
+}
+
+fn read32(address: u64) -> u32 {
+    // SAFETY: igual que `write32`.
+    unsafe { (address as *const u32).read_volatile() }
+}
+
+pub fn init_console() {}
+
+pub fn put(byte: u8) {
+    while read32(UART + 0x18) & (1 << 5) != 0 {}
+    write32(UART, u32::from(byte));
+}
+
+pub fn exit(code: u32) -> ! {
+    // SYS_EXIT con ADP_Stopped_ApplicationExit.
+    let block = [0x20026_u64, u64::from(code)];
+    // SAFETY: llamada de semihosting; QEMU termina.
+    unsafe {
+        asm!("hlt #0xf000", in("x0") 0x18_u64, in("x1") block.as_ptr());
+    }
+    loop {
+        // SAFETY: esperar no tiene efectos.
+        unsafe { asm!("wfi") };
+    }
+}
+
+/// Con un ELF, QEMU deja el árbol al principio de la RAM.
+pub fn device_tree(argument: u64) -> u64 {
+    if argument == 0 { 0x4000_0000 } else { argument }
+}
+
+pub fn breakpoint() {
+    // SAFETY: el manejador salta la instrucción.
+    unsafe { asm!("brk #0") };
+}
+
+/// # Safety
+/// Las tablas deben mapear en identidad todo lo que se esté usando.
+pub unsafe fn enable_paging(root: u64) {
+    // Atributo 0: memoria normal; 1: dispositivo.
+    const MAIR: u64 = 0xFF;
+    // 39 bits, gránulo de 4 KiB, cacheable y compartible; sin TTBR1.
+    const TCR: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (1 << 32);
+    // SAFETY: responsabilidad del llamante.
+    unsafe {
+        asm!(
+            "dsb sy",
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {root}",
+            "tlbi vmalle1",
+            "dsb sy",
+            "isb",
+            "mrs {scratch}, sctlr_el1",
+            // MMU, caché de datos y de instrucciones.
+            "orr {scratch}, {scratch}, #1",
+            "orr {scratch}, {scratch}, #4",
+            "orr {scratch}, {scratch}, #0x1000",
+            "msr sctlr_el1, {scratch}",
+            "isb",
+            mair = in(reg) MAIR,
+            tcr = in(reg) TCR,
+            root = in(reg) root,
+            scratch = out(reg) _,
+        );
+    }
+}
+
+pub fn counter() -> u64 {
+    let value;
+    // SAFETY: lectura del contador.
+    unsafe { asm!("mrs {}, cntpct_el0", out(reg) value) };
+    value
+}
+
+pub fn timer_frequency(_from_tree: u64) -> u64 {
+    let value;
+    // SAFETY: lectura de un registro.
+    unsafe { asm!("mrs {}, cntfrq_el0", out(reg) value) };
+    value
+}
+
+fn arm(interval: u64) {
+    // SAFETY: programa el temporizador de esta CPU.
+    unsafe {
+        asm!("msr cntp_tval_el0, {}", in(reg) interval);
+        asm!("msr cntp_ctl_el0, {}", in(reg) 1_u64);
+    }
+}
+
+pub fn timer_start(interval: u64) {
+    INTERVAL.store(interval, Ordering::Relaxed);
+    write32(GICD, 1);
+    write32(GICD + 0x100, 1 << TIMER_IRQ);
+    write32(GICC + 4, 0xFF);
+    write32(GICC, 1);
+    arm(interval);
+    // SAFETY: los vectores están cargados.
+    unsafe { asm!("msr daifclr, #2") };
+}
+
+pub fn timer_stop() {
+    // SAFETY: enmascara las interrupciones y apaga el temporizador.
+    unsafe {
+        asm!("msr daifset, #2");
+        asm!("msr cntp_ctl_el0, xzr");
+    }
+}
+
+/// # Safety
+/// Solo para provocar un fallo.
+#[allow(dead_code)]
+pub unsafe fn load(address: u64) {
+    // SAFETY: responsabilidad del llamante.
+    unsafe { asm!("ldr {0}, [{1}]", out(reg) _, in(reg) address) };
+}
+
+/// # Safety
+/// Solo para provocar un fallo.
+#[allow(dead_code)]
+pub unsafe fn store(address: u64) {
+    // SAFETY: responsabilidad del llamante.
+    unsafe { asm!("str xzr, [{}]", in(reg) address) };
+}
+
+/// `kind`: 0 síncrona del kernel, 1 interrupción, 2 cualquier otra.
+#[unsafe(no_mangle)]
+extern "C" fn nano_trap(kind: u64) {
+    if kind == 1 {
+        let id = read32(GICC + 0x0C);
+        if id & 0x3FF == TIMER_IRQ {
+            TICKS.store(TICKS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            arm(INTERVAL.load(Ordering::Relaxed));
+        }
+        write32(GICC + 0x10, id);
+        return;
+    }
+    let (syndrome, address, pc): (u64, u64, u64);
+    // SAFETY: registros de la excepción en curso.
+    unsafe {
+        asm!("mrs {}, esr_el1", out(reg) syndrome);
+        asm!("mrs {}, far_el1", out(reg) address);
+        asm!("mrs {}, elr_el1", out(reg) pc);
+    }
+    let class = syndrome >> 26;
+    if kind == 0 && class == 0x3C {
+        BREAKPOINT_SEEN.store(true, Ordering::Relaxed);
+        // SAFETY: vuelve a la instrucción siguiente a `brk`.
+        unsafe { asm!("msr elr_el1, {}", in(reg) pc + 4) };
+        return;
+    }
+    let what = match class {
+        0x25 if syndrome & (1 << 6) != 0 => Fault::Write,
+        0x25 => Fault::Read,
+        0x21 => Fault::Execute,
+        _ => Fault::Other,
+    };
+    crate::fault(what, address, syndrome)
+}

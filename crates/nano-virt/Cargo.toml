@@ -1,0 +1,20 @@
+[package]
+name = "nano-virt"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nano-virt"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+selftest-panic = []
+selftest-null = []
+selftest-write-code = []
+selftest-exec-data = []
+selftest-overflow = []
+
+[dependencies]
+nano-kernel = { path = "../nano-kernel" }

@@ -2,7 +2,7 @@
 
 Sistema operativo propio, minimalista y modular, escrito en Rust. No es una distribución Linux.
 
-**Estado: fase 9 completada** (escritorio mínimo: `cargo xtask desktop`; generación de texto con un modelo diminuto: `cargo xtask ai`) — ISO UEFI x86-64 que arranca en QEMU con memoria, temporizador y procesos aislados propios, carga solo los módulos que el hardware necesita (virtio-rng, virtio-blk, virtio-net), se instala en un disco vacío, rechaza paquetes alterados y sirve HTTP estático con el macromódulo Server. Sin actualizaciones y sin probar en hardware real.
+**Estado: fase 10 completada**. ARM64 y RISC-V solo tienen la [batería básica](docs/reports/PHASE-10.md); el resto es de x86-64 (escritorio mínimo: `cargo xtask desktop`; generación de texto con un modelo diminuto: `cargo xtask ai`) — ISO UEFI x86-64 que arranca en QEMU con memoria, temporizador y procesos aislados propios, carga solo los módulos que el hardware necesita (virtio-rng, virtio-blk, virtio-net), se instala en un disco vacío, rechaza paquetes alterados y sirve HTTP estático con el macromódulo Server. Sin actualizaciones y sin probar en hardware real.
 
 Licencia [MIT](LICENSE).
 
@@ -42,6 +42,17 @@ cargo xtask serve
 
 `build` deja la imagen en `build/nano.iso`. Si QEMU o el firmware no se detectan, define `NANO_QEMU` y `NANO_OVMF`.
 
+## ARM64 y RISC-V
+
+`cargo xtask test` también los prueba, así que necesita:
+
+```powershell
+rustup target add aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf
+```
+```powershell
+cargo xtask virt arm64
+```
+
 ## IA
 
 El modelo no se incluye. Descarga [`stories260K.gguf`](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) (1,1 MiB) en `models/` y ejecuta:
@@ -60,6 +71,7 @@ Continúa un cuento en inglés dentro de QEMU. Detalles y límites en el [inform
 | `crates/nano-abi` | Contrato entre el kernel y los programas |
 | `crates/nano-gui` | Ventanas y letra del escritorio |
 | `crates/nano-ai` | Lector GGUF e inferencia |
+| `crates/nano-virt` | Arranque en ARM64 y RISC-V |
 | `crates/nano-user` | Programas de usuario del initrd |
 | `crates/nano-boot` | Arranque UEFI y código x86-64 |
 | `xtask` | Construcción de la ISO, QEMU, pruebas y medidas |

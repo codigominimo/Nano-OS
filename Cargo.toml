@@ -7,6 +7,7 @@ members = [
     "crates/nano-user",
     "crates/nano-gui",
     "crates/nano-ai",
+    "crates/nano-virt",
     "xtask",
 ]
 # nano-boot y nano-user solo se construyen mediante `cargo xtask` (rust-lld).

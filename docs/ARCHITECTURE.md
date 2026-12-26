@@ -71,4 +71,4 @@ Un paquete lleva nombre, versión, arquitectura, contenido y firma Ed25519 sobre
 
 ## Portabilidad
 
-`nano-kernel` no depende del firmware ni toca hardware; la lógica pura de una arquitectura va en módulos con su nombre (`paging_x86_64`). Cada plataforma aporta su crate de arranque. ARM 32 bits se evaluará aparte. ESP32 no tendrá el sistema completo: perfil reducido o terminal remoto.
+`nano-kernel` no depende del firmware ni toca hardware; la lógica pura de una arquitectura va en módulos con su nombre (`paging_x86_64`). Cada plataforma aporta su crate de arranque: `nano-boot` (x86-64, UEFI) y `nano-virt` (ARM64 y RISC-V, de momento sin procesos ni módulos). ARM 32 bits se evaluará aparte. ESP32 no tendrá el sistema completo: perfil reducido o terminal remoto.

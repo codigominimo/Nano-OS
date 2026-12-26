@@ -26,6 +26,29 @@ fn find_qemu() -> Result<PathBuf, String> {
         .ok_or_else(|| "QEMU no está en PATH (o define NANO_QEMU)".into())
 }
 
+/// El QEMU de otra arquitectura, junto al de x86-64.
+fn sibling(name: &str) -> Result<PathBuf, String> {
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    let beside = find_qemu()?.with_file_name(&name);
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(&name))
+        .chain([beside])
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("no se encontró {name}"))
+}
+
+/// Arranca un kernel ELF directamente, sin firmware UEFI.
+pub fn kernel(qemu: &str, args: &[&str], kernel: &Path, timeout: Duration) -> Result<Run, String> {
+    let mut command = Command::new(sibling(qemu)?);
+    command
+        .args(args)
+        .args(["-m", "256", "-display", "none", "-monitor", "none"])
+        .args(["-nic", "none", "-no-reboot", "-serial", "stdio"])
+        .arg("-kernel")
+        .arg(kernel);
+    collect(command, timeout)
+}
+
 fn find_firmware(qemu: &Path) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("NANO_OVMF") {
         return Ok(path.into());
@@ -75,14 +98,18 @@ pub fn interactive(iso: &Path, extra: &[&str], window: bool) -> Result<(), Strin
 
 type Lines = Receiver<(String, Instant)>;
 
-/// Lanza QEMU sin ventana y entrega sus líneas según llegan.
-fn spawn(iso: Option<&Path>, extra: &[&str]) -> Result<(Child, Lines), String> {
+/// PC con firmware UEFI, sin ventana y con dispositivo de salida.
+fn uefi(iso: Option<&Path>, extra: &[&str]) -> Result<Command, String> {
     let mut command = command(iso, false)?;
     command
         .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"])
-        .args(extra)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped());
+        .args(extra);
+    Ok(command)
+}
+
+/// Lanza QEMU y entrega sus líneas según llegan.
+fn spawn(mut command: Command) -> Result<(Child, Lines), String> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|e| format!("no se pudo lanzar QEMU: {e}"))?;
@@ -110,8 +137,12 @@ fn stop(child: &mut Child) {
 
 /// Sin `iso`, arranca de los discos que den los argumentos `extra`.
 pub fn headless(iso: Option<&Path>, extra: &[&str], timeout: Duration) -> Result<Run, String> {
+    collect(uefi(iso, extra)?, timeout)
+}
+
+fn collect(command: Command, timeout: Duration) -> Result<Run, String> {
     let start = Instant::now();
-    let (mut child, receiver) = spawn(iso, extra)?;
+    let (mut child, receiver) = spawn(command)?;
     let (mut serial, mut ready_after) = (String::new(), None);
     loop {
         let left = timeout.saturating_sub(start.elapsed());
@@ -148,7 +179,7 @@ pub fn serve(
     client: impl FnOnce() -> Result<(), String>,
 ) -> Result<String, String> {
     let start = Instant::now();
-    let (mut child, receiver) = spawn(iso, extra)?;
+    let (mut child, receiver) = spawn(uefi(iso, extra)?)?;
     let mut serial = String::new();
     let wait_for = |serial: &mut String, markers: &[&str]| {
         while !markers.iter().all(|m| serial.contains(m)) {

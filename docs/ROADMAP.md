@@ -13,7 +13,7 @@ Cada fase entrega código, pruebas, regresión de las anteriores e informe en `r
 | 7 ✅ | virtio-net y primer macromódulo demostrable: Server (HTTP estático) | Petición desde el host; desinstalar conserva lo compartido |
 | 8 ✅ | Desktop por software (framebuffer) | Ventana y entrada en QEMU |
 | 9 ✅ | AI: GGUF e inferencia con un modelo pequeño | Presupuesto de memoria medido, sin prometer modelos concretos |
-| 10 | ARM64 y RISC-V | La misma batería básica en ambos |
+| 10 ✅ | ARM64 y RISC-V | La misma batería básica en ambos |
 
 Pendiente de la instalación, sin fase asignada: actualización con vuelta atrás, dependencias entre paquetes y registro del hardware no soportado.
 

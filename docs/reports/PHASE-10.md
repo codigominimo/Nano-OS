@@ -1,0 +1,52 @@
+# Fase 10 — ARM64 y RISC-V
+
+## Entregado
+
+- `nano-virt`: arranque en las máquinas `virt` de QEMU para AArch64 (EL1) y RISC-V (modo S sobre OpenSBI), cargado con `-kernel`.
+- En ambas: consola serie, excepciones, mapa de memoria del árbol de dispositivos, asignador de marcos, heap, paginación en identidad y temporizador.
+- Paginación: código de solo lectura, datos no ejecutables, página nula y guarda de pila sin mapear.
+- En `nano-kernel`, portables y probados en el host: `fdt` y `paging39` (tres niveles, Sv39 y AArch64).
+- El asignador, el heap y la contabilidad de memoria son los mismos que en x86-64.
+
+## Uso
+
+```powershell
+rustup target add aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf
+```
+```powershell
+cargo xtask virt arm64
+```
+```powershell
+cargo xtask virt riscv64
+```
+
+## Pruebas ejecutadas (QEMU 11.1.0, 256 MiB, TCG)
+
+`cargo xtask test`: código de salida 0, con las pruebas anteriores de x86-64 y estas en `arm64` (cortex-a57) y `riscv64`:
+
+| Caso | Resultado esperado |
+|---|---|
+| `boot` | Batería completa y `NANO READY` |
+| `selftest-panic` | Pánico informado |
+| `selftest-null` | Lectura de la dirección 0 rechazada |
+| `selftest-write-code` | Escritura en código rechazada |
+| `selftest-exec-data` | Ejecución de datos rechazada |
+| `selftest-overflow` | Desbordamiento de pila informado |
+
+## Medidas
+
+| Medida | ARM64 | RISC-V |
+|---|---|---|
+| ELF (bytes) | 92 368 | 26 992 |
+| Imagen en RAM, con pilas (KiB) | 112 | 108 |
+| Tablas de páginas (KiB) | 24 | 28 |
+| RAM libre al terminar (KiB) | 260 688 | 261 284 |
+
+El tiempo de arranque no se ha medido. El ELF de ARM64 salió idéntico al reconstruirlo; el de RISC-V no se ha comprobado.
+
+## Límites
+
+- Sin procesos, llamadas al sistema, módulos, disco, red, escritorio ni IA: siguen siendo solo de x86-64.
+- Sin UEFI ni ISO, y sin probar en placas reales.
+- Las direcciones de la UART, el GIC y el dispositivo de salida son las de `virt`, no se leen del árbol.
+- Una sola CPU. No hay ARM de 32 bits ni ESP32.

@@ -1,4 +1,4 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|test|measure|installer|serve|desktop|ai>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|test|measure|installer|serve|desktop|ai|virt>`.
 
 mod ai_tests;
 mod gui_tests;
@@ -8,6 +8,7 @@ mod net_tests;
 mod png;
 mod qemu;
 mod sign;
+mod virt;
 
 use std::env;
 use std::fs;
@@ -260,7 +261,8 @@ fn test() -> Result<(), String> {
     install_tests::run()?;
     net_tests::run()?;
     gui_tests::run()?;
-    ai_tests::run()
+    ai_tests::run()?;
+    virt::test()
 }
 
 /// El modelo no se distribuye: hay que descargarlo aparte.
@@ -557,7 +559,10 @@ fn main() -> ExitCode {
         "serve" => serve(),
         "desktop" => desktop(),
         "ai" => ai(),
-        _ => Err("uso: cargo xtask <build|run|test|measure|installer|serve|desktop|ai>".into()),
+        "virt" => virt::run(&env::args().nth(2).unwrap_or_default()),
+        _ => {
+            Err("uso: cargo xtask <build|run|test|measure|installer|serve|desktop|ai|virt>".into())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
