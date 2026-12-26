@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod acpi;
 mod bitmap;
+pub mod boot_state;
 pub mod catalog;
 pub mod elf;
 pub mod fat;

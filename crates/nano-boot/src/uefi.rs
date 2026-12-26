@@ -144,6 +144,24 @@ struct File {
     set_position: unsafe extern "efiapi" fn(*mut File, u64) -> Status,
 }
 
+/// ¿Nos arrancó el cargador para probar este sistema?
+///
+/// # Safety
+/// `services` e `image` deben ser válidos y los servicios seguir activos.
+pub unsafe fn is_trial(services: *const BootServices, image: Handle) -> bool {
+    // SAFETY: protocolo del firmware; las opciones miden `options_size`.
+    unsafe {
+        let mut interface: *const c_void = core::ptr::null();
+        if ((*services).handle_protocol)(image, &LOADED_IMAGE, &mut interface) != 0 {
+            return false;
+        }
+        let loaded = &*interface.cast::<LoadedImage>();
+        loaded.options_size == 4
+            && !loaded.options.is_null()
+            && loaded.options.cast::<[u8; 4]>().read_unaligned() == *b"CAND"
+    }
+}
+
 /// Lee un archivo del volumen de arranque a memoria `LoaderData`, que el kernel
 /// conserva. `None` si no existe o está vacío.
 ///

@@ -1,7 +1,7 @@
 //! Instalador interactivo: lo que arranca el medio de instalación.
 
 use crate::console::Console;
-use crate::cpu::{outb, rdtsc};
+use crate::cpu::rdtsc;
 use crate::loader::Loader;
 use crate::modules;
 use crate::modules::Platform;
@@ -350,7 +350,7 @@ impl Installer<'_> {
                         model,
                         drivers: &self.drivers,
                     };
-                    packages::rewrite_disk(frames, to, efi, &contents)?;
+                    packages::update_disk(frames, to, efi, &contents)?;
                     Ok(1)
                 })
             });
@@ -361,6 +361,7 @@ impl Installer<'_> {
             say!(self.console, "NANO update=unchanged disk={disk}");
             return Ok(false);
         }
+        say!(self.console, "Se probará en el siguiente arranque.");
         say!(self.console, "NANO update=ok disk={disk}");
         Ok(true)
     }
@@ -464,15 +465,6 @@ impl Installer<'_> {
         }
         self.ask("Retira el medio de instalación y pulsa Enter para reiniciar.");
         say!(self.console, "NANO reboot");
-        // Reinicio por el controlador 8042 y, si no, por el puerto 0xCF9.
-        outb(0x64, 0xFE);
-        let pause = rdtsc() + self.tsc_khz * 500;
-        while rdtsc() < pause {
-            core::hint::spin_loop();
-        }
-        outb(0xCF9, 0x06);
-        loop {
-            core::hint::spin_loop();
-        }
+        crate::cpu::reboot();
     }
 }

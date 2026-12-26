@@ -261,6 +261,39 @@ pub fn with_partition(
     })
 }
 
+/// Actualiza un disco instalado: deja el sistema nuevo a prueba o, si el disco
+/// no lo admite, sustituye el que hay.
+pub fn update_disk(
+    frames: &mut FrameAllocator,
+    disk: &mut dyn Disk,
+    efi: &[u8],
+    contents: &Contents,
+) -> Result<(), Failure> {
+    with_volume(frames, efi, contents, |volume| {
+        if !install::stage(disk, volume).map_err(Failure::Disk)? {
+            install::rewrite(disk, volume).map_err(Failure::Disk)?;
+        }
+        Ok(0)
+    })
+    .map(drop)
+}
+
+/// El sistema a prueba llegó hasta aquí: se queda.
+pub fn confirm_update(disks: &mut [Box<dyn Disk>]) {
+    for (index, disk) in disks.iter_mut().enumerate() {
+        match install::confirm(disk.as_mut()) {
+            Ok(true) => {
+                let _ = writeln!(Serial, "NANO update.confirmed disk={index}");
+                return;
+            }
+            Ok(false) | Err(InstallError::NotInstalled) => {}
+            Err(error) => {
+                let _ = writeln!(Serial, "NANO update.unconfirmed disk={index} {error:?}");
+            }
+        }
+    }
+}
+
 /// Sustituye el volumen de un disco instalado.
 pub fn rewrite_disk(
     frames: &mut FrameAllocator,

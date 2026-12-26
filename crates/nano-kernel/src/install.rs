@@ -2,6 +2,7 @@
 //! tres: el cargador y dos sistemas. Nunca escribe en un disco que tenga datos
 //! en sus extremos.
 
+use crate::boot_state::{self, State};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -188,7 +189,7 @@ pub fn install_slots(
 ) -> Result<(), InstallError> {
     let total = disk.sectors();
     let sectors = system.len().div_ceil(SECTOR) as u64;
-    if loader.len() as u64 > LOADER_SECTORS * SECTOR as u64 {
+    if loader.len() as u64 > boot_state::SECTOR_IN_ESP * SECTOR as u64 {
         return Err(InstallError::TooSmall);
     }
     check(disk, (LOADER_SECTORS + 2 * sectors) as usize * SECTOR)?;
@@ -197,6 +198,12 @@ pub fn install_slots(
     write_checked(disk, SYSTEM_START + room, &[0; SECTOR])?;
     write_checked(disk, SYSTEM_START, system)?;
     write_checked(disk, PARTITION_START, loader)?;
+    let first = State {
+        active: 0,
+        candidate: None,
+        tried: false,
+    };
+    write_state(disk, &first)?;
     write_tables(
         disk,
         &[
@@ -207,9 +214,24 @@ pub fn install_slots(
     )
 }
 
-/// Inicio y sectores del sistema en uso, si el disco lo instaló [`install`] o
-/// [`install_slots`].
-pub fn installed(disk: &mut dyn Disk) -> Result<(u64, u64), InstallError> {
+/// Sector de `STATE` en el disco.
+const STATE_SECTOR: u64 = PARTITION_START + boot_state::SECTOR_IN_ESP;
+
+fn write_state(disk: &mut dyn Disk, state: &State) -> Result<(), InstallError> {
+    write_checked(disk, STATE_SECTOR, &state.encode())
+}
+
+/// Un disco instalado por [`install`] o [`install_slots`].
+struct Layout {
+    /// Inicio de cada sistema; el segundo solo con cargador.
+    systems: [Option<u64>; 2],
+    /// Sectores de cada uno.
+    sectors: u64,
+    /// Falta en los discos sin cargador, o con uno que no lo lee.
+    state: Option<State>,
+}
+
+fn layout(disk: &mut dyn Disk) -> Result<Layout, InstallError> {
     if disk.sectors() < PARTITION_START {
         return Err(InstallError::NotInstalled);
     }
@@ -221,27 +243,125 @@ pub fn installed(disk: &mut dyn Disk) -> Result<(u64, u64), InstallError> {
     let ours = header.starts_with(b"EFI PART")
         && header[56..72] == DISK_GUID
         && table[16..32] == PARTITION_GUID;
-    // Los discos con una sola partición son el sistema.
-    let entry = if table[128 + 16..128 + 32] == SYSTEM_A {
-        &table[128..]
-    } else {
-        &table[..]
+    let total = disk.sectors();
+    let partition = |index: usize| {
+        let entry = &table[128 * index..];
+        let field = |at: usize| u64::from_le_bytes(*entry[at..].first_chunk().unwrap_or(&[0; 8]));
+        let (first, last) = (field(32), field(40));
+        (first >= PARTITION_START && last >= first && last < total)
+            .then(|| (first, last - first + 1))
     };
-    let field = |at: usize| u64::from_le_bytes(*entry[at..].first_chunk().unwrap_or(&[0; 8]));
-    let (first, last) = (field(32), field(40));
-    (ours && first >= PARTITION_START && last >= first && last < disk.sectors())
-        .then(|| (first, last - first + 1))
-        .ok_or(InstallError::NotInstalled)
+    // Los discos con una sola partición son el sistema.
+    let two = table[128 + 16..128 + 32] == SYSTEM_A;
+    let (first, sectors) = partition(usize::from(two))
+        .filter(|_| ours)
+        .ok_or(InstallError::NotInstalled)?;
+    if !two {
+        return Ok(Layout {
+            systems: [Some(first), None],
+            sectors,
+            state: None,
+        });
+    }
+    let second = partition(2).filter(|p| p.1 == sectors).map(|p| p.0);
+    let mut sector = [0; SECTOR];
+    disk.read(STATE_SECTOR, &mut sector)?;
+    Ok(Layout {
+        systems: [Some(first), second],
+        sectors,
+        state: State::decode(&sector),
+    })
 }
 
-/// Sustituye el volumen del sistema en uso. No es atómico: un corte a medias
-/// puede dejarlo sin arrancar.
-pub fn rewrite(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
-    let (first, sectors) = installed(disk)?;
+impl Layout {
+    fn system(&self, index: u8) -> Result<u64, InstallError> {
+        self.systems
+            .get(usize::from(index))
+            .copied()
+            .flatten()
+            .ok_or(InstallError::NotInstalled)
+    }
+
+    fn active(&self) -> u8 {
+        self.state.map_or(0, |s| s.active)
+    }
+}
+
+/// Inicio y sectores del sistema fijo.
+pub fn installed(disk: &mut dyn Disk) -> Result<(u64, u64), InstallError> {
+    let layout = layout(disk)?;
+    Ok((layout.system(layout.active())?, layout.sectors))
+}
+
+fn fits(volume: &[u8], sectors: u64) -> Result<(), InstallError> {
     if volume.len().div_ceil(SECTOR) as u64 > sectors {
         return Err(InstallError::TooSmall);
     }
-    write_checked(disk, first, volume)
+    Ok(())
+}
+
+/// Sustituye el volumen del sistema fijo. No es atómico: un corte a medias
+/// puede dejarlo sin arrancar.
+pub fn rewrite(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
+    let layout = layout(disk)?;
+    fits(volume, layout.sectors)?;
+    // Un candidato anterior desharía el cambio.
+    if let Some(state) = layout.state.filter(|s| s.candidate.is_some()) {
+        let kept = State {
+            candidate: None,
+            tried: false,
+            ..state
+        };
+        write_state(disk, &kept)?;
+    }
+    write_checked(disk, layout.system(layout.active())?, volume)
+}
+
+/// Escribe `volume` en el sistema libre y lo deja a prueba para el siguiente
+/// arranque. `false`, sin escribir, si el disco no admite pruebas.
+pub fn stage(disk: &mut dyn Disk, volume: &[u8]) -> Result<bool, InstallError> {
+    let layout = layout(disk)?;
+    let (Some(state), Some(_)) = (layout.state, layout.systems[1]) else {
+        return Ok(false);
+    };
+    fits(volume, layout.sectors)?;
+    let spare = 1 - state.active;
+    let idle = State {
+        candidate: None,
+        tried: false,
+        ..state
+    };
+    // Mientras se escribe no hay nada que probar.
+    write_state(disk, &idle)?;
+    write_checked(disk, layout.system(spare)?, volume)?;
+    write_state(
+        disk,
+        &State {
+            candidate: Some(spare),
+            ..idle
+        },
+    )?;
+    Ok(true)
+}
+
+/// El sistema a prueba arrancó bien: pasa a ser el fijo. `false` si el disco no
+/// tenía ninguna prueba en curso.
+pub fn confirm(disk: &mut dyn Disk) -> Result<bool, InstallError> {
+    let Some(state) = layout(disk)?.state else {
+        return Ok(false);
+    };
+    let Some(candidate) = state.candidate.filter(|_| state.tried) else {
+        return Ok(false);
+    };
+    write_state(
+        disk,
+        &State {
+            active: candidate,
+            candidate: None,
+            tried: false,
+        },
+    )?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -336,6 +456,24 @@ mod tests {
         rewrite(&mut disk, &[9; SECTOR]).unwrap();
         assert_eq!(disk.data[4096 * SECTOR], 9);
         assert_eq!(disk.data[2048 * SECTOR], 5);
+    }
+
+    #[test]
+    fn stages_an_update_and_confirms_it() {
+        let mut disk = Memory::new(16384);
+        install_slots(&mut disk, &[5; SECTOR], &VOLUME).unwrap();
+        assert_eq!(confirm(&mut disk), Ok(false));
+        assert_eq!(stage(&mut disk, &[9; SECTOR]), Ok(true));
+        // Hasta confirmar, el fijo sigue siendo A.
+        assert_eq!(installed(&mut disk), Ok((4096, 8)));
+        assert_eq!(confirm(&mut disk), Ok(false));
+        let mut sector = [0; SECTOR];
+        disk.read(STATE_SECTOR, &mut sector).unwrap();
+        let state = State::decode(&sector).unwrap();
+        assert_eq!(state.candidate, Some(1));
+        write_state(&mut disk, &boot_state::choose(state).1.unwrap()).unwrap();
+        assert_eq!(confirm(&mut disk), Ok(true));
+        assert_eq!(installed(&mut disk), Ok((4096 + 8, 8)));
     }
 
     #[test]

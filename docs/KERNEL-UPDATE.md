@@ -1,6 +1,6 @@
-# Actualización del kernel con vuelta atrás (diseño; hecha la fase 1)
+# Actualización con vuelta atrás (hechas las fases 1 y 2)
 
-Alcance: x86-64. Sustituye a la actualización actual de `actualizar`, que conserva el kernel y no es atómica.
+Alcance: x86-64. `actualizar` ya escribe en el sistema libre y vuelve atrás si falla; todavía conserva el kernel.
 
 ## Idea
 
@@ -52,6 +52,8 @@ El **cargador** es una aplicación UEFI propia y pequeña, como `nano-efi`. No s
 
 ## Fases
 
-1. **Hecha:** cargador (`crates/nano-loader`) y disco de tres particiones. Todavía no lee `STATE`: arranca A y, si el firmware no puede cargarlo, B. `actualizar` sigue reescribiendo A. El cargador que no se actualizará nunca será el de la fase 2, así que un disco instalado con el de ahora habrá que reinstalarlo.
-2. `actualizar` al sistema libre, con confirmación y vuelta atrás.
+1. **Hecha:** cargador (`crates/nano-loader`) y disco de tres particiones.
+2. **Hecha:** `actualizar` al sistema libre, con prueba única, confirmación, reinicio ante pánico y vuelta atrás. Probado en QEMU: actualización correcta, pánico y prueba sin confirmar. El corte a media escritura no tiene prueba propia.
 3. Kernel en el repositorio.
+
+La confirmación ocurre tras cargar los controladores y pedir la red, antes de los programas. Los discos instalados con el cargador de la fase 1 se actualizan sin prueba, como antes.

@@ -12,6 +12,8 @@ bench = false
 [features]
 # Solo para las imágenes de prueba.
 selftest-panic = []
+# Falla antes de confirmar una actualización.
+selftest-early-panic = []
 selftest-fault = []
 selftest-null = []
 selftest-write-code = []

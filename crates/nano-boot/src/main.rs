@@ -158,6 +158,9 @@ pub unsafe extern "efiapi" fn efi_main(
             .or(setup)
             .and_then(|_| file("\\EFI\\BOOT\\BOOTX64.EFI"));
         let catalog = file("\\EFI\\NANO\\CATALOG");
+        if uefi::is_trial(services, image) {
+            cpu::TRIAL.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
         let drivers = file("\\EFI\\NANO\\DRIVERS");
         let loader = file("\\EFI\\NANO\\LOADER");
         let removal = file("\\EFI\\NANO\\REMOVE");
@@ -278,6 +281,12 @@ extern "efiapi" fn run() -> ! {
         if network.is_some() {
             break;
         }
+    }
+    #[cfg(feature = "selftest-early-panic")]
+    panic!("selftest");
+    #[allow(unreachable_code)]
+    if cpu::TRIAL.load(core::sync::atomic::Ordering::Relaxed) {
+        packages::confirm_update(&mut disks);
     }
     // El medio de instalación abre el instalador y nada más.
     if let (Some(repository), Some(efi)) = (handoff.setup, handoff.installer) {

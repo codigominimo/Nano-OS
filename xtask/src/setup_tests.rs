@@ -1,6 +1,8 @@
 //! Ciclo completo: la ISO abre el instalador, instala desde el repositorio o
 //! desde el propio medio, y el disco arranca sin conexión.
 
+mod rollback;
+
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, net_tests, qemu, repo};
 use nano_kernel::module::Version;
@@ -171,9 +173,14 @@ pub fn run() -> Result<(), String> {
     let serial = net_tests::serve(&disk, &["logger http 200"])?;
     contains(
         &serial,
-        &["NANO package name=httpd version=0.1.1 signature=ok"],
+        &[
+            "NANO loader.trial",
+            "NANO package name=httpd version=0.1.1 signature=ok",
+            "NANO update.confirmed disk=0",
+        ],
     )?;
     println!("ok setup::updates-an-installed-disk");
+    rollback::run(&disk)?;
 
     // Un catálogo antiguo, aunque esté firmado, no deshace la actualización.
     repo::generate()?;

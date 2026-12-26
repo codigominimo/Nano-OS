@@ -37,14 +37,38 @@ pub fn rdtsc() -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
-#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
     Success = 0x10,
     Failure = 0x11,
 }
 
 /// Con `isa-debug-exit` QEMU termina; sin él, la CPU queda detenida.
+/// Este sistema está a prueba: si falla, se reinicia para volver al anterior.
+pub static TRIAL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Reinicia por el controlador 8042 y, si no, por el puerto 0xCF9.
+pub fn reboot() -> ! {
+    outb(0x64, 0xFE);
+    // Margen para que el primero actúe.
+    for _ in 0..1_000_000 {
+        core::hint::spin_loop();
+    }
+    outb(0xCF9, 0x06);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 pub fn exit(code: ExitCode) -> ! {
+    if code == ExitCode::Failure && TRIAL.load(core::sync::atomic::Ordering::Relaxed) {
+        // Unos segundos para leer el fallo en pantalla.
+        let end = rdtsc() + 10_000_000_000;
+        while rdtsc() < end {
+            core::hint::spin_loop();
+        }
+        reboot();
+    }
     outb(0xF4, code as u8);
     loop {
         // SAFETY: detener la CPU no afecta a la memoria.
