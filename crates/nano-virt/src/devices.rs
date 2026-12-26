@@ -1,0 +1,176 @@
+//! PCIe y los controladores virtio en las máquinas `virt`. Sin firmware que lo
+//! haga, el kernel reparte aquí las direcciones de los dispositivos.
+
+use crate::{Physical, arch, fail, println};
+use core::fmt::Write;
+use nano_driver::disk::Sectors;
+use nano_driver::virtio::{Bus, Part, Transport};
+use nano_driver::virtio_blk::{self, BlockDisk};
+use nano_kernel::fdt::PciHost;
+use nano_kernel::memory::FrameAllocator;
+use nano_kernel::pci;
+
+const MAX_DEVICES: usize = 16;
+
+/// Espacio de configuración del bus 0, mapeado en memoria (ECAM).
+struct Ecam(u64);
+
+impl Ecam {
+    fn at(&self, device: u8, function: u8, offset: u8) -> *mut u32 {
+        let slot = (u64::from(device) << 15) | (u64::from(function) << 12);
+        (self.0 + slot + u64::from(offset & !3)) as *mut u32
+    }
+}
+
+impl pci::ConfigSpace for Ecam {
+    fn read(&mut self, bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+        if bus != 0 {
+            return u32::MAX;
+        }
+        // SAFETY: dentro del megabyte del bus 0, mapeado como dispositivo.
+        unsafe { self.at(device, function, offset).read_volatile() }
+    }
+}
+
+impl Ecam {
+    fn put(&mut self, device: pci::Device, offset: u8, value: u32) {
+        let at = self.at(device.device, device.function, offset);
+        // SAFETY: como en `read`.
+        unsafe { at.write_volatile(value) }
+    }
+}
+
+/// Lo encontrado, con las direcciones ya repartidas.
+pub struct Found {
+    ecam: u64,
+    devices: [Option<pci::Device>; MAX_DEVICES],
+    /// Tramo de la ventana que usan los dispositivos.
+    pub window: (u64, u64),
+}
+
+/// Antes de paginar: enumera el bus 0 y asigna sus BAR.
+pub fn assign(host: &PciHost) -> Found {
+    let mut ecam = Ecam(host.ecam);
+    let mut devices = [None; MAX_DEVICES];
+    let mut count = 0;
+    pci::scan(&mut ecam, |device| {
+        if let Some(slot) = devices.get_mut(count) {
+            *slot = Some(device);
+            count += 1;
+        }
+    });
+    let (start, end) = host.window;
+    let mut next = start;
+    for device in devices.iter().flatten() {
+        let write = |ecam: &mut Ecam, offset, value| ecam.put(*device, offset, value);
+        if !pci::assign_bars(&mut ecam, write, *device, &mut next, end) {
+            fail("no caben los dispositivos PCI");
+        }
+    }
+    Found {
+        ecam: host.ecam,
+        devices,
+        window: (start, next),
+    }
+}
+
+struct Platform<'a, 'b> {
+    ecam: Ecam,
+    frames: &'a mut FrameAllocator<'b>,
+    window: (u64, u64),
+}
+
+impl pci::ConfigSpace for Platform<'_, '_> {
+    fn read(&mut self, bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+        self.ecam.read(bus, device, function, offset)
+    }
+}
+
+impl Bus for Platform<'_, '_> {
+    fn config_write(&mut self, device: pci::Device, offset: u8, value: u32) {
+        self.ecam.put(device, offset, value);
+    }
+
+    /// La ventana usada ya está mapeada: solo se comprueba.
+    fn map_mmio(&mut self, address: u64, length: u64) -> Result<(), &'static str> {
+        let end = address.checked_add(length);
+        (address >= self.window.0 && end.is_some_and(|end| end <= self.window.1))
+            .then_some(())
+            .ok_or("registro fuera de la ventana PCI")
+    }
+
+    fn page(&mut self) -> Option<u64> {
+        nano_kernel::paging39::Tables::alloc(&mut Physical {
+            frames: &mut *self.frames,
+            count: 0,
+        })
+    }
+
+    fn tsc_khz(&self) -> u64 {
+        arch::timer_frequency(self.timebase()) / 1000
+    }
+}
+
+impl Platform<'_, '_> {
+    fn timebase(&self) -> u64 {
+        crate::TIMEBASE.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn disk(platform: &mut Platform, device: pci::Device) -> Result<(), &'static str> {
+    let mut disk = BlockDisk::open(platform, device)?;
+    disk.transfer(false, 0, 512).ok_or("lectura fallida")?;
+    let sectors = disk.sectors();
+    let first = &disk.buffer()[..16];
+    let text = first.split(|&b| b == 0).next().unwrap_or_default();
+    let text = core::str::from_utf8(text).unwrap_or("?");
+    println!("NANO module.virtio-blk=active sectors={sectors} first={text:?}");
+    // Solo la imagen de prueba escribe en el disco.
+    #[cfg(feature = "selftest-disk-write")]
+    {
+        disk.buffer()[..512].fill(0);
+        disk.buffer()[..10].copy_from_slice(b"NANO-WRITE");
+        disk.transfer(true, 1, 512).ok_or("escritura fallida")?;
+        println!("NANO disk.write=ok");
+    }
+    Ok(())
+}
+
+fn random(platform: &mut Platform, device: pci::Device) -> Result<(), &'static str> {
+    let mut transport = Transport::open(platform, device)?;
+    let written = transport.request(&[Part {
+        offset: 0,
+        length: 16,
+        device_writes: true,
+    }])?;
+    if written == 0 || transport.buffer()[..16] == [0; 16] {
+        return Err("sin datos aleatorios");
+    }
+    println!("NANO module.virtio-rng=active bytes={written}");
+    Ok(())
+}
+
+/// Con la paginación activa: pone en marcha lo que reconozca.
+pub fn start(found: &Found, frames: &mut FrameAllocator) {
+    let mut platform = Platform {
+        ecam: Ecam(found.ecam),
+        frames,
+        window: found.window,
+    };
+    for &device in found.devices.iter().flatten() {
+        println!(
+            "NANO pci 00:{:02x}.{} {:04x}:{:04x}",
+            device.device, device.function, device.vendor, device.id
+        );
+        let (name, result) = if virtio_blk::matches(device) {
+            ("virtio-blk", disk(&mut platform, device))
+        } else if device.vendor == 0x1AF4 && matches!(device.id, 0x1005 | 0x1044) {
+            ("virtio-rng", random(&mut platform, device))
+        } else {
+            continue;
+        };
+        if let Err(reason) = result {
+            println!("NANO module.{name}=failed {reason}");
+        }
+    }
+}

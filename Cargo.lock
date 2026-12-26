@@ -206,6 +206,7 @@ dependencies = [
 name = "nano-virt"
 version = "0.1.0"
 dependencies = [
+ "nano-driver",
  "nano-kernel",
 ]
 

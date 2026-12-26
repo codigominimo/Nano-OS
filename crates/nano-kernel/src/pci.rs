@@ -69,9 +69,106 @@ pub fn scan(config: &mut impl ConfigSpace, mut visit: impl FnMut(Device)) {
     }
 }
 
+/// Asigna direcciones a las BAR de memoria de `device`, para máquinas sin
+/// firmware que lo haga. Deja la memoria del dispositivo sin activar; `false`
+/// si no caben antes de `end`.
+pub fn assign_bars<C: ConfigSpace>(
+    config: &mut C,
+    mut write: impl FnMut(&mut C, u8, u32),
+    device: Device,
+    next: &mut u64,
+    end: u64,
+) -> bool {
+    let read = |config: &mut C, at| config.read(device.bus, device.device, device.function, at);
+    // Los puentes (tipo 1) solo tienen dos BAR y no se tocan.
+    if (read(config, 0x0C) >> 16) & 0x7F != 0 {
+        return true;
+    }
+    let command = read(config, 4) & 0xFFFF;
+    write(config, 4, command & !0b10);
+    let mut index = 0;
+    while index < 6 {
+        let offset = 0x10 + index * 4;
+        index += 1;
+        let original = read(config, offset);
+        if original & 1 != 0 {
+            continue;
+        }
+        let wide = original & 0b110 == 0b100;
+        write(config, offset, u32::MAX);
+        let mut mask = u64::from(read(config, offset) & !0xF) | 0xFFFF_FFFF_0000_0000;
+        if wide {
+            index += 1;
+            write(config, offset + 4, u32::MAX);
+            let high = u64::from(read(config, offset + 4));
+            mask = (high << 32) | (mask & 0xFFFF_FFFF);
+        }
+        // Sin bits de dirección, la BAR no existe.
+        if mask & 0xFFFF_FFFF == 0 && (!wide || mask >> 32 == 0) {
+            continue;
+        }
+        let size = (!mask).wrapping_add(1);
+        let address = next.next_multiple_of(size.max(4096));
+        if address.checked_add(size).is_none_or(|last| last > end) {
+            return false;
+        }
+        write(config, offset, address as u32 | (original & 0xF));
+        if wide {
+            write(config, offset + 4, (address >> 32) as u32);
+        }
+        *next = address + size;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Una BAR de 64 bits de 16 KiB en los índices 4 y 5.
+    struct Bars([u32; 16]);
+
+    impl ConfigSpace for Bars {
+        fn read(&mut self, _: u8, _: u8, _: u8, offset: u8) -> u32 {
+            self.0[usize::from(offset / 4)]
+        }
+    }
+
+    #[test]
+    fn assigns_a_wide_bar_inside_the_window() {
+        let device = Device {
+            bus: 0,
+            device: 1,
+            function: 0,
+            vendor: 1,
+            id: 1,
+            class: 0,
+            subclass: 0,
+            interface: 0,
+        };
+        let write = |bars: &mut Bars, offset: u8, value: u32| {
+            bars.0[usize::from(offset / 4)] = match offset {
+                0x20 => (value & !0x3FFF) | 4,
+                0x24 => value,
+                4 => value,
+                _ => 0,
+            };
+        };
+        let mut bars = Bars([0; 16]);
+        bars.0[8] = 4;
+        let mut next = 0x1000_1000;
+        assert!(assign_bars(
+            &mut bars,
+            write,
+            device,
+            &mut next,
+            0x2000_0000
+        ));
+        assert_eq!((bars.0[8], bars.0[9]), (0x1000_4004, 0));
+        assert_eq!(next, 0x1000_8000);
+        let full = next;
+        assert!(!assign_bars(&mut bars, write, device, &mut next, full));
+    }
 
     /// (bus, dispositivo, función, tipo de cabecera, bus secundario)
     struct Fake(&'static [(u8, u8, u8, u8, u8)]);

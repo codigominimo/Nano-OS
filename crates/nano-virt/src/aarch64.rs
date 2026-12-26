@@ -126,7 +126,7 @@ pub unsafe fn enable_paging(root: u64) {
     // Atributo 0: memoria normal; 1: dispositivo.
     const MAIR: u64 = 0xFF;
     // 39 bits, gránulo de 4 KiB, cacheable y compartible; sin TTBR1.
-    const TCR: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (1 << 32);
+    const TCR: u64 = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32);
     // SAFETY: responsabilidad del llamante.
     unsafe {
         asm!(

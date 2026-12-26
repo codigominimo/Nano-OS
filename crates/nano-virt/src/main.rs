@@ -8,6 +8,7 @@ extern crate alloc;
 #[cfg_attr(target_arch = "aarch64", path = "aarch64.rs")]
 #[cfg_attr(target_arch = "riscv64", path = "riscv64.rs")]
 mod arch;
+mod devices;
 #[path = "../../nano-boot/src/heap.rs"]
 mod heap;
 
@@ -26,6 +27,8 @@ const HZ: u64 = 100;
 const MAX_REGIONS: usize = 64;
 const SUCCESS: u32 = 33;
 const FAILURE: u32 = 35;
+/// Frecuencia del contador según el árbol de dispositivos.
+pub static TIMEBASE: AtomicU64 = AtomicU64::new(0);
 
 struct Exclusive<T>(UnsafeCell<T>);
 // SAFETY: una sola CPU activa y el kernel no es reentrante.
@@ -132,11 +135,17 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     check_heap();
     println!("NANO mem.heap_kib={}", heap::BYTES / 1024);
 
-    let tables = init_paging(&mut frames, &machine, &image);
+    TIMEBASE.store(machine.timebase, Ordering::Relaxed);
+    let pci = machine.pci.map(|host| (host.ecam, devices::assign(&host)));
+    let mmio = pci.as_ref().map(|(ecam, found)| (*ecam, found.window));
+    let tables = init_paging(&mut frames, &machine, &image, mmio);
     println!("NANO paging=ok");
     println!("NANO mem.page_tables_kib={}", tables * PAGE / 1024);
 
     check_timer(arch::timer_frequency(machine.timebase));
+    if let Some((_, found)) = &pci {
+        devices::start(found, &mut frames);
+    }
     selftest();
 
     println!("NANO mem.free_kib={}", frames.free_bytes() / 1024);
@@ -265,7 +274,12 @@ impl Tables for Physical<'_, '_> {
 /// Identidad: la RAM (con código de solo lectura, datos no ejecutables y la
 /// guarda de la pila sin mapear) y los dispositivos que se usan. Devuelve el
 /// número de tablas.
-fn init_paging(frames: &mut FrameAllocator, machine: &Machine, image: &Image) -> u64 {
+fn init_paging(
+    frames: &mut FrameAllocator,
+    machine: &Machine,
+    image: &Image,
+    pci: Option<(u64, (u64, u64))>,
+) -> u64 {
     let mut tables = Physical { frames, count: 0 };
     let Some(root) = tables.alloc() else {
         fail("sin memoria para las tablas");
@@ -277,6 +291,13 @@ fn init_paging(frames: &mut FrameAllocator, machine: &Machine, image: &Image) ->
     };
     for &device in arch::DEVICES {
         map(device, PAGE, Kind::Device);
+    }
+    // El bus 0 del espacio de configuración y las BAR repartidas.
+    if let Some((ecam, (start, end))) = pci {
+        map(ecam, BLOCK, Kind::Device);
+        for block in (start..end).step_by(BLOCK as usize) {
+            map(block, BLOCK, Kind::Device);
+        }
     }
     let reserved = machine.reserved.as_slice();
     let overlaps = |start, end| reserved.iter().any(|r| r.0 < end && r.1 > start);

@@ -14,9 +14,27 @@ pub trait Bus: pci::ConfigSpace {
     fn tsc_khz(&self) -> u64;
 }
 
+/// Contador de tiempo del procesador; `tsc_khz` es su frecuencia.
+#[cfg(target_arch = "x86_64")]
 fn rdtsc() -> u64 {
     // SAFETY: instrucción siempre disponible en x86-64.
     unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn rdtsc() -> u64 {
+    let value;
+    // SAFETY: el contador virtual se puede leer siempre.
+    unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) value) };
+    value
+}
+
+#[cfg(target_arch = "riscv64")]
+fn rdtsc() -> u64 {
+    let value;
+    // SAFETY: OpenSBI permite leer `time` desde el modo S.
+    unsafe { core::arch::asm!("rdtime {}", out(reg) value) };
+    value
 }
 
 /// Espera activa a un dispositivo, medio segundo como mucho.

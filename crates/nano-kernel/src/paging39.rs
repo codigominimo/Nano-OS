@@ -98,7 +98,12 @@ pub fn map(
     size: u64,
     kind: Kind,
 ) -> Result<(), MapError> {
-    if (size != PAGE && size != BLOCK) || !address.is_multiple_of(size) || address >= 1 << 38 {
+    // Sv39 extiende el signo del bit 38; AArch64 usa los 39 bits.
+    let limit: u64 = match arch {
+        Arch::Sv39 => 1 << 38,
+        Arch::Aarch64 => 1 << 39,
+    };
+    if (size != PAGE && size != BLOCK) || !address.is_multiple_of(size) || address >= limit {
         return Err(MapError::Address);
     }
     let last = if size == PAGE { 0 } else { 1 };

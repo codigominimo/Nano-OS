@@ -2,6 +2,7 @@
 
 use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, expect, qemu, root};
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 
 pub struct Machine {
@@ -68,6 +69,34 @@ pub fn run(name: &str) -> Result<(), String> {
     expect(&run, QEMU_SUCCESS, &["NANO READY"])
 }
 
+/// Lee y escribe un disco virtio y pide datos a virtio-rng.
+fn disk(machine: &Machine) -> Result<(), String> {
+    let path = root().join(format!("build/virt-{}.img", machine.name));
+    let mut image = vec![0; 1 << 20];
+    image[..9].copy_from_slice(b"NANO-READ");
+    fs::write(&path, image).map_err(|e| e.to_string())?;
+    let drive = format!("file={},format=raw,if=none,id=d0", path.display());
+    let mut args = machine.args.to_vec();
+    args.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"]);
+    args.extend(["-device", "virtio-rng-pci"]);
+    let kernel = build(machine, Some("selftest-disk-write"))?;
+    let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
+    for wanted in [
+        "NANO module.virtio-blk=active sectors=2048 first=\"NANO-READ\"",
+        "NANO disk.write=ok",
+        "NANO module.virtio-rng=active",
+    ] {
+        expect(&run, QEMU_SUCCESS, &[wanted, "NANO READY"])
+            .map_err(|e| format!("{} disco: {e}", machine.name))?;
+    }
+    let written = fs::read(&path).map_err(|e| e.to_string())?;
+    if written[512..522] != *b"NANO-WRITE" {
+        return Err(format!("{}: la escritura no llegó al disco", machine.name));
+    }
+    println!("ok {}::virtio-disk-and-rng", machine.name);
+    Ok(())
+}
+
 pub fn test() -> Result<(), String> {
     let cases: [(Option<&str>, i32, &[&str]); 6] = [
         (
@@ -121,6 +150,7 @@ pub fn test() -> Result<(), String> {
             expect(&run, code, markers).map_err(|e| format!("{} {name}: {e}", machine.name))?;
             println!("ok {}::{name}", machine.name);
         }
+        disk(machine)?;
     }
     Ok(())
 }

@@ -44,9 +44,19 @@ cargo xtask virt riscv64
 
 El tiempo de arranque no se ha medido. El ELF de ARM64 salió idéntico al reconstruirlo; el de RISC-V no se ha comprobado.
 
+## Controladores (añadidos después)
+
+| Controlador | ARM64 | RISC-V | Probado en |
+|---|---|---|---|
+| Bus PCIe (ECAM del árbol de dispositivos, bus 0, reparto de BAR) | sí | sí | QEMU |
+| Disco `virtio-blk` (mismo código que el paquete de x86-64) | sí | sí | QEMU: lectura y escritura |
+| Aleatoriedad `virtio-rng` | sí | sí | QEMU |
+
+Van enlazados en el kernel: todavía no hay paquetes, firma ni repositorio en estas arquitecturas. El kernel solo lee el disco al arrancar (la escritura es de la prueba).
+
 ## Límites
 
-- Sin procesos, llamadas al sistema, módulos, disco, red, escritorio ni IA: siguen siendo solo de x86-64.
+- Sin procesos, llamadas al sistema, módulos cargables, red, teclado, pantalla, escritorio ni IA: siguen siendo solo de x86-64. Sin puentes PCI.
 - Sin UEFI ni ISO, y sin probar en placas reales.
 - Las direcciones de la UART, el GIC y el dispositivo de salida son las de `virt`, no se leen del árbol.
 - Una sola CPU. No hay ARM de 32 bits ni ESP32.

@@ -40,6 +40,41 @@ pub struct Machine {
     pub reserved: Ranges,
     /// Hz del contador de tiempo (RISC-V); 0 si no se indica.
     pub timebase: u64,
+    /// Puente PCIe genérico (ECAM), si lo hay.
+    pub pci: Option<PciHost>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PciHost {
+    /// Base del espacio de configuración del bus 0.
+    pub ecam: u64,
+    /// Ventana `[inicio, fin)` para BAR de memoria de 32 bits.
+    pub window: (u64, u64),
+}
+
+/// Propiedades del nodo que se está leyendo, por si es el puente PCIe.
+#[derive(Default)]
+struct Node<'a> {
+    pci: bool,
+    reg: &'a [u8],
+    ranges: &'a [u8],
+}
+
+impl Node<'_> {
+    /// Supone padres de dos celdas, como en las máquinas `virt`.
+    fn host(&self) -> Option<PciHost> {
+        if !self.pci {
+            return None;
+        }
+        let ecam = be64(self.reg, 0)?;
+        // Hijo (3 celdas), padre (2) y longitud (2).
+        let window = self.ranges.as_chunks::<28>().0.iter().find_map(|entry| {
+            (be32(entry, 0)? >> 24 == 2).then_some(())?;
+            let start = be64(entry, 12)?;
+            Some((start, start.checked_add(be64(entry, 20)?)?))
+        })?;
+        Some(PciHost { ecam, window })
+    }
 }
 
 fn be32(data: &[u8], at: usize) -> Option<u32> {
@@ -106,11 +141,14 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
     let (mut address, mut size) = (2, 1);
     let mut depth = 0;
     let (mut memory, mut reserved) = (false, false);
+    let mut node = Node::default();
     loop {
         let token = be32(blob, at)?;
         at += 4;
         match token {
             BEGIN_NODE => {
+                machine.pci = machine.pci.or_else(|| node.host());
+                node = Node::default();
                 let name = cstr(blob, at)?;
                 at += (name.len() + 1).next_multiple_of(4);
                 depth += 1;
@@ -120,6 +158,8 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                 }
             }
             END_NODE => {
+                machine.pci = machine.pci.or_else(|| node.host());
+                node = Node::default();
                 depth -= 1;
                 if depth == 0 {
                     break;
@@ -133,6 +173,17 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                 let name = cstr(blob, strings.checked_add(be32(blob, at + 4)? as usize)?)?;
                 let value = blob.get(at + 8..)?.get(..length)?;
                 at += 8 + length.next_multiple_of(4);
+                match name {
+                    b"compatible" => {
+                        let mut names = value.split(|&b| b == 0);
+                        node.pci = names.any(|n| n == b"pci-host-ecam-generic");
+                    }
+                    b"ranges" => node.ranges = value,
+                    _ => {}
+                }
+                if name == b"reg" {
+                    node.reg = value;
+                }
                 match name {
                     b"#address-cells" if depth == 1 => address = be32(value, 0)?,
                     b"#size-cells" if depth == 1 => size = be32(value, 0)?,
