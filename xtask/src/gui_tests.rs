@@ -281,7 +281,7 @@ fn usb_installer() -> Result<(), String> {
     extra.extend(NETWORK);
     extra.extend(["-device", "qemu-xhci", "-device", "usb-kbd"]);
     // La pregunta no acaba en salto de línea: se espera la línea anterior.
-    qemu::serve(
+    let serial = qemu::serve(
         Some(&iso),
         &extra,
         "NANO usb.hid=keyboard",
@@ -290,7 +290,12 @@ fn usb_installer() -> Result<(), String> {
         || {
             let mut monitor = Monitor::connect(port)?;
             thread::sleep(Duration::from_secs(5));
-            for key in ["s", "e", "r", "v", "e", "r", "ret"] {
+            // Las mayúsculas se escriben y se borran antes de contestar.
+            let shifted = ["shift-x", "shift-q", "backspace", "backspace"];
+            for key in shifted
+                .into_iter()
+                .chain(["s", "e", "r", "v", "e", "r", "ret"])
+            {
                 monitor.command(&format!("sendkey {key}"))?;
             }
             // La pregunta siguiente solo se ve al completar la línea.
@@ -298,6 +303,9 @@ fn usb_installer() -> Result<(), String> {
             Ok(())
         },
     )?;
+    if !serial.contains("XQ") {
+        return Err(format!("sin mayúsculas en el eco:\n{serial}"));
+    }
     println!("ok gui::installer-answers-from-usb");
     Ok(())
 }

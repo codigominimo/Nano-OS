@@ -126,7 +126,7 @@ Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han pro
 
 `usb-input` maneja el controlador xHCI (USB 2 y 3) y los teclados y ratones con protocolo de arranque. Probado en QEMU, no en hardware real.
 
-Solo ve lo conectado al encender y **directamente a un puerto**: no hay concentradores (incluidos los de algunos monitores, teclados o cajas) ni conexión en caliente. La distribución del teclado es la estadounidense, sin mayúsculas.
+Solo ve lo conectado al encender y **directamente a un puerto**: no hay concentradores (incluidos los de algunos monitores, teclados o cajas) ni conexión en caliente. La distribución del teclado (PS/2 y USB) es la estadounidense, con Mayús y Bloq Mayús; no hay teclas muertas, AltGr ni letras fuera de ASCII.
 
 ## Lo que todavía no hace
 

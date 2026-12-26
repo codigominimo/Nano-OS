@@ -9,15 +9,33 @@ const CAPACITY: usize = 64;
 const KEYS: &[u8; 58] =
     b"\0\x1B1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0\0\0 ";
 
+/// Los signos que cambian con mayúsculas, sin ellas y con ellas.
+const PLAIN: &[u8; 21] = b"1234567890-=[]\\;'`,./";
+const SHIFTED: &[u8; 21] = b"!@#$%^&*()_+{}|:\"~<>?";
+
+/// Aplica Mayús y Bloq Mayús; este último solo afecta a las letras.
+fn shifted(key: u8, shift: bool, caps: bool) -> u8 {
+    if key.is_ascii_lowercase() && shift != caps {
+        return key.to_ascii_uppercase();
+    }
+    match PLAIN.iter().position(|&plain| plain == key) {
+        Some(at) if shift => SHIFTED[at],
+        _ => key,
+    }
+}
+
 #[derive(Default)]
 pub struct Decoder {
     extended: bool,
+    /// Mayús izquierda (bit 0) y derecha (bit 1) pulsadas.
+    shift: u8,
+    caps: bool,
     packet: [u8; 3],
     received: usize,
 }
 
 impl Decoder {
-    /// Solo pulsaciones; las teclas extendidas se ignoran.
+    /// Solo pulsaciones (y soltar Mayús); las teclas extendidas se ignoran.
     pub fn keyboard(&mut self, code: u8) -> Option<Event> {
         if code == 0xE0 {
             self.extended = true;
@@ -26,8 +44,16 @@ impl Decoder {
         if core::mem::take(&mut self.extended) {
             return None;
         }
+        match code {
+            0x2A => self.shift |= 1,
+            0xAA => self.shift &= !1,
+            0x36 => self.shift |= 2,
+            0xB6 => self.shift &= !2,
+            0x3A => self.caps = !self.caps,
+            _ => {}
+        }
         let key = *KEYS.get(usize::from(code))?;
-        (key != 0).then_some(Event::Key(key))
+        (key != 0).then(|| Event::Key(shifted(key, self.shift != 0, self.caps)))
     }
 
     /// Paquetes de tres bytes. El primero siempre tiene el bit 3.
@@ -65,6 +91,7 @@ const USAGES: &[u8; 53] = b"abcdefghijklmnopqrstuvwxyz1234567890\n\x1B\x08\t -=[
 pub struct Hid {
     /// Teclas del informe anterior: una tecla mantenida no se repite.
     held: [u8; 6],
+    caps: bool,
 }
 
 impl Hid {
@@ -77,12 +104,17 @@ impl Hid {
         if keys.contains(&1) {
             return;
         }
+        // Bits 1 y 5 de los modificadores: Mayús izquierda y derecha.
+        let shift = report[0] & 0x22 != 0;
         for &usage in keys.iter().filter(|u| !self.held.contains(u)) {
+            if usage == 0x39 {
+                self.caps = !self.caps;
+            }
             let key = usage
                 .checked_sub(4)
                 .and_then(|i| USAGES.get(usize::from(i)));
             if let Some(&key) = key.filter(|&&k| k != 0) {
-                event(Event::Key(key));
+                event(Event::Key(shifted(key, shift, self.caps)));
             }
         }
         self.held.copy_from_slice(keys);
@@ -178,6 +210,21 @@ mod tests {
             })
         );
         assert_eq!(Hid::mouse(&[1]), None);
+    }
+
+    #[test]
+    fn shift_and_caps_lock() {
+        let mut d = Decoder::default();
+        // Mayús+a, Mayús+2, soltar, Bloq Mayús, a, 2.
+        let codes = [0x2A, 0x1E, 0x03, 0xAA, 0x3A, 0xBA, 0x1E, 0x03];
+        let typed: alloc::vec::Vec<_> = codes.iter().filter_map(|&c| d.keyboard(c)).collect();
+        assert_eq!(typed, (*b"A@A2").map(Event::Key));
+        let mut hid = Hid::default();
+        let mut keys = alloc::vec::Vec::new();
+        for (modifiers, usage) in [(0x02, 0x04), (0x20, 0x33), (0, 0x39), (0x02, 0x04)] {
+            hid.keyboard(&[modifiers, 0, usage, 0, 0, 0, 0, 0], |e| keys.push(e));
+        }
+        assert_eq!(keys, (*b"A:a").map(Event::Key));
     }
 
     #[test]
