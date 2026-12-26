@@ -101,9 +101,9 @@ pub fn run() -> Result<(), String> {
             "Red: ",
             "NANO net.ip=10.0.2.15 source=dhcp",
             "IP 10.0.2.15 (DHCP)",
-            "controlador virtio-pci (incluido en el kernel)",
-            "controlador virtio-blk (incluido en el kernel)",
-            "controlador virtio-net (incluido en el kernel)",
+            "controlador virtio-pci (incluido en la ISO)",
+            "controlador virtio-blk (del repositorio)",
+            "controlador virtio-net (incluido en la ISO)",
             "NANO install.package name=logger",
             "NANO install.package name=httpd",
             "NANO install=ok disk=0",
@@ -111,7 +111,7 @@ pub fn run() -> Result<(), String> {
         ],
     )?;
     let asked = log.lock().map_err(|e| e.to_string())?.clone();
-    if asked != ["/catalog", "/logger.npk", "/httpd.npk"] {
+    if asked != ["/catalog", "/virtio-blk.npk", "/logger.npk", "/httpd.npk"] {
         return Err(format!("descargas inesperadas: {asked:?}"));
     }
     println!("ok setup::installs-from-the-repository");
@@ -125,7 +125,16 @@ pub fn run() -> Result<(), String> {
     let args = disk_args(&disk, "");
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let run = qemu::headless(None, &extra, TIMEOUT)?;
-    expect(&run, QEMU_SUCCESS, &["name=httpd sin red", "NANO READY"])?;
+    // El controlador descargado quedó en el disco.
+    expect(
+        &run,
+        QEMU_SUCCESS,
+        &[
+            "NANO module.virtio-blk=active devices=1 source=package",
+            "name=httpd sin red",
+            "NANO READY",
+        ],
+    )?;
     println!("ok setup::boots-from-disk-offline");
 
     // Un paquete alterado en el repositorio no llega al disco.

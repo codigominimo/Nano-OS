@@ -104,6 +104,20 @@ impl Paging {
         self.mapper.fork(tables)
     }
 
+    /// Mapea una página de la zona de controladores.
+    pub fn map_page(
+        &mut self,
+        frames: &mut FrameAllocator,
+        address: u64,
+        physical: u64,
+        flags: u64,
+    ) -> Result<(), Error> {
+        let mut tables = Physical::new(frames);
+        Ok(self
+            .mapper
+            .map_page(&mut tables, address, physical, flags)?)
+    }
+
     /// Mapea registros de un dispositivo, sin caché ni ejecución. Rechaza los
     /// rangos que pisen RAM.
     pub fn map_mmio(

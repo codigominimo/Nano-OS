@@ -1,9 +1,9 @@
 //! Controlador virtio-rng (interfaz moderna de virtio 1.0), por sondeo.
 
 use super::Platform;
-use super::virtio_pci::{Part, Transport};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use nano_driver::virtio::{Part, Transport};
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::pci;
 

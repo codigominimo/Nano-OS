@@ -1,34 +1,21 @@
 //! Catálogo de módulos de esta plataforma y lo que se les presta.
 
-mod virtio_blk;
 mod virtio_net;
 mod virtio_pci;
 mod virtio_rng;
 
-use crate::cpu::rdtsc;
 use crate::heap;
 use crate::paging::Paging;
 use crate::serial::Serial;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use nano_driver::virtio::wait;
 use nano_kernel::install::Disk;
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
 use nano_kernel::module::{self, Arch, Entry, Event, Manifest};
 use nano_kernel::net::Nic;
 use nano_kernel::pci;
-
-/// Espera activa a un dispositivo, medio segundo como mucho.
-fn wait(tsc_khz: u64, mut ready: impl FnMut() -> bool) -> Result<(), &'static str> {
-    let deadline = rdtsc() + tsc_khz * 500;
-    while !ready() {
-        if rdtsc() > deadline {
-            return Err("el dispositivo no responde");
-        }
-        core::hint::spin_loop();
-    }
-    Ok(())
-}
 
 pub struct Platform<'a> {
     /// Discos que ofrecen los controladores activos.
@@ -58,7 +45,6 @@ pub fn has(wanted: &Manifest) -> bool {
     [
         &virtio_pci::MANIFEST,
         &virtio_rng::MANIFEST,
-        &virtio_blk::MANIFEST,
         &virtio_net::MANIFEST,
     ]
     .iter()
@@ -67,7 +53,7 @@ pub fn has(wanted: &Manifest) -> bool {
 
 /// Activa los módulos que pide el hardware e informa de lo que queda sin usar.
 /// Los módulos siguen cargados el resto de la vida del sistema.
-pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
+pub fn start(platform: &mut Platform, devices: &[pci::Device]) -> Summary {
     let catalog = [
         Entry {
             manifest: &virtio_pci::MANIFEST,
@@ -76,10 +62,6 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
         Entry {
             manifest: &virtio_rng::MANIFEST,
             load: virtio_rng::load,
-        },
-        Entry {
-            manifest: &virtio_blk::MANIFEST,
-            load: virtio_blk::load,
         },
         Entry {
             manifest: &virtio_net::MANIFEST,
@@ -116,23 +98,45 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
         },
     );
 
-    let active: Vec<_> = loaded.iter().filter(|l| l.active).collect();
-    for d in devices {
-        if !active.iter().any(|l| l.manifest.drives(d)) {
-            let _ = writeln!(
-                Serial,
-                "NANO hw.unclaimed {:02x}:{:02x}.{} {:04x}:{:04x}",
-                d.bus, d.device, d.function, d.vendor, d.id
-            );
-        }
-    }
-    let _ = writeln!(
-        Serial,
-        "NANO modules installed={} loaded={} active={}",
-        catalog.len(),
-        loaded.len(),
-        active.len()
-    );
+    let summary = Summary {
+        installed: catalog.len(),
+        loaded: loaded.len(),
+        active: loaded.iter().filter(|l| l.active).count(),
+        claimed: devices
+            .iter()
+            .filter(|d| loaded.iter().any(|l| l.active && l.manifest.drives(d)))
+            .copied()
+            .collect(),
+    };
     // No hay descarga en caliente: las instancias viven hasta el apagado.
     core::mem::forget(loaded);
+    summary
+}
+
+/// Lo que hicieron los módulos enlazados en el kernel.
+pub struct Summary {
+    installed: usize,
+    loaded: usize,
+    active: usize,
+    pub claimed: Vec<pci::Device>,
+}
+
+impl Summary {
+    /// Informa de lo que nadie usa, tras cargar también los de paquete.
+    pub fn report(&self, devices: &[pci::Device], external: &[pci::Device]) {
+        for d in devices {
+            if !self.claimed.contains(d) && !external.contains(d) {
+                let _ = writeln!(
+                    Serial,
+                    "NANO hw.unclaimed {:02x}:{:02x}.{} {:04x}:{:04x}",
+                    d.bus, d.device, d.function, d.vendor, d.id
+                );
+            }
+        }
+        let _ = writeln!(
+            Serial,
+            "NANO modules installed={} loaded={} active={}",
+            self.installed, self.loaded, self.active
+        );
+    }
 }

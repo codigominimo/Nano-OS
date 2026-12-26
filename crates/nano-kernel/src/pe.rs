@@ -18,6 +18,8 @@ pub struct Image<'a> {
     /// Punto de entrada respecto a `base`.
     pub entry: u64,
     headers: &'a [u8],
+    /// Posición y tamaño de la tabla de reubicaciones; cero si no la hay.
+    relocations: (u32, u32),
 }
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
@@ -42,7 +44,15 @@ pub fn parse(image: &[u8]) -> Option<Image<'_>> {
     let table = optional + half(image, pe + 20)? as usize;
     let base =
         u64::from(word(image, optional + 24)?) | (u64::from(word(image, optional + 28)?) << 32);
+    let directory = |at: usize| word(image, optional + 112 + 5 * 8 + at);
+    let has_relocations = word(image, optional + 108).is_some_and(|n| n > 5);
+    let relocations = if has_relocations {
+        (directory(0)?, directory(4)?)
+    } else {
+        (0, 0)
+    };
     Some(Image {
+        relocations,
         base,
         entry: u64::from(word(image, optional + 16)?),
         headers: image.get(table..table + 40 * count)?,
@@ -50,6 +60,45 @@ pub fn parse(image: &[u8]) -> Option<Image<'_>> {
 }
 
 impl Image<'_> {
+    /// Bytes que ocupa en memoria desde su base.
+    pub fn size(&self) -> u64 {
+        self.sections()
+            .map(|s| s.address.saturating_add(s.size))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Ajusta las direcciones absolutas de `memory`, la imagen ya extendida,
+    /// para que viva en `base`. `None` si la tabla no es válida o trae un tipo
+    /// que no es de 64 bits.
+    pub fn relocate(&self, memory: &mut [u8], base: u64) -> Option<()> {
+        let delta = base.wrapping_sub(self.base);
+        let (start, length) = (self.relocations.0 as usize, self.relocations.1 as usize);
+        let mut at = start;
+        let end = start.checked_add(length)?;
+        while at < end {
+            let page = word(memory, at)? as usize;
+            let block = word(memory, at + 4)? as usize;
+            if block < 8 || block > end - at {
+                return None;
+            }
+            for entry in (at + 8..at + block).step_by(2) {
+                let value = half(memory, entry)?;
+                match value >> 12 {
+                    // Relleno.
+                    0 => {}
+                    10 => {
+                        let target = page.checked_add(usize::from(value & 0xFFF))?;
+                        let field = memory.get_mut(target..)?.first_chunk_mut::<8>()?;
+                        *field = u64::from_le_bytes(*field).wrapping_add(delta).to_le_bytes();
+                    }
+                    _ => return None,
+                }
+            }
+            at += block;
+        }
+        Some(())
+    }
     pub fn sections(&self) -> impl Iterator<Item = Section> {
         self.headers.as_chunks::<40>().0.iter().map(|header| {
             let field = |at: usize| word(header, at).unwrap_or(0);
@@ -97,6 +146,25 @@ mod tests {
         let section = image.sections().next().unwrap();
         assert_eq!((section.address, section.size), (0x1000, 0x20));
         assert!(section.execute && !section.write);
+    }
+
+    #[test]
+    fn relocates_absolute_addresses() {
+        let data = sample();
+        let mut image = parse(&data).unwrap();
+        image.relocations = (0x20, 12);
+        let mut memory = vec![0; 0x40];
+        memory[8..16].copy_from_slice(&(image.base + 0x30).to_le_bytes());
+        // Página 0: una dirección en el byte 8 y un relleno.
+        memory[0x24] = 12;
+        memory[0x28..0x2C].copy_from_slice(&[8, 0xA0, 0, 0]);
+        image.relocate(&mut memory, 0x2000_0000_0000).unwrap();
+        assert_eq!(memory[8..16], 0x2000_0000_0030_u64.to_le_bytes());
+
+        memory[0x29] = 0x30; // tipo de 32 bits
+        assert_eq!(image.relocate(&mut memory, 0), None);
+        image.relocations = (0x20, 0x100);
+        assert_eq!(image.relocate(&mut memory, 0), None);
     }
 
     #[test]

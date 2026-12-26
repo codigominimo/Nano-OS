@@ -2,7 +2,8 @@
 //! clave de desarrollo pública: sirve para probar, no para distribuir.
 
 use ed25519_dalek::{Signer, SigningKey};
-use nano_kernel::package::{ARCH_X86_64, MAGIC};
+use nano_kernel::module::Version;
+use nano_kernel::package::{ARCH_X86_64, ARCH_X86_64_DRIVER, MAGIC};
 use std::{env, fs};
 
 const DEVELOPMENT_SEED: [u8; 32] = *b"nano-os-clave-de-desarrollo-0001";
@@ -26,11 +27,20 @@ pub fn public_hex(key: &SigningKey) -> String {
 
 /// Un paquete en el formato de `nano_kernel::package`.
 pub fn package(key: &SigningKey, name: &str, data: &[u8]) -> Vec<u8> {
+    signed(key, name, Version(0, 1, 0), ARCH_X86_64, data)
+}
+
+/// El paquete de un controlador para el kernel.
+pub fn driver(key: &SigningKey, name: &str, version: Version, data: &[u8]) -> Vec<u8> {
+    signed(key, name, version, ARCH_X86_64_DRIVER, data)
+}
+
+fn signed(key: &SigningKey, name: &str, version: Version, arch: u16, data: &[u8]) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     let mut field = [0; 16];
     field[..name.len()].copy_from_slice(name.as_bytes());
     out.extend(field);
-    for part in [0, 1, 0, ARCH_X86_64] {
+    for part in [version.0, version.1, version.2, arch] {
         out.extend(part.to_le_bytes());
     }
     out.extend((data.len() as u32).to_le_bytes());

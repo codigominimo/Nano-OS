@@ -2,10 +2,10 @@
 //! de los manifiestos y un paquete por módulo. El servidor es una herramienta
 //! del equipo anfitrión; el sistema no lleva servidor.
 
-use crate::{compile_program, root, sign};
+use crate::{compile_driver, compile_program, root, sign};
 use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
-use nano_kernel::module::Kind;
+use nano_kernel::module::{Kind, Version};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -16,14 +16,24 @@ use std::time::Duration;
 
 /// Todos los manifiestos, en orden fijo, tras la cabecera.
 fn text() -> Result<String, String> {
+    // Los manifiestos pueden estar en subcarpetas (controladores por área).
     let mut files = Vec::new();
-    let read_dir =
-        |path: PathBuf| fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()));
-    for entry in read_dir(root().join("crates/modules"))? {
-        files.push(entry.map_err(|e| e.to_string())?.path().join("module.nmf"));
-    }
-    for entry in read_dir(root().join("crates/macro-modules"))? {
-        files.push(entry.map_err(|e| e.to_string())?.path());
+    let mut pending = vec![
+        root().join("crates/modules"),
+        root().join("crates/macro-modules"),
+    ];
+    while let Some(directory) = pending.pop() {
+        let entries =
+            fs::read_dir(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let extension = path.extension().and_then(|e| e.to_str());
+            if path.is_dir() {
+                pending.push(path);
+            } else if matches!(extension, Some("nmf" | "nmm")) {
+                files.push(path);
+            }
+        }
     }
     files.sort();
     let mut text = format!("{}\n", catalog::HEADER);
@@ -62,6 +72,16 @@ pub fn packaged() -> Result<Vec<&'static str>, String> {
         .collect())
 }
 
+/// Controladores que se distribuyen como paquete, con su versión.
+pub fn packaged_drivers() -> Result<Vec<(&'static str, Version)>, String> {
+    Ok(parsed()?
+        .items
+        .iter()
+        .filter(|i| i.manifest.kind == Kind::Driver && !i.builtin)
+        .map(|i| (i.manifest.name, i.manifest.version))
+        .collect())
+}
+
 /// Genera `build/repo` con el catálogo y los paquetes.
 pub fn generate() -> Result<PathBuf, String> {
     let key = sign::key()?;
@@ -73,6 +93,10 @@ pub fn generate() -> Result<PathBuf, String> {
     write("catalog", &signed_catalog(&key)?)?;
     for name in packaged()? {
         let package = sign::package(&key, name, &compile_program(name)?);
+        write(&format!("{name}.npk"), &package)?;
+    }
+    for (name, version) in packaged_drivers()? {
+        let package = sign::driver(&key, name, version, &compile_driver(name)?);
         write(&format!("{name}.npk"), &package)?;
     }
     Ok(out)
@@ -137,11 +161,21 @@ mod tests {
         assert!(catalog.macros.len() >= 4);
         for found in &catalog.macros {
             catalog
-                .plan(&[found.name], &[], Arch::X86_64, nano_abi::VERSION as u16)
+                .plan(
+                    &[found.name],
+                    &[],
+                    Arch::X86_64,
+                    nano_abi::VERSION as u16,
+                    1,
+                )
                 .unwrap();
         }
         // `sign::package` firma siempre esta versión.
-        for item in catalog.items.iter().filter(|i| !i.builtin) {
+        let programs = catalog
+            .items
+            .iter()
+            .filter(|i| i.manifest.kind != Kind::Driver);
+        for item in programs {
             assert_eq!(item.manifest.version, Version(0, 1, 0));
         }
     }

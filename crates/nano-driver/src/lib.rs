@@ -1,0 +1,57 @@
+//! Interfaz entre el kernel y los controladores cargables, con tipos `repr(C)`
+//! y versión propia, y el transporte virtio que comparten.
+//!
+//! Un controlador es un PE reubicable cuyo punto de entrada es una [`Entry`].
+//! Corre en el kernel: un fallo suyo detiene el sistema.
+#![no_std]
+
+pub mod virtio;
+
+use core::ffi::c_void;
+
+/// Cambia cuando [`Host`], [`PciDevice`] o [`Block`] dejan de ser compatibles.
+pub const VERSION: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PciDevice {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub class: u8,
+    pub subclass: u8,
+    pub interface: u8,
+    pub vendor: u16,
+    pub id: u16,
+}
+
+/// Lo que el kernel presta. Solo es válido durante la llamada de entrada.
+#[repr(C)]
+pub struct Host {
+    pub version: u32,
+    pub context: *mut c_void,
+    pub tsc_khz: u64,
+    pub config_read: extern "C" fn(*mut c_void, u8, u8, u8, u8) -> u32,
+    pub config_write: extern "C" fn(*mut c_void, u8, u8, u8, u8, u32),
+    /// Mapea registros de un dispositivo sobre sí mismos.
+    pub map_mmio: extern "C" fn(*mut c_void, u64, u64) -> bool,
+    /// Un marco mapeado sobre sí mismo; 0 si no queda.
+    pub page: extern "C" fn(*mut c_void) -> u64,
+}
+
+/// Un disco por sectores de 512 bytes, que rellena el controlador.
+#[repr(C)]
+pub struct Block {
+    pub context: *mut c_void,
+    pub sectors: u64,
+    pub read: Option<extern "C" fn(*mut c_void, u64, *mut u8, usize) -> bool>,
+    pub write: Option<extern "C" fn(*mut c_void, u64, *const u8, usize) -> bool>,
+}
+
+/// El controlador maneja el dispositivo y ha rellenado el [`Block`].
+pub const OK: u32 = 0;
+/// No es un dispositivo suyo.
+pub const NOT_MINE: u32 = 1;
+pub const FAILED: u32 = 2;
+
+pub type Entry = unsafe extern "C" fn(*const Host, *const PciDevice, *mut Block) -> u32;

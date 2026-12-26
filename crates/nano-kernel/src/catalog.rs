@@ -31,7 +31,8 @@ pub const SIGNATURE_BYTES: usize = 64;
 
 pub struct Item {
     pub manifest: &'static Manifest,
-    /// Versión de las llamadas al sistema; 0 si no las usa.
+    /// Versión de las llamadas al sistema o, en un controlador, de la interfaz
+    /// de controladores; 0 si va enlazado en el kernel.
     pub abi: u16,
     /// Enlazado en el kernel: no hay paquete que instalar.
     pub builtin: bool,
@@ -108,6 +109,7 @@ struct Section<'a> {
     depends: Vec<(&'static str, Version)>,
     hardware: Vec<(u16, u16)>,
     modules: Vec<&'static str>,
+    packaged: bool,
 }
 
 impl<'a> Section<'a> {
@@ -134,6 +136,13 @@ impl<'a> Section<'a> {
                 }
             }
             (false, "abi") => self.abi = value.parse().ok()?,
+            (false, "delivery") => {
+                self.packaged = match value {
+                    "package" => true,
+                    "builtin" => false,
+                    _ => return None,
+                };
+            }
             (false, "depends") => {
                 for word in words() {
                     let (name, minimum) = word.split_once(">=")?;
@@ -170,7 +179,8 @@ impl<'a> Section<'a> {
             return Err(Error::Incomplete);
         };
         let driver = kind == Kind::Driver;
-        if self.archs.is_empty() || (!driver && self.abi == 0) {
+        // Todo lo que se distribuye declara para qué interfaz se construyó.
+        if self.archs.is_empty() || ((!driver || self.packaged) && self.abi == 0) {
             return Err(Error::Incomplete);
         }
         if catalog.items.iter().any(|i| i.manifest.name == name) {
@@ -196,7 +206,7 @@ impl<'a> Section<'a> {
         catalog.items.push(Item {
             manifest,
             abi: self.abi,
-            builtin: driver,
+            builtin: driver && !self.packaged,
         });
         Ok(())
     }
@@ -254,6 +264,7 @@ impl Catalog {
         devices: &[pci::Device],
         arch: Arch,
         abi: u16,
+        driver_abi: u16,
     ) -> Result<Vec<&Item>, Error> {
         let manifests: Vec<&Manifest> = self.items.iter().map(|i| i.manifest).collect();
         let mut roots: Vec<usize> = (0..manifests.len())
@@ -279,7 +290,11 @@ impl Catalog {
         plan.into_iter()
             .map(|i| {
                 let item = &self.items[i];
-                if item.abi != 0 && item.abi != abi {
+                let expected = match item.manifest.kind {
+                    Kind::Driver => driver_abi,
+                    Kind::Core => abi,
+                };
+                if item.abi != 0 && item.abi != expected {
                     return Err(Error::Abi(item.manifest.name));
                 }
                 Ok(item)
@@ -337,7 +352,9 @@ modules = httpd
 ";
 
     fn names(catalog: &Catalog, selection: &[&str], devices: &[pci::Device]) -> Vec<&'static str> {
-        let plan = catalog.plan(selection, devices, Arch::X86_64, 4).unwrap();
+        let plan = catalog
+            .plan(selection, devices, Arch::X86_64, 4, 1)
+            .unwrap();
         plan.iter().map(|i| i.manifest.name).collect()
     }
 
@@ -369,11 +386,11 @@ modules = httpd
     #[test]
     fn rejects_unknown_names_other_abi_and_bad_text() {
         let catalog = parse(TEXT).unwrap();
-        let plan = |s: &[&str], abi| catalog.plan(s, &[], Arch::X86_64, abi).err();
+        let plan = |s: &[&str], abi| catalog.plan(s, &[], Arch::X86_64, abi, 1).err();
         assert_eq!(plan(&["nada"], 4), Some(Error::Unknown("nada")));
         assert_eq!(plan(&["server"], 5), Some(Error::Abi("logger")));
         assert_eq!(
-            catalog.plan(&["server"], &[], Arch::Riscv64, 4).err(),
+            catalog.plan(&["server"], &[], Arch::Riscv64, 4, 1).err(),
             Some(Error::Resolve(ResolveError::Arch("httpd")))
         );
         assert_eq!(

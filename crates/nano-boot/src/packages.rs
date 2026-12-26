@@ -11,7 +11,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::install::{self, Disk, InstallError};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
-use nano_kernel::module::Arch;
+use nano_kernel::module::{Arch, Kind};
 use nano_kernel::net_client::FetchError;
 use nano_kernel::netcfg::NetError;
 use nano_kernel::package::{self, Package};
@@ -23,6 +23,7 @@ const PUBLIC_KEY: Option<&str> = option_env!("NANO_PUBLIC_KEY");
 const PACKAGES: &[u8; 11] = b"PACKAGES   ";
 const PROFILES: &[u8; 11] = b"PROFILES   ";
 const CATALOG: &[u8; 11] = b"CATALOG    ";
+const DRIVERS: &[u8; 11] = b"DRIVERS    ";
 const MODEL: &[u8; 11] = b"MODEL      ";
 /// Módulo que necesita el modelo.
 pub const MODEL_MODULE: &str = "storyteller";
@@ -119,6 +120,8 @@ pub struct Contents<'a> {
     pub profiles: Vec<u8>,
     /// Vacío si ningún módulo lo usa. Prestado: no cabe en el heap.
     pub model: &'a [u8],
+    /// Paquetes de controladores que el disco carga al arrancar.
+    pub drivers: &'a [u8],
 }
 
 /// Comprueba la firma de un catálogo y lo lee.
@@ -141,7 +144,13 @@ pub fn plan<'c>(
     devices: &[pci::Device],
 ) -> Result<Vec<&'c Item>, Failure> {
     catalog
-        .plan(selection, devices, Arch::X86_64, nano_abi::VERSION as u16)
+        .plan(
+            selection,
+            devices,
+            Arch::X86_64,
+            nano_abi::VERSION as u16,
+            nano_driver::VERSION as u16,
+        )
         .map_err(Failure::Plan)
 }
 
@@ -158,7 +167,8 @@ fn select(
 ) -> Result<(Vec<u8>, bool), Failure> {
     let mut bundle = Vec::new();
     let mut needs_model = false;
-    for item in plan(catalog, selection, &[])?.iter().filter(|i| !i.builtin) {
+    let programs = |i: &&&Item| !i.builtin && i.manifest.kind != Kind::Driver;
+    for item in plan(catalog, selection, &[])?.iter().filter(programs) {
         let (name, version) = (item.manifest.name, item.manifest.version);
         let package = accepted
             .iter()
@@ -206,6 +216,7 @@ fn with_volume(
     for (name, data) in [
         (PACKAGES, contents.bundle),
         (CATALOG, contents.catalog),
+        (DRIVERS, contents.drivers),
         (PROFILES, contents.profiles.as_slice()),
         (MODEL, contents.model),
     ] {
@@ -242,6 +253,7 @@ fn try_install(
     efi: &[u8],
     bundle: Option<&[u8]>,
     published: Option<&[u8]>,
+    drivers: &[u8],
     selection: &[u8],
 ) -> Result<usize, Failure> {
     let bundle = bundle.ok_or(Failure::NoPackages)?;
@@ -253,6 +265,7 @@ fn try_install(
             catalog: &[],
             profiles: Vec::new(),
             model: model().unwrap_or_default(),
+            drivers,
         }
     } else {
         let published = published.ok_or(Failure::BadCatalog)?;
@@ -268,6 +281,7 @@ fn try_install(
             } else {
                 &[]
             },
+            drivers,
         }
     };
     // El primer disco vacío.
@@ -325,6 +339,7 @@ fn try_remove(
             } else {
                 &[]
             },
+            drivers: fat::read(old, DRIVERS).unwrap_or_default(),
         };
         with_volume(frames, efi, &contents, |volume| {
             install::rewrite(disk, volume).map_err(Failure::Disk)?;
@@ -339,9 +354,11 @@ pub fn install(
     efi: &[u8],
     bundle: Option<&[u8]>,
     catalog: Option<&[u8]>,
+    drivers: Option<&[u8]>,
     selection: &[u8],
 ) {
-    let _ = match try_install(frames, disks, efi, bundle, catalog, selection) {
+    let drivers = drivers.unwrap_or_default();
+    let _ = match try_install(frames, disks, efi, bundle, catalog, drivers, selection) {
         Ok(index) => writeln!(Serial, "NANO install=ok disk={index}"),
         Err(failure) => writeln!(Serial, "NANO install=failed {failure:?}"),
     };

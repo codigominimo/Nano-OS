@@ -2,8 +2,11 @@
 
 use crate::console::Console;
 use crate::cpu::{outb, rdtsc};
+use crate::loader::Loader;
 use crate::modules;
+use crate::modules::Platform;
 use crate::packages::{self, Contents, Failure, MODEL_MODULE};
+use crate::paging::Paging;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -11,7 +14,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_kernel::catalog::{Catalog, Item};
 use nano_kernel::install::{Disk, SECTOR};
-use nano_kernel::memory::FrameAllocator;
+use nano_kernel::memory::{FrameAllocator, MemoryRegion};
 use nano_kernel::module::Kind;
 use nano_kernel::net::Nic;
 use nano_kernel::net_client::{self, Endpoint};
@@ -24,12 +27,20 @@ const BUNDLE_BYTES: usize = 1536 * 1024;
 /// Espacio para recibir una respuesta HTTP.
 const RESPONSE_BYTES: usize = 512 * 1024;
 const CATALOG_BYTES: usize = 32 * 1024;
+/// Respuesta HTTP con un controlador; cabe en el heap.
+const DRIVER_BYTES: usize = 64 * 1024;
 
 pub struct Installer<'a> {
     pub console: Console,
     /// Se saca mientras se usa junto con el resto del instalador.
     pub frames: Option<&'a mut FrameAllocator<'static>>,
     pub disks: &'a mut Vec<Box<dyn Disk>>,
+    pub paging: &'a mut Paging,
+    pub regions: &'static [MemoryRegion],
+    pub loader: Loader,
+    /// Paquetes de los controladores de este equipo, para el disco.
+    pub drivers: Vec<u8>,
+    pub medium_drivers: Option<&'a [u8]>,
     pub nic: Option<Box<dyn Nic>>,
     /// Lo que dio DHCP.
     pub network: Option<Config>,
@@ -115,13 +126,6 @@ impl Installer<'_> {
         say!(self.console, "\n== Instalador de Nano OS ==");
         say!(self.console, "Arquitectura: x86_64");
         say!(self.console, "Dispositivos PCI: {}", self.devices.len());
-        for (index, disk) in self.disks.iter().enumerate() {
-            let mib = disk.sectors() * SECTOR as u64 / (1 << 20);
-            say!(self.console, "Disco {index}: {mib} MiB");
-        }
-        if self.disks.is_empty() {
-            say!(self.console, "No se ha detectado ningún disco compatible.");
-        }
         match &self.nic {
             Some(nic) => {
                 let [a, b, c, d, e, f] = nic.mac();
@@ -144,6 +148,59 @@ impl Installer<'_> {
                 say!(self.console, "Red: no hay ningún adaptador compatible.");
             }
         }
+    }
+
+    fn list_disks(&mut self) {
+        for (index, disk) in self.disks.iter().enumerate() {
+            let mib = disk.sectors() * SECTOR as u64 / (1 << 20);
+            say!(self.console, "Disco {index}: {mib} MiB");
+        }
+        if self.disks.is_empty() {
+            say!(self.console, "No se ha detectado ningún disco compatible.");
+        }
+    }
+
+    /// Consigue (del medio o del repositorio) y carga los controladores que
+    /// pide este equipo.
+    fn drivers(&mut self, catalog: &Catalog) -> Result<(), Failure> {
+        let wanted: Vec<&Item> = packages::plan(catalog, &[], self.devices)?
+            .into_iter()
+            .filter(|i| !i.builtin && i.manifest.kind == Kind::Driver)
+            .collect();
+        let local = match self.medium_drivers {
+            Some(data) => packages::all_signed(data)?,
+            None => Vec::new(),
+        };
+        let mut bundle = Vec::new();
+        for item in wanted {
+            let (name, version) = (item.manifest.name, item.manifest.version);
+            let fits = |p: &Package| p.driver && p.name == name && p.version == version;
+            match local.iter().find(|p| fits(p)) {
+                Some(package) => bundle.extend_from_slice(package.raw),
+                None => {
+                    let mut response = alloc::vec![0; DRIVER_BYTES];
+                    let size = self.download(&format!("/{name}.npk"), &mut response)?;
+                    let found = packages::all_signed(&response[..size])?;
+                    match &found[..] {
+                        [one] if fits(one) => bundle.extend_from_slice(one.raw),
+                        _ => return Err(Failure::WrongPackage),
+                    }
+                }
+            }
+        }
+        let frames = self.frames.as_deref_mut().ok_or(Failure::NoMemory)?;
+        let mut platform = Platform {
+            disks: self.disks,
+            nics: &mut Vec::new(),
+            frames,
+            paging: self.paging,
+            regions: self.regions,
+            tsc_khz: self.tsc_khz,
+        };
+        self.loader
+            .load_bundle(&mut platform, &bundle, self.devices);
+        self.drivers = bundle;
+        Ok(())
     }
 
     fn offer(&mut self, catalog: &Catalog) {
@@ -173,7 +230,11 @@ impl Installer<'_> {
         selection: &[&str],
         disk: usize,
     ) -> Result<(), Failure> {
-        let wanted: Vec<&Item> = plan.iter().copied().filter(|i| !i.builtin).collect();
+        let wanted: Vec<&Item> = plan
+            .iter()
+            .copied()
+            .filter(|i| !i.builtin && i.manifest.kind != Kind::Driver)
+            .collect();
         let model = if wanted.iter().any(|i| i.manifest.name == MODEL_MODULE) {
             Some(packages::model().ok_or(Failure::MissingModel)?)
         } else {
@@ -215,6 +276,7 @@ impl Installer<'_> {
                     catalog,
                     profiles: selection.join(" ").into_bytes(),
                     model: model.unwrap_or_default(),
+                    drivers: &self.drivers,
                 };
                 let disk = self.disks.get_mut(disk).ok_or(Failure::NoDisk)?;
                 packages::write_disk(frames, disk.as_mut(), self.efi, &contents)?;
@@ -227,6 +289,8 @@ impl Installer<'_> {
     /// Una vuelta completa de preguntas. `Ok(true)` si se instaló.
     fn attempt(&mut self) -> Result<bool, Failure> {
         let (data, catalog) = self.load_catalog()?;
+        self.drivers(&catalog)?;
+        self.list_disks();
         self.offer(&catalog);
         let line = self.ask("\nQué instalar (nombres separados por espacios):");
         let selection: Vec<&str> = line.split_whitespace().collect();
@@ -242,7 +306,9 @@ impl Installer<'_> {
                 if !modules::has(item.manifest) {
                     return Err(Failure::MissingDriver);
                 }
-                say!(self.console, "  controlador {name} (incluido en el kernel)");
+                say!(self.console, "  controlador {name} (incluido en la ISO)");
+            } else if item.manifest.kind == Kind::Driver {
+                say!(self.console, "  controlador {name} (del repositorio)");
             } else {
                 say!(self.console, "  módulo {name}");
             }

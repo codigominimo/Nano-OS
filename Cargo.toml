@@ -7,6 +7,8 @@ members = [
     "crates/nano-user",
     "crates/nano-gui",
     "crates/nano-ai",
+    "crates/nano-driver",
+    "crates/modules/drivers/storage/virtio-blk",
     "crates/nano-virt",
     "xtask",
 ]

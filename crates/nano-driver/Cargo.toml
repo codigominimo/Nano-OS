@@ -1,0 +1,7 @@
+[package]
+name = "nano-driver"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nano-kernel = { path = "../nano-kernel" }

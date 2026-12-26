@@ -11,32 +11,24 @@ use nano_kernel::{acpi, pci};
 pub struct Ports;
 
 impl Ports {
-    fn select(device: pci::Device, offset: u8) {
-        let address = 0x8000_0000
-            | (u32::from(device.bus) << 16)
-            | (u32::from(device.device) << 11)
-            | (u32::from(device.function) << 8)
-            | u32::from(offset & 0xFC);
-        outl(0xCF8, address);
-    }
-
-    /// Activa bits del registro de orden sin tocar los de estado (escribir unos
-    /// en ellos los borraría).
-    pub fn enable(&mut self, device: pci::Device, bits: u16) {
-        Self::select(device, 4);
-        let command = inl(0xCFC) as u16;
-        outl(0xCFC, u32::from(command | bits));
-    }
-}
-
-impl pci::ConfigSpace for Ports {
-    fn read(&mut self, bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+    fn select(bus: u8, device: u8, function: u8, offset: u8) {
         let address = 0x8000_0000
             | (u32::from(bus) << 16)
             | (u32::from(device) << 11)
             | (u32::from(function) << 8)
             | u32::from(offset & 0xFC);
         outl(0xCF8, address);
+    }
+
+    pub fn write(&mut self, bus: u8, device: u8, function: u8, offset: u8, value: u32) {
+        Self::select(bus, device, function, offset);
+        outl(0xCFC, value);
+    }
+}
+
+impl pci::ConfigSpace for Ports {
+    fn read(&mut self, bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+        Self::select(bus, device, function, offset);
         inl(0xCFC)
     }
 }

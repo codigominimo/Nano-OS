@@ -127,7 +127,23 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "nano-abi",
+ "nano-driver",
  "nano-gui",
+ "nano-kernel",
+]
+
+[[package]]
+name = "nano-driver"
+version = "0.1.0"
+dependencies = [
+ "nano-kernel",
+]
+
+[[package]]
+name = "nano-drv-virtio-blk"
+version = "0.1.0"
+dependencies = [
+ "nano-driver",
  "nano-kernel",
 ]
 
@@ -247,6 +263,7 @@ dependencies = [
  "ed25519-dalek",
  "nano-abi",
  "nano-ai",
+ "nano-driver",
  "nano-gui",
  "nano-kernel",
 ]

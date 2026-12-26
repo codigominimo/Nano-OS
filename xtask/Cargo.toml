@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+nano-driver = { path = "../crates/nano-driver" }
 nano-abi = { path = "../crates/nano-abi" }
 nano-ai = { path = "../crates/nano-ai" }
 nano-gui = { path = "../crates/nano-gui" }

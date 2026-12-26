@@ -11,6 +11,9 @@ pub const MAGIC: &[u8; 8] = b"NANOPKG1";
 pub const HEADER_BYTES: usize = 36;
 pub const SIGNATURE_BYTES: usize = 64;
 pub const ARCH_X86_64: u16 = 1;
+/// Controlador para el kernel x86-64. La marca va firmada: un programa no puede
+/// hacerse pasar por controlador.
+pub const ARCH_X86_64_DRIVER: u16 = 0x0101;
 const MAX_PACKAGES: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub struct Package<'a> {
     pub name: &'a str,
     pub version: Version,
     pub data: &'a [u8],
+    /// Se carga en el kernel; si no, se ejecuta como proceso.
+    pub driver: bool,
     /// El paquete entero, con su firma.
     pub raw: &'a [u8],
 }
@@ -97,7 +102,7 @@ pub fn read_all<'a>(
         // Nada del contenido se interpreta antes de comprobar la firma.
         let reason = if !verify(signed, signature) {
             Some(Reason::Signature)
-        } else if half(30) != ARCH_X86_64 {
+        } else if ![ARCH_X86_64, ARCH_X86_64_DRIVER].contains(&half(30)) {
             Some(Reason::Arch)
         } else if found
             .iter()
@@ -113,6 +118,7 @@ pub fn read_all<'a>(
                 name,
                 version: Version(half(24), half(26), half(28)),
                 data: &signed[HEADER_BYTES..],
+                driver: half(30) == ARCH_X86_64_DRIVER,
                 raw: &whole[..whole.len() - rest.len()],
             }),
         });
@@ -163,6 +169,7 @@ mod tests {
             name: "uno",
             version: Version(1, 2, 3),
             data: b"abc",
+            driver: false,
             raw: &bundle[..HEADER_BYTES + 3 + SIGNATURE_BYTES],
         };
         assert_eq!(found[0], Ok(first));

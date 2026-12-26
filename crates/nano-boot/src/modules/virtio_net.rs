@@ -1,8 +1,8 @@
 //! Controlador virtio-net (interfaz moderna) por sondeo, sin interrupciones.
 
 use super::Platform;
-use super::virtio_pci::{DEVICE_WRITES, Device, Queue, SIZE};
 use alloc::boxed::Box;
+use nano_driver::virtio::{DEVICE_WRITES, Device, Queue, SIZE};
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci;

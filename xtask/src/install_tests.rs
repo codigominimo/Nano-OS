@@ -81,7 +81,7 @@ pub fn run() -> Result<(), String> {
         Some(&installer),
         Some((&disk, "")),
         &[
-            "NANO module.virtio-blk=active devices=1",
+            "NANO module.virtio-blk=active devices=1 source=package",
             "NANO package name=client version=0.1.0 signature=ok",
             "NANO install=ok disk=0",
         ],

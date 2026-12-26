@@ -1,0 +1,14 @@
+[package]
+name = "nano-drv-virtio-blk"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "virtio-blk"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nano-driver = { path = "../../../../nano-driver" }
+nano-kernel = { path = "../../../../nano-kernel" }

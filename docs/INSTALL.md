@@ -40,7 +40,7 @@ La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; 
 
 ## Módulos y macromódulos
 
-Cada módulo declara sus datos en `crates/modules/<nombre>/module.nmf`:
+Cada módulo declara sus datos en `crates/modules/<nombre>/module.nmf`; los controladores, en `crates/modules/drivers/<área>/<nombre>/`:
 
 ```
 [module]
@@ -48,7 +48,8 @@ name = httpd
 version = 0.1.0
 kind = service          # service o driver
 arch = x86_64
-abi = 4                 # llamadas al sistema; los controladores no lo ponen
+abi = 4                 # llamadas al sistema, o interfaz de controladores
+delivery = package       # controlador del repositorio; si falta, va en la ISO
 depends = logger>=0.1.0
 hardware = 1af4:1041    # solo controladores: fabricante:dispositivo PCI
 ```
@@ -61,19 +62,30 @@ name = server
 modules = httpd
 ```
 
-El código de los servicios sigue en `crates/nano-user/src/bin` y el de los controladores en `crates/nano-boot/src/modules`. Las versiones y dependencias de los manifiestos de controlador deben coincidir con las del kernel.
+El código de los servicios sigue en `crates/nano-user/src/bin`. Un controlador incluido en la ISO vive en `crates/nano-boot/src/modules`, y la versión y dependencias de su manifiesto deben coincidir con las del kernel; uno del repositorio tiene su propio crate junto al manifiesto.
 
 El catálogo es la unión de los manifiestos, firmada. El instalador añade los controladores del hardware detectado, resuelve dependencias (cada módulo una vez) y descarga solo los paquetes que el medio no trae. Comprueba la firma del catálogo y de cada paquete, y que nombre y versión sean los pedidos.
 
+## Controladores del repositorio
+
+Un controlador del repositorio es un PE reubicable firmado como paquete de controlador (un programa no puede hacerse pasar por uno). Habla con el kernel por la interfaz versionada de `crates/nano-driver`, no por la ABI de Rust.
+
+Tras leer el catálogo, el instalador busca los que piden los dispositivos detectados, los toma del medio o los descarga, comprueba firma, nombre y versión y los carga antes de enumerar los discos. Al instalar los copia a `EFI/NANO/DRIVERS`; en cada arranque los lee el firmware UEFI, de modo que el controlador del disco no necesita estar en el kernel.
+
+Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento solo pueden ofrecer discos, y su zona de código se puede escribir a través del mapa de identidad.
+
+De momento hay uno: `virtio-blk`.
+
 ## Qué incluye la ISO base
 
-Kernel, los cuatro controladores virtio, consola (serie y pantalla), teclado PS/2, detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Mide unos 232 KiB.
+Kernel, los controladores virtio de bus, red y aleatoriedad, consola (serie y pantalla), teclado PS/2, detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
 
 ## Lo que todavía no hace
 
 - **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- Los controladores van enlazados en el kernel: no se descargan ni se pueden cargar desde USB. Solo hay virtio, así que en un PC real no verá disco ni red.
+- Solo hay controladores virtio, así que en un PC real no verá disco ni red.
+- No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
 - No hay SSH: `server` es solo el servidor HTTP estático.

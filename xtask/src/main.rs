@@ -121,6 +121,21 @@ fn build(name: &str, feature: Option<&str>, initrd: Initrd) -> Result<Artifacts,
     build_media(name, feature, media)
 }
 
+/// Controladores que se distribuyen como paquete, firmados.
+fn drivers() -> Result<Vec<u8>, String> {
+    let key = sign::key()?;
+    let mut bundle = Vec::new();
+    for (name, version) in repo::packaged_drivers()? {
+        let data = compile_driver(name)?;
+        bundle.extend(sign::driver(&key, name, version, &data));
+    }
+    Ok(bundle)
+}
+
+fn compile_driver(name: &str) -> Result<Vec<u8>, String> {
+    compile(&format!("nano-drv-{name}"), &["--bin", name], name)
+}
+
 /// Lote de paquetes firmados.
 fn bundle(programs: &[&str]) -> Result<Vec<u8>, String> {
     let key = sign::key()?;
@@ -152,6 +167,15 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
         Some(_) => Some(repo::catalog()?),
         None => None,
     };
+    // Sin preguntas no hay descarga: el medio trae sus controladores.
+    let unattended = media.install.is_some() || media.remove.is_some();
+    let drivers = match unattended || media.packages.is_some() {
+        true => Some(drivers()?),
+        false => None,
+    };
+    if let Some(drivers) = &drivers {
+        files.push((b"DRIVERS    ", drivers));
+    }
     if let Some(catalog) = &catalog {
         files.push((b"CATALOG    ", catalog));
     }
@@ -304,6 +328,7 @@ fn installer(selection: &str) -> Result<PathBuf, String> {
             &[],
             nano_kernel::module::Arch::X86_64,
             nano_abi::VERSION as u16,
+            nano_driver::VERSION as u16,
         )
         .map_err(|e| format!("selección `{selection}`: {e:?}"))?;
     let media = Media {
@@ -455,7 +480,7 @@ fn inventory() -> Result<(), String> {
             &[],
             1,
             &Q35,
-            &["NANO modules installed=4 loaded=0 active=0"],
+            &["NANO modules installed=3 loaded=0 active=0"],
         ),
         (
             "q35-extra",
@@ -465,7 +490,7 @@ fn inventory() -> Result<(), String> {
             &[
                 "NANO module.virtio-pci=active",
                 "NANO module.virtio-rng=active devices=2",
-                "NANO modules installed=4 loaded=2 active=2",
+                "NANO modules installed=3 loaded=2 active=2",
             ],
         ),
         (
@@ -476,7 +501,7 @@ fn inventory() -> Result<(), String> {
             &[
                 "NANO module.virtio-rng=failed Start(\"sin interfaz virtio moderna\")",
                 "NANO hw.unclaimed 00:04.0 1af4:1005",
-                "NANO modules installed=4 loaded=2 active=1",
+                "NANO modules installed=3 loaded=2 active=1",
             ],
         ),
     ];

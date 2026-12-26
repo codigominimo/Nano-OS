@@ -1,0 +1,237 @@
+//! Carga controladores distribuidos como paquetes: comprueba la firma, coloca
+//! la imagen en su propia zona con permisos por sección y llama a su entrada.
+//! La misma memoria sigue siendo escribible por la identidad: la separación
+//! entre escritura y ejecución no protege del propio kernel.
+
+use crate::hardware::Ports;
+use crate::modules::Platform;
+use crate::packages;
+use crate::serial::Serial;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::ffi::c_void;
+use core::fmt::Write;
+use nano_driver::{Block, Entry, Host, NOT_MINE, OK, PciDevice, VERSION};
+use nano_kernel::install::{Disk, DiskError};
+use nano_kernel::memory::PAGE_SIZE;
+use nano_kernel::package::Package;
+use nano_kernel::paging_x86_64::{NO_EXECUTE, WRITE};
+use nano_kernel::{pci, pe};
+
+/// Zona de los controladores, lejos de la identidad y de los procesos. Todos
+/// se cargan antes del primer proceso, así que sus tablas la comparten.
+const BASE: u64 = 0x2000_0000_0000;
+/// Ninguna imagen de controlador mide más.
+const MAX_IMAGE: u64 = 1 << 20;
+
+pub struct Loader {
+    next: u64,
+    /// Controladores ya en memoria.
+    loaded: Vec<String>,
+    /// Dispositivos que ya maneja alguno.
+    pub claimed: Vec<pci::Device>,
+}
+
+struct External(Block);
+
+impl Disk for External {
+    fn sectors(&self) -> u64 {
+        self.0.sectors
+    }
+
+    fn read(&mut self, sector: u64, data: &mut [u8]) -> Result<(), DiskError> {
+        let read = self.0.read.ok_or(DiskError)?;
+        read(self.0.context, sector, data.as_mut_ptr(), data.len())
+            .then_some(())
+            .ok_or(DiskError)
+    }
+
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DiskError> {
+        let write = self.0.write.ok_or(DiskError)?;
+        write(self.0.context, sector, data.as_ptr(), data.len())
+            .then_some(())
+            .ok_or(DiskError)
+    }
+}
+
+/// # Safety
+/// `context` es la [`Platform`] que se pasó a la entrada, todavía viva.
+unsafe fn platform<'a>(context: *mut c_void) -> &'a mut Platform<'a> {
+    // SAFETY: garantizado por el llamador; el controlador no la llama a la vez.
+    unsafe { &mut *context.cast::<Platform<'a>>() }
+}
+
+extern "C" fn config_read(_: *mut c_void, bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+    pci::ConfigSpace::read(&mut Ports, bus, device, function, offset)
+}
+
+extern "C" fn config_write(
+    _: *mut c_void,
+    bus: u8,
+    device: u8,
+    function: u8,
+    offset: u8,
+    value: u32,
+) {
+    Ports.write(bus, device, function, offset, value);
+}
+
+extern "C" fn map_mmio(context: *mut c_void, address: u64, length: u64) -> bool {
+    // SAFETY: el kernel solo entrega esta función junto a su `context`.
+    unsafe { platform(context) }
+        .map_mmio(address, length)
+        .is_ok()
+}
+
+extern "C" fn page(context: *mut c_void) -> u64 {
+    // SAFETY: como en `map_mmio`.
+    let Some(frame) = unsafe { platform(context) }.frames.alloc() else {
+        return 0;
+    };
+    // SAFETY: marco libre recién reservado y mapeado en identidad.
+    unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
+    frame
+}
+
+impl Loader {
+    pub const fn new() -> Self {
+        Self {
+            next: BASE,
+            loaded: Vec::new(),
+            claimed: Vec::new(),
+        }
+    }
+
+    /// Coloca la imagen y devuelve su entrada.
+    fn place(&mut self, platform: &mut Platform, file: &[u8]) -> Result<Entry, &'static str> {
+        let image = pe::parse(file).ok_or("no es un PE")?;
+        let size = image.size().next_multiple_of(PAGE_SIZE);
+        if size == 0 || size > MAX_IMAGE || image.entry >= size {
+            return Err("imagen de tamaño no válido");
+        }
+        let pages = (size / PAGE_SIZE) as usize;
+        let physical = platform
+            .frames
+            .alloc_contiguous(pages)
+            .ok_or("sin memoria para la imagen")?;
+        // SAFETY: marcos contiguos recién reservados y mapeados en identidad.
+        let memory = unsafe { core::slice::from_raw_parts_mut(physical as *mut u8, size as usize) };
+        memory.fill(0);
+        for section in image.sections() {
+            let from = section.file_offset as usize;
+            let length = section.file_size.min(section.size) as usize;
+            let source = file.get(from..from + length).ok_or("sección truncada")?;
+            let to = section.address as usize;
+            memory
+                .get_mut(to..to + length)
+                .ok_or("sección fuera de la imagen")?
+                .copy_from_slice(source);
+        }
+        let base = self.next;
+        image
+            .relocate(memory, base)
+            .ok_or("reubicaciones no válidas")?;
+        for section in image.sections() {
+            if !section.address.is_multiple_of(PAGE_SIZE) {
+                return Err("sección sin alinear");
+            }
+            let flags = match (section.write, section.execute) {
+                (true, true) => return Err("sección escribible y ejecutable"),
+                (true, false) => WRITE | NO_EXECUTE,
+                (false, true) => 0,
+                (false, false) => NO_EXECUTE,
+            };
+            for offset in (0..section.size).step_by(PAGE_SIZE as usize) {
+                let at = section.address + offset;
+                platform
+                    .paging
+                    .map_page(platform.frames, base + at, physical + at, flags)
+                    .map_err(|_| "no se pudo mapear la imagen")?;
+            }
+        }
+        // Una página sin mapear separa cada controlador del siguiente.
+        self.next = base + size + PAGE_SIZE;
+        // SAFETY: entrada de una imagen firmada como controlador, ya mapeada
+        // con ejecución; su firma es la de `Entry` por contrato.
+        Ok(unsafe { core::mem::transmute::<u64, Entry>(base + image.entry) })
+    }
+
+    /// Carga un paquete de controlador, ya verificado, y le ofrece los
+    /// dispositivos libres.
+    fn load(
+        &mut self,
+        platform: &mut Platform,
+        package: &Package,
+        devices: &[pci::Device],
+    ) -> Result<usize, &'static str> {
+        if !package.driver {
+            return Err("el paquete no es un controlador");
+        }
+        let entry = self.place(platform, package.data)?;
+        let mut active = 0;
+        for &device in devices {
+            if self.claimed.contains(&device) {
+                continue;
+            }
+            let found = PciDevice {
+                bus: device.bus,
+                device: device.device,
+                function: device.function,
+                class: device.class,
+                subclass: device.subclass,
+                interface: device.interface,
+                vendor: device.vendor,
+                id: device.id,
+            };
+            let mut block = Block {
+                context: core::ptr::null_mut(),
+                sectors: 0,
+                read: None,
+                write: None,
+            };
+            let context = (platform as *mut Platform).cast::<c_void>();
+            let host = Host {
+                version: VERSION,
+                context,
+                tsc_khz: platform.tsc_khz,
+                config_read,
+                config_write,
+                map_mmio,
+                page,
+            };
+            // SAFETY: punteros válidos durante la llamada.
+            match unsafe { entry(&host, &found, &mut block) } {
+                OK => {
+                    platform.disks.push(Box::new(External(block)));
+                    self.claimed.push(device);
+                    active += 1;
+                }
+                NOT_MINE => {}
+                _ => return Err("el controlador no pudo iniciar el dispositivo"),
+            }
+        }
+        Ok(active)
+    }
+
+    /// Carga lo que falte de `bundle` e informa de cada controlador.
+    pub fn load_bundle(&mut self, platform: &mut Platform, bundle: &[u8], devices: &[pci::Device]) {
+        let (accepted, _) = packages::verify(bundle);
+        for package in accepted {
+            if self.loaded.iter().any(|name| name == package.name) {
+                continue;
+            }
+            let name = package.name;
+            let _ = match self.load(platform, &package, devices) {
+                Ok(active) => {
+                    self.loaded.push(name.into());
+                    writeln!(
+                        Serial,
+                        "NANO module.{name}=active devices={active} source=package"
+                    )
+                }
+                Err(reason) => writeln!(Serial, "NANO module.{name}=failed {reason}"),
+            };
+        }
+    }
+}
