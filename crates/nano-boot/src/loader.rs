@@ -126,39 +126,37 @@ impl Loader {
 
     /// Coloca la imagen y devuelve su entrada.
     fn place(&mut self, platform: &mut Platform, file: &[u8]) -> Result<Entry, &'static str> {
-        let image = pe::parse(file).ok_or("no es un PE")?;
+        let image = pe::parse(file).ok_or("not a PE image")?;
         let size = image.size().next_multiple_of(PAGE_SIZE);
         if size == 0 || size > MAX_IMAGE || image.entry >= size {
-            return Err("imagen de tamaño no válido");
+            return Err("invalid image size");
         }
         let pages = (size / PAGE_SIZE) as usize;
         let physical = platform
             .frames
             .alloc_contiguous(pages)
-            .ok_or("sin memoria para la imagen")?;
+            .ok_or("out of memory for the image")?;
         // SAFETY: marcos contiguos recién reservados y mapeados en identidad.
         let memory = unsafe { core::slice::from_raw_parts_mut(physical as *mut u8, size as usize) };
         memory.fill(0);
         for section in image.sections() {
             let from = section.file_offset as usize;
             let length = section.file_size.min(section.size) as usize;
-            let source = file.get(from..from + length).ok_or("sección truncada")?;
+            let source = file.get(from..from + length).ok_or("truncated section")?;
             let to = section.address as usize;
             memory
                 .get_mut(to..to + length)
-                .ok_or("sección fuera de la imagen")?
+                .ok_or("section outside the image")?
                 .copy_from_slice(source);
         }
         let base = self.next;
-        image
-            .relocate(memory, base)
-            .ok_or("reubicaciones no válidas")?;
+        image.relocate(memory, base).ok_or("invalid relocations")?;
         for section in image.sections() {
             if !section.address.is_multiple_of(PAGE_SIZE) {
-                return Err("sección sin alinear");
+                return Err("unaligned section");
             }
             let flags = match (section.write, section.execute) {
-                (true, true) => return Err("sección escribible y ejecutable"),
+                (true, true) => return Err("writable and executable section"),
                 (true, false) => WRITE | NO_EXECUTE,
                 (false, true) => 0,
                 (false, false) => NO_EXECUTE,
@@ -168,7 +166,7 @@ impl Loader {
                 platform
                     .paging
                     .map_page(platform.frames, base + at, physical + at, flags)
-                    .map_err(|_| "no se pudo mapear la imagen")?;
+                    .map_err(|_| "could not map the image")?;
             }
         }
         // Una página sin mapear separa cada controlador del siguiente.
@@ -187,7 +185,7 @@ impl Loader {
         devices: &[pci::Device],
     ) -> Result<usize, &'static str> {
         if !package.driver {
-            return Err("el paquete no es un controlador");
+            return Err("the package is not a driver");
         }
         let entry = self.place(platform, package.data)?;
         let mut active = 0;
@@ -224,7 +222,7 @@ impl Loader {
                     active += 1;
                 }
                 NOT_MINE => {}
-                _ => return Err("el controlador no pudo iniciar el dispositivo"),
+                _ => return Err("the driver could not start the device"),
             }
         }
         Ok(active)

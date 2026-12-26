@@ -5,6 +5,19 @@
 //! resultado vuelve en `rax`. Los demás registros se conservan.
 #![no_std]
 
+/// Los textos que ve el usuario salen en inglés; `NANO_LANG=es` compila en
+/// castellano. Los diagnósticos van siempre en inglés.
+pub const SPANISH: bool =
+    matches!(option_env!("NANO_LANG"), Some(l) if matches!(l.as_bytes(), b"es"));
+
+/// `tr!(inglés, castellano)`: el texto del idioma elegido al compilar.
+#[macro_export]
+macro_rules! tr {
+    ($en:expr, $es:expr) => {
+        if $crate::SPANISH { $es } else { $en }
+    };
+}
+
 pub const VERSION: u64 = 4;
 /// Los programas se enlazan y cargan a partir de aquí (entrada 128 de la PML4).
 pub const USER_BASE: u64 = 0x4000_0000_0000;

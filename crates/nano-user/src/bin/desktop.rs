@@ -19,7 +19,7 @@ fn draw(desktop: &Desktop, screen: &mut Screen, area: Rect) {
 
 fn main(_pid: u64) -> u64 {
     let Ok(mut screen) = display_open() else {
-        log("sin pantalla");
+        log("no screen");
         return 0;
     };
     let mut desktop = Desktop::new(screen.width as i32, screen.height as i32);
@@ -30,8 +30,8 @@ fn main(_pid: u64) -> u64 {
         height: desktop.height,
     };
     draw(&desktop, &mut screen, everything);
-    let _ = send(1, b"escritorio abierto");
-    log("escritorio listo");
+    let _ = send(1, b"desktop opened");
+    log("desktop ready");
 
     loop {
         let Ok(event) = input_wait() else {
@@ -44,16 +44,16 @@ fn main(_pid: u64) -> u64 {
             Action::None => continue,
             Action::Moved => {
                 let (x, y) = desktop.window.unwrap_or_default();
-                write!(line, "ventana movida {x} {y}")
+                write!(line, "window moved {x} {y}")
             }
             Action::Typed => write!(
                 line,
-                "texto {}",
+                "text {}",
                 core::str::from_utf8(desktop.text()).unwrap_or_default()
             ),
-            Action::Closed => write!(line, "ventana cerrada"),
+            Action::Closed => write!(line, "window closed"),
             Action::Quit => {
-                log("escritorio cerrado");
+                log("desktop closed");
                 return 0;
             }
         };

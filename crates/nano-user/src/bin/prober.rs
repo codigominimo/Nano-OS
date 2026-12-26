@@ -24,7 +24,7 @@ fn main(pid: u64) -> u64 {
         (0..4).all(|_| send(pid, b"x").is_ok()) && send(pid, b"x") == Err(error::FULL),
     ];
     if checks.iter().all(|&ok| ok) {
-        log("argumentos rechazados");
+        log("arguments rejected");
         0
     } else {
         1

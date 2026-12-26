@@ -58,7 +58,7 @@ fn controllers(installer: &Path) -> Result<(), String> {
                 [&loaded, skipped, "NANO READY"],
             )
         } else {
-            let echoed = "name=client eco correcto";
+            let echoed = "name=client echo ok";
             ("boots", None, args, [&loaded, echoed, "NANO READY"])
         };
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -70,7 +70,7 @@ fn controllers(installer: &Path) -> Result<(), String> {
                 &format!("boots-what-{name}-wrote"),
                 None,
                 Some((&disk, "")),
-                &["name=client eco correcto"],
+                &["name=client echo ok"],
             )?;
         }
     }
@@ -159,7 +159,7 @@ pub fn run() -> Result<(), String> {
         &[
             "NANO initrd=absent",
             "NANO package name=echo version=0.1.0 signature=ok",
-            "name=client eco correcto",
+            "name=client echo ok",
             "NANO processes exited=2 killed=0",
         ],
     )?;
@@ -205,7 +205,7 @@ pub fn run() -> Result<(), String> {
         None,
         &[
             "NANO package.rejected name=reader reason=Signature",
-            "name=client eco correcto",
+            "name=client echo ok",
             "NANO processes exited=2 killed=0",
         ],
     )

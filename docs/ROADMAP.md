@@ -1,20 +1,22 @@
-# Hoja de ruta
+# Roadmap
 
-Cada fase entrega código, pruebas, regresión de las anteriores e informe en `reports/`.
+**English** · [Castellano](ROADMAP.es.md)
 
-| Fase | Entrega | Aceptación |
+Each phase delivers code, tests, regression of the previous ones and a report in `reports/`.
+
+| Phase | Deliverable | Acceptance |
 |---|---|---|
-| 1 ✅ | ISO UEFI, serie, excepciones, mapa de memoria | `cargo xtask test` |
-| 2 ✅ | Tablas de páginas propias, asignador con liberación, heap, pila de doble fallo, temporizador | Recupera memoria del firmware; un desbordamiento de pila se informa sin reinicio |
-| 3 ✅ | ACPI y PCI: inventario de hardware | El inventario coincide con los dispositivos configurados en QEMU |
-| 4 ✅ | Manifiestos, resolutor y gestor con módulos enlazados estáticamente; primer controlador (virtio-rng) | Se carga solo si el dispositivo existe; conflictos y ciclos rechazados |
-| 5 ✅ | Core: procesos, llamadas al sistema, IPC, initrd | Dos procesos aislados se comunican; un fallo no tumba el kernel |
-| 6 ✅ | virtio-blk, instalador, paquetes locales firmados | Instala en disco vacío y arranca sin la ISO; paquete alterado rechazado |
-| 7 ✅ | virtio-net y primer macromódulo demostrable: Server (HTTP estático) | Petición desde el host; desinstalar conserva lo compartido |
-| 8 ✅ | Desktop por software (framebuffer) | Ventana y entrada en QEMU |
-| 9 ✅ | AI: GGUF e inferencia con un modelo pequeño | Presupuesto de memoria medido, sin prometer modelos concretos |
-| 10 ✅ | ARM64 y RISC-V | La misma batería básica en ambos |
+| 1 ✅ | UEFI ISO, serial, exceptions, memory map | `cargo xtask test` |
+| 2 ✅ | Own page tables, allocator with freeing, heap, double-fault stack, timer | Reclaims firmware memory; a stack overflow is reported without reset |
+| 3 ✅ | ACPI and PCI: hardware inventory | The inventory matches the devices configured in QEMU |
+| 4 ✅ | Manifests, resolver and manager with statically linked modules; first driver (virtio-rng) | Loads only if the device exists; conflicts and cycles rejected |
+| 5 ✅ | Core: processes, system calls, IPC, initrd | Two isolated processes communicate; a fault does not bring down the kernel |
+| 6 ✅ | virtio-blk, installer, signed local packages | Installs on an empty disk and boots without the ISO; altered package rejected |
+| 7 ✅ | virtio-net and first demonstrable macromodule: Server (static HTTP) | Request from the host; uninstalling keeps what is shared |
+| 8 ✅ | Software desktop (framebuffer) | Window and input in QEMU |
+| 9 ✅ | AI: GGUF and inference with a small model | Measured memory budget, no specific models promised |
+| 10 ✅ | ARM64 and RISC-V | The same basic battery on both |
 
-Pendiente de la instalación, sin fase asignada: actualización con vuelta atrás, dependencias entre paquetes y registro del hardware no soportado.
+Pending in installation, with no phase assigned: dependencies between packages and a record of unsupported hardware.
 
-Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con datos de coste.
+Run-time loadable modules are decided after phase 5, with cost data.

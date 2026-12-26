@@ -1,61 +1,63 @@
-# Informe de la fase 4 (2026-12-25)
+# Phase 4 report (2026-12-25)
 
-## Entorno
+**English** · [Castellano](PHASE-4.es.md)
 
-El mismo que en la [fase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, sin red).
+## Environment
 
-## Entregado
+Same as [phase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, no network).
 
-- Manifiestos (identidad, versión, arquitecturas, tipo, dependencias, capacidades versionadas, conflictos, hardware, RAM máxima, activación).
-- Resolutor: dependencias primero, versión compatible más alta, componentes compartidos una sola vez; rechaza ciclos, conflictos, ambigüedad, ausencias y arquitectura incorrecta.
-- Gestor: carga solo lo que el hardware pide; un fallo afecta a ese módulo y a sus dependientes, no al arranque. Lista los dispositivos sin controlador.
-- Dos módulos: `virtio-pci` (transporte compartido) y `virtio-rng` (entropía, por sondeo).
-- Mapeo de MMIO sin caché ni ejecución.
-- `__chkstk`: ya enlazan las funciones con más de 4 KiB de variables locales (limitación de las fases 2 y 3), sondeando la pila página a página.
+## Delivered
 
-## Aceptación y regresión — `cargo xtask test`
+- Manifests (identity, version, architectures, type, dependencies, versioned capabilities, conflicts, hardware, maximum RAM, activation).
+- Resolver: dependencies first, highest compatible version, shared components only once; rejects cycles, conflicts, ambiguity, absences and wrong architecture.
+- Manager: loads only what the hardware asks for; a failure affects that module and its dependents, not the boot. Lists devices without a driver.
+- Two modules: `virtio-pci` (shared transport) and `virtio-rng` (entropy, by polling).
+- MMIO mapping without cache or execution.
+- `__chkstk`: functions with more than 4 KiB of locals now link (a limitation of phases 2 and 3), probing the stack page by page.
 
-31 pruebas unitarias del kernel (6 nuevas de módulos, 2 de virtio) y 3 de la imagen, superadas. Las 9 imágenes de la [fase 2](PHASE-2.md) siguen superadas.
+## Acceptance and regression — `cargo xtask test`
 
-| Máquina | Comprueba | Resultado |
+31 kernel unit tests (6 new for modules, 2 for virtio) and 3 image tests passed. The 9 images of [phase 2](PHASE-2.md) still pass.
+
+| Machine | Checks | Result |
 |---|---|---|
-| `q35` de serie | ningún módulo se carga | superada |
-| dos virtio-rng (uno tras un puente PCIe) | se cargan transporte y controlador; el controlador obtiene entropía de ambos | superada |
-| virtio-rng solo con interfaz antigua | el controlador falla, el dispositivo queda sin reclamar y el sistema arranca | superada |
+| stock `q35` | no module is loaded | passed |
+| two virtio-rng (one behind a PCIe bridge) | transport and driver are loaded; the driver gets entropy from both | passed |
+| virtio-rng with legacy interface only | the driver fails, the device stays unclaimed and the system boots | passed |
 
-Conflictos y ciclos se prueban en el host: no hay módulos reales que los provoquen. Las tres máquinas comprueban además el inventario PCI de la fase 3 y que ningún módulo supere su RAM declarada.
+Conflicts and cycles are tested on the host: no real modules cause them. The three machines also check the phase 3 PCI inventory and that no module exceeds its declared RAM.
 
-## Medidas — `cargo xtask measure` (5 arranques, `q35` de serie)
+## Measurements — `cargo xtask measure` (5 boots, stock `q35`)
 
-| Métrica | Fase 3 | Fase 4 |
+| Metric | Phase 3 | Phase 4 |
 |---|---|---|
-| Ejecutable EFI (bytes) | 43 520 | 72 192 |
-| ISO (bytes) | 94 208 | 122 880 |
-| Imagen del kernel en RAM (KiB) | 188 | 216 |
-| Libre al terminar el arranque (KiB) | 254 604 | 254 576 |
-| `efi_main` a `READY`, mediana (ms) | 34,3 | 37,5 (35,9–38,7) |
-| QEMU a `READY`, mediana (ms) | 3 364 | 3 276 (3 149–3 817) |
+| EFI executable (bytes) | 43,520 | 72,192 |
+| ISO (bytes) | 94,208 | 122,880 |
+| Kernel image in RAM (KiB) | 188 | 216 |
+| Free when boot ends (KiB) | 254,604 | 254,576 |
+| `efi_main` to `READY`, median (ms) | 34.3 | 37.5 (35.9–38.7) |
+| QEMU to `READY`, median (ms) | 3,364 | 3,276 (3,149–3,817) |
 
-### Coste incremental por módulo
+### Incremental cost per module
 
-Con dos virtio-rng presentes:
+With two virtio-rng present:
 
-| Módulo | RAM al activarse | Declarada |
+| Module | RAM on activation | Declared |
 |---|---|---|
 | `virtio-pci` | 0 bytes | 0 KiB |
-| `virtio-rng` | 24 800 bytes | 32 KiB |
+| `virtio-rng` | 24,800 bytes | 32 KiB |
 
-Un solo arranque de esa máquina (con una versión previa que solo cambiaba la RAM declarada) tardó 52,9 ms de `efi_main` a `READY`. La medida de RAM no incluye código: los módulos van enlazados en la imagen y la ocupan aunque no se carguen. No se ha separado cuánto de los 28 672 bytes añadidos al EFI corresponde a cada pieza.
+A single boot of that machine (with an earlier version that only changed the declared RAM) took 52.9 ms from `efi_main` to `READY`. The RAM measurement does not include code: modules are linked into the image and occupy it even if not loaded. How the 28,672 bytes added to the EFI split between pieces was not separated.
 
-La primera declaración de `virtio-rng` (16 KiB) era falsa: no contaba las tablas de páginas de su MMIO. La prueba de presupuesto se añadió para detectarlo.
+The first declaration of `virtio-rng` (16 KiB) was false: it did not count the page tables of its MMIO. The budget test was added to catch that.
 
-Reproducibilidad: dos construcciones separadas por `cargo clean` dieron la misma ISO (SHA-256).
+Reproducibility: two builds separated by `cargo clean` gave the same ISO (SHA-256).
 
-## Limitaciones
+## Limitations
 
-- No probado en hardware real.
-- Sin carga de código en tiempo de ejecución ni descarga en caliente; se decidirá tras la fase 5.
-- Los manifiestos son constantes en Rust; el formato serializado y la firma llegan con los paquetes (fase 6).
-- El controlador solo comprueba que obtiene datos al arrancar: ningún otro componente los consume todavía.
-- Solo virtio 1.0; sin interrupciones ni IOMMU.
-- Un módulo que falla a medias no libera lo que ya había reservado.
+- Not tested on real hardware.
+- No run-time code loading or hot unloading; to be decided after phase 5.
+- Manifests are Rust constants; the serialized format and signature come with packages (phase 6).
+- The driver only checks that it gets data at boot: no other component consumes it yet.
+- virtio 1.0 only; no interrupts or IOMMU.
+- A module that fails halfway does not release what it had reserved.

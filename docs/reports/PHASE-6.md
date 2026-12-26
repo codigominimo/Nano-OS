@@ -1,53 +1,55 @@
-# Fase 6 — disco, instalador y paquetes firmados
+# Phase 6 — disk, installer and signed packages
 
-## Entregado
+**English** · [Castellano](PHASE-6.es.md)
 
-- Controlador `virtio-blk` como módulo (solo se activa si hay disco).
-- Transporte virtio con peticiones de varios descriptores y lectura de la configuración del dispositivo.
-- FAT12 (`fat`), GPT e instalación (`install`) y paquetes firmados (`package`) en `nano-kernel`, sin `unsafe` y probados en el host.
-- El instalador copia el kernel y los paquetes a una partición EFI, relee cada escritura y escribe las tablas al final.
-- `cargo xtask installer` genera `build/nano-install.iso`.
+## Delivered
 
-## Pruebas ejecutadas (QEMU 11.1.0, q35, 256 MiB, TCG)
+- `virtio-blk` driver as a module (only activated if there is a disk).
+- virtio transport with multi-descriptor requests and reading of device configuration.
+- FAT12 (`fat`), GPT and installation (`install`) and signed packages (`package`) in `nano-kernel`, without `unsafe` and tested on the host.
+- The installer copies kernel and packages to an EFI partition, reads back every write and writes the tables last.
+- `cargo xtask installer` generates `build/nano-install.iso`.
 
-`cargo xtask test`: código de salida 0. 46 pruebas unitarias del kernel y 3 de `xtask`; las imágenes de fases anteriores; y estas nuevas:
+## Tests run (QEMU 11.1.0, q35, 256 MiB, TCG)
 
-| Prueba | Comprueba |
+`cargo xtask test`: exit code 0. 46 kernel unit tests and 3 of `xtask`; the images of earlier phases; and these new ones:
+
+| Test | Checks |
 |---|---|
-| `install::to-empty-disk` | Instala en un disco a cero de 16 MiB |
-| `install::boots-from-disk` | Arranca sin la ISO y ejecuta los programas instalados |
-| `install::keeps-a-used-disk` | Un disco con datos queda idéntico byte a byte |
-| `install::rejects-altered-package` | Un lote alterado no escribe nada en el disco |
-| `install::without-disk` | Sin disco, informa y sigue |
-| `install::runs-only-signed-programs` | El paquete alterado no se ejecuta; los íntegros sí |
+| `install::to-empty-disk` | Installs on a zeroed 16 MiB disk |
+| `install::boots-from-disk` | Boots without the ISO and runs the installed programs |
+| `install::keeps-a-used-disk` | A disk with data stays identical byte for byte |
+| `install::rejects-altered-package` | An altered bundle writes nothing to disk |
+| `install::without-disk` | Without a disk, reports and carries on |
+| `install::runs-only-signed-programs` | The altered package does not run; the intact ones do |
 
-`cargo clippy -- -D warnings` (host y UEFI): sin avisos.
+`cargo clippy -- -D warnings` (host and UEFI): no warnings.
 
-## Medidas
+## Measurements
 
-| Medida | Fase 5 | Fase 6 |
+| Measure | Phase 5 | Phase 6 |
 |---|---|---|
-| EFI (bytes) | 81 408 | 129 024 |
-| ISO (bytes) | 141 312 | 188 416 |
-| Imagen del kernel en RAM (KiB) | 260 | 304 |
-| RAM libre al terminar (KiB) | 254 524 | 254 480 |
-| `boot.kernel_us` (mediana) | 53 942 | 54 941 |
+| EFI (bytes) | 81,408 | 129,024 |
+| ISO (bytes) | 141,312 | 188,416 |
+| Kernel image in RAM (KiB) | 260 | 304 |
+| Free RAM at the end (KiB) | 254,524 | 254,480 |
+| `boot.kernel_us` (median) | 53,942 | 54,941 |
 
-El aumento del EFI (+47 616 bytes) es de toda la fase; no se ha separado cuánto corresponde a la criptografía. ISO idéntica tras `cargo clean` (SHA-256 `D35F0BFD…F0E33C`), con la misma clave.
+The EFI growth (+47,616 bytes) covers the whole phase; how much is cryptography was not separated. Identical ISO after `cargo clean` (SHA-256 `D35F0BFD…F0E33C`), with the same key.
 
-## Dependencia externa
+## External dependency
 
-`ed25519-dalek` 3.0.0 (BSD-3-Clause), sin características opcionales, con `curve25519-dalek` 5.1.0 en su versión escalar. Arrastra unas veinte dependencias de compilación y ejecución; las versiones quedan fijadas en `Cargo.lock`. No escribir a mano la criptografía justifica la excepción.
+`ed25519-dalek` 3.0.0 (BSD-3-Clause), without optional features, with `curve25519-dalek` 5.1.0 in its scalar version. It pulls about twenty build and run dependencies; versions are pinned in `Cargo.lock`. Not writing cryptography by hand justifies the exception.
 
-**Auditoría:** la conocida es la de Quarkslab (2019), sobre versiones antiguas y con `ed25519-dalek` revisado solo de forma marginal. No consta una auditoría de la versión 3.0.0.
+**Audit:** the known one is Quarkslab's (2019), on old versions and with `ed25519-dalek` reviewed only marginally. There is no known audit of version 3.0.0.
 
-## Límites
+## Limits
 
-- La clave por defecto es de desarrollo y su semilla está en el código: cualquiera puede firmar con ella. Para otra, `NANO_SIGNING_KEY` (32 bytes).
-- Sin Secure Boot: el kernel y el initrd no van firmados. La firma protege los paquetes, no a quien pueda sustituir el kernel.
-- El instalador no pide confirmación: usa el primer disco virtio que considere vacío.
-- «Vacío» significa primer y último MiB a cero; datos solo en el interior del disco no se detectan.
-- Si se corta la instalación a medias, el disco queda sin tabla de particiones; no hay reanudación.
-- **Sin hacer:** actualización y vuelta atrás, dependencias y versiones entre paquetes, macromódulos, repositorios en línea y registro en disco del hardware no soportado.
-- Los paquetes son programas de usuario, no módulos del kernel.
-- Solo virtio-blk y QEMU; no arranca instalando en discos SATA o NVMe. No probado en hardware real.
+- The default key is a development one and its seed is in the code: anyone can sign with it. For another, `NANO_SIGNING_KEY` (32 bytes).
+- No Secure Boot: kernel and initrd are not signed. The signature protects packages, not against someone who can replace the kernel.
+- The installer does not ask for confirmation: it uses the first virtio disk it considers empty.
+- "Empty" means first and last MiB zeroed; data only inside the disk is not detected.
+- If installation is cut halfway, the disk is left without a partition table; there is no resume.
+- **Not done:** update and rollback, dependencies and versions between packages, macromodules, online repositories and on-disk record of unsupported hardware.
+- Packages are user programs, not kernel modules.
+- virtio-blk and QEMU only; it does not boot installed on SATA or NVMe disks. Not tested on real hardware.

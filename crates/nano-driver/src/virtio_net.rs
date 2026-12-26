@@ -70,7 +70,7 @@ pub fn open(platform: &mut impl Bus, pci: pci::Device) -> Result<Card, &'static 
     let mut device = Device::open(platform, pci, F_MAC)?;
     let mut receive = device.queue(platform, RECEIVE)?;
     let transmit = device.queue(platform, TRANSMIT)?;
-    let mut frame = || platform.page().ok_or("sin memoria para la red");
+    let mut frame = || platform.page().ok_or("out of memory for the network");
     let mut buffers = [0; SIZE as usize];
     for buffer in &mut buffers {
         *buffer = frame()?;
@@ -78,10 +78,10 @@ pub fn open(platform: &mut impl Bus, pci: pci::Device) -> Result<Card, &'static 
     let output = frame()?;
     let mac = *device
         .config_u64()
-        .ok_or("sin dirección MAC")?
+        .ok_or("no MAC address")?
         .to_le_bytes()
         .first_chunk()
-        .ok_or("sin dirección MAC")?;
+        .ok_or("no MAC address")?;
     device.start();
     for (slot, &buffer) in buffers.iter().enumerate() {
         receive.describe(slot as u16, buffer, BUFFER, DEVICE_WRITES);

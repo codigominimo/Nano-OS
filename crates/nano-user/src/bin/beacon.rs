@@ -7,5 +7,5 @@ use nano_user::{program, send};
 program!(main);
 
 fn main(_pid: u64) -> u64 {
-    u64::from(send(1, b"latido").is_err())
+    u64::from(send(1, b"heartbeat").is_err())
 }

@@ -1,39 +1,41 @@
 # Nano OS
 
-Sistema operativo propio, minimalista y modular, escrito en Rust. No es una distribución Linux.
+**English** · [Castellano](README.es.md)
 
-**Estado: fase 10 completada.** Todo está probado solo en QEMU; **no se ha probado en hardware real** y no hay actualizaciones del sistema.
+A minimal, modular operating system of its own, written in Rust. It is not a Linux distribution.
 
-| | x86-64 | ARM64 y RISC-V |
+**Status: phase 10 complete.** Everything has been tested in QEMU only; **it has not been tested on real hardware**. On x86-64 the system can be [updated, with rollback](docs/KERNEL-UPDATE.md).
+
+| | x86-64 | ARM64 and RISC-V |
 |---|---|---|
-| Arranque UEFI | ISO o memoria USB | disco FAT, sin ACPI |
-| Instalación en disco vacío | sí, con confirmación | sí, con confirmación por puerto serie |
-| Controladores del repositorio firmado | disco | disco |
-| Discos | virtio, SATA, NVMe, SD/eMMC, USB | virtio, SATA, NVMe, SD/eMMC |
-| Red | virtio, Intel, Realtek | virtio |
-| Teclado, ratón y pantalla | PS/2 y USB (con concentradores) | no |
-| Procesos, servidor HTTP, escritorio, IA | sí | no |
+| UEFI boot | ISO or USB stick | FAT disk, no ACPI |
+| Installation on an empty disk | yes, with confirmation | yes, with confirmation over the serial port |
+| Drivers from the signed repository | disk | disk |
+| Disks | virtio, SATA, NVMe, SD/eMMC, USB | virtio, SATA, NVMe, SD/eMMC |
+| Network | virtio, Intel, Realtek | virtio |
+| Keyboard, mouse and screen | PS/2 and USB (with hubs) | no |
+| Processes, HTTP server, desktop, AI | yes | no |
 
-El teclado usa la distribución española (solo signos ASCII); `NANO_KEYBOARD=us` compila la estadounidense.
+The system speaks English and uses a US keyboard. `NANO_LANG=es` builds the installers and the desktop in Spanish (diagnostics stay in English), and `NANO_KEYBOARD=es` selects the Spanish layout (ASCII signs only).
 
-Licencia [MIT](LICENSE).
+[MIT](LICENSE) license.
 
-## Requisitos
+## Requirements
 
-- Rust estable (probado con 1.100.1) con el destino `x86_64-pc-windows-msvc`. Incluye `rust-lld`; no hace falta Visual Studio para la imagen.
-- QEMU con su firmware UEFI `edk2-*` (probado con 11.1.0).
-- Una dependencia de Cargo (`ed25519-dalek`, para las firmas); sin herramientas de ISO.
-- Para ARM64 y RISC-V, también para `cargo xtask test`, `run` y `repo`:
+- Stable Rust (tested with 1.100.1) with the `x86_64-pc-windows-msvc` target. It ships `rust-lld`; Visual Studio is not needed to build the image.
+- QEMU with its `edk2-*` UEFI firmware (tested with 11.1.0).
+- One Cargo dependency (`ed25519-dalek`, for signatures); no ISO tools.
+- For ARM64 and RISC-V, also needed by `cargo xtask test`, `run` and `repo`:
 
 ```powershell
 rustup target add aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf
 ```
 
-En un host que no sea Windows: `rustup target add x86_64-pc-windows-msvc` (no probado).
+On a non-Windows host: `rustup target add x86_64-pc-windows-msvc` (untested).
 
-## Uso
+## Usage
 
-La ISO abre un instalador que descarga del repositorio los controladores y módulos que hacen falta: ver [instalación modular](docs/INSTALL.md), que explica también cómo probar en un PC real.
+The ISO opens an installer that downloads the drivers and modules it needs from the repository: see [modular installation](docs/INSTALL.md), which also explains how to try it on a real PC.
 
 ```powershell
 cargo xtask build
@@ -54,22 +56,22 @@ cargo xtask installer server monitor
 cargo xtask serve
 ```
 
-- `build` deja la ISO del instalador en `build/nano-setup.iso` y su contenido en `build/usb`; `run` la abre con red y repositorio, `boot` arranca el disco instalado y `demo` arranca el sistema de ejemplo sin instalar.
-- `repo` sirve el repositorio en este equipo; con `--lan`, en la red local.
-- `serve` arranca el servidor HTTP en <http://127.0.0.1:8080/>. `desktop` abre el escritorio en una ventana de QEMU.
-- `installer` deja `build/nano-install.iso`, que **instala sin preguntar** en el primer disco virtio vacío.
+- `build` leaves the installer ISO in `build/nano-setup.iso` and its contents in `build/usb`; `run` opens it with network and repository, `boot` starts the installed disk and `demo` starts the sample system without installing.
+- `repo` serves the repository on this machine; with `--lan`, on the local network.
+- `serve` starts the HTTP server at <http://127.0.0.1:8080/>. `desktop` opens the desktop in a QEMU window.
+- `installer` leaves `build/nano-install.iso`, which **installs without asking** on the first empty virtio disk.
 
-Los paquetes se firman con una clave de desarrollo pública salvo que `NANO_SIGNING_KEY` apunte a una propia. Si QEMU o el firmware x86-64 no se detectan, define `NANO_QEMU` y `NANO_OVMF`.
+Packages are signed with a public development key unless `NANO_SIGNING_KEY` points to your own. If QEMU or the x86-64 firmware are not detected, set `NANO_QEMU` and `NANO_OVMF`.
 
-## ARM64 y RISC-V
+## ARM64 and RISC-V
 
-Probados en las máquinas `virt` de QEMU. `virt` arranca el kernel directamente:
+Tested on QEMU's `virt` machines. `virt` boots the kernel directly:
 
 ```powershell
 cargo xtask virt arm64
 ```
 
-Para instalar, genera el disco (la dirección es la del repositorio vista desde la máquina) y sirve el repositorio:
+To install, generate the disk (the address is the repository's as seen from the machine) and serve the repository:
 
 ```powershell
 cargo xtask virt arm64 media 10.0.2.2:8000
@@ -78,32 +80,34 @@ cargo xtask virt arm64 media 10.0.2.2:8000
 cargo xtask repo
 ```
 
-Con `riscv64` en lugar de `arm64`, lo mismo para RISC-V. Detalles y límites en el [informe de la fase 10](docs/reports/PHASE-10.md).
+Use `riscv64` instead of `arm64` for RISC-V. Details and limits in the [phase 10 report](docs/reports/PHASE-10.md).
 
-## IA
+## AI
 
-El modelo no se incluye. Descarga [`stories260K.gguf`](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) (1,1 MiB) en `models/` y ejecuta:
+The model is not included. Download [`stories260K.gguf`](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) (1.1 MiB) into `models/` and run:
 
 ```powershell
 cargo xtask ai
 ```
 
-Continúa un cuento en inglés dentro de QEMU. Detalles y límites en el [informe de la fase 9](docs/reports/PHASE-9.md).
+It continues a story inside QEMU. Details and limits in the [phase 9 report](docs/reports/PHASE-9.md).
 
-## Estructura
+## Layout
 
-| Ruta | Contenido |
+| Path | Contents |
 |---|---|
-| `crates/nano-kernel` | Núcleo (`no_std`, sin `unsafe`), probado en el host |
-| `crates/nano-boot` | Arranque UEFI y código x86-64 |
-| `crates/nano-virt` | Kernel de ARM64 y RISC-V |
-| `crates/nano-efi` | Cargador UEFI de ARM64 y RISC-V |
-| `crates/nano-loader` | Cargador de los discos instalados en x86-64 |
-| `crates/nano-driver` | Contrato y código común de los controladores |
-| `crates/nano-abi` | Contrato entre el kernel y los programas |
-| `crates/nano-gui` | Ventanas y letra del escritorio |
-| `crates/nano-ai` | Lector GGUF e inferencia |
-| `crates/nano-user` | Programas de usuario |
-| `crates/modules`, `crates/macro-modules` | Controladores, manifiestos de módulos y macromódulos |
-| `xtask` | Construcción de imágenes, repositorio, QEMU, pruebas y medidas |
-| `docs/` | [Arquitectura](docs/ARCHITECTURE.md), [hoja de ruta](docs/ROADMAP.md) e [informes](docs/reports/) |
+| `crates/nano-kernel` | Core (`no_std`, no `unsafe`), tested on the host |
+| `crates/nano-boot` | UEFI boot and x86-64 code |
+| `crates/nano-virt` | ARM64 and RISC-V kernel |
+| `crates/nano-efi` | ARM64 and RISC-V UEFI loader |
+| `crates/nano-loader` | Loader of installed disks on x86-64 |
+| `crates/nano-driver` | Driver contract and shared code |
+| `crates/nano-abi` | Contract between kernel and programs |
+| `crates/nano-gui` | Desktop windows and font |
+| `crates/nano-ai` | GGUF reader and inference |
+| `crates/nano-user` | User programs |
+| `crates/modules`, `crates/macro-modules` | Drivers, module and macromodule manifests |
+| `xtask` | Image building, repository, QEMU, tests and measurements |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md) and [reports](docs/reports/) |
+
+Code comments and `xtask` messages are in Spanish.

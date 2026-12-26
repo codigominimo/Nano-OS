@@ -204,7 +204,12 @@ impl Desktop {
         }
         let bar = y - (self.height - BAR_HEIGHT);
         if bar >= 0 {
-            let lit = font::lit(b"NANO OS - ESC: SALIR", x - 10, bar - 7, 2);
+            let lit = font::lit(
+                nano_abi::tr!(&b"NANO OS - ESC: EXIT"[..], b"NANO OS - ESC: SALIR"),
+                x - 10,
+                bar - 7,
+                2,
+            );
             return if lit { PAPER } else { BAR };
         }
         BACKGROUND
@@ -218,15 +223,24 @@ impl Desktop {
             return if cross { PAPER } else { CLOSE };
         }
         if y < TITLE_HEIGHT {
-            let lit = font::lit(b"BIENVENIDO", x - 8, y - 5, 2);
+            let lit = font::lit(
+                nano_abi::tr!(&b"WELCOME"[..], b"BIENVENIDO"),
+                x - 8,
+                y - 5,
+                2,
+            );
             return if lit { PAPER } else { TITLE };
         }
         if x == 0 || x == WINDOW_WIDTH - 1 || y == WINDOW_HEIGHT - 1 {
             return TITLE;
         }
         let (first, second) = self.text().split_at(self.length.min(COLUMNS));
-        let lit = font::lit(b"ESCRIBE ALGO:", x - 8, y - 40, 2)
-            || font::lit(first, x - 8, y - 72, 2)
+        let lit = font::lit(
+            nano_abi::tr!(&b"TYPE SOMETHING:"[..], b"ESCRIBE ALGO:"),
+            x - 8,
+            y - 40,
+            2,
+        ) || font::lit(first, x - 8, y - 72, 2)
             || font::lit(second, x - 8, y - 92, 2);
         if lit { INK } else { BODY }
     }

@@ -11,7 +11,7 @@ const PAGE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\
 Connection: close\r\n\r\n<!doctype html><title>Nano OS</title><h1>Nano OS</h1>\n";
 
 const NOT_FOUND: &[u8] = b"HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\n\
-Connection: close\r\n\r\nno existe\n";
+Connection: close\r\n\r\nnot found\n";
 
 const BIG_HEADER: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\
 Connection: close\r\n\r\n";
@@ -35,13 +35,13 @@ fn main(_pid: u64) -> u64 {
     let mut request = [0; REQUEST_BYTES];
     loop {
         let Ok(length) = net_receive(&mut request) else {
-            log("sin red");
+            log("no network");
             return 0;
         };
         let request = &request[..length];
         let (response, status): (&[u8], &[u8]) = if request.starts_with(b"GET / ") {
             (PAGE, b"http 200")
-        } else if request.starts_with(b"GET /grande ") {
+        } else if request.starts_with(b"GET /big ") {
             (&BIG_RESPONSE, b"http 200")
         } else {
             (NOT_FOUND, b"http 404")

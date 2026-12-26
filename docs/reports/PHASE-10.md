@@ -1,14 +1,16 @@
-# Fase 10 — ARM64 y RISC-V
+# Phase 10 — ARM64 and RISC-V
 
-## Entregado
+**English** · [Castellano](PHASE-10.es.md)
 
-- `nano-virt`: arranque en las máquinas `virt` de QEMU para AArch64 (EL1) y RISC-V (modo S sobre OpenSBI), cargado con `-kernel`.
-- En ambas: consola serie, excepciones, mapa de memoria del árbol de dispositivos, asignador de marcos, heap, paginación en identidad y temporizador.
-- Paginación: código de solo lectura, datos no ejecutables, página nula y guarda de pila sin mapear.
-- En `nano-kernel`, portables y probados en el host: `fdt` y `paging39` (tres niveles, Sv39 y AArch64).
-- El asignador, el heap y la contabilidad de memoria son los mismos que en x86-64.
+## Delivered
 
-## Uso
+- `nano-virt`: boot on QEMU's `virt` machines for AArch64 (EL1) and RISC-V (S mode over OpenSBI), loaded with `-kernel`.
+- On both: serial console, exceptions, memory map from the device tree, frame allocator, heap, identity paging and timer.
+- Paging: read-only code, non-executable data, null page and stack guard unmapped.
+- In `nano-kernel`, portable and tested on the host: `fdt` and `paging39` (three levels, Sv39 and AArch64).
+- Allocator, heap and memory accounting are the same as on x86-64.
+
+## Usage
 
 ```powershell
 rustup target add aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf
@@ -20,46 +22,46 @@ cargo xtask virt arm64
 cargo xtask virt riscv64
 ```
 
-## Pruebas ejecutadas (QEMU 11.1.0, 256 MiB, TCG)
+## Tests run (QEMU 11.1.0, 256 MiB, TCG)
 
-`cargo xtask test`: código de salida 0, con las pruebas anteriores de x86-64 y estas en `arm64` (cortex-a57) y `riscv64`:
+`cargo xtask test`: exit code 0, with the earlier x86-64 tests and these on `arm64` (cortex-a57) and `riscv64`:
 
-| Caso | Resultado esperado |
+| Case | Expected result |
 |---|---|
-| `boot` | Batería completa y `NANO READY` |
-| `selftest-panic` | Pánico informado |
-| `selftest-null` | Lectura de la dirección 0 rechazada |
-| `selftest-write-code` | Escritura en código rechazada |
-| `selftest-exec-data` | Ejecución de datos rechazada |
-| `selftest-overflow` | Desbordamiento de pila informado |
+| `boot` | Full battery and `NANO READY` |
+| `selftest-panic` | Panic reported |
+| `selftest-null` | Reading address 0 rejected |
+| `selftest-write-code` | Writing to code rejected |
+| `selftest-exec-data` | Executing data rejected |
+| `selftest-overflow` | Stack overflow reported |
 
-## Medidas
+## Measurements
 
-| Medida | ARM64 | RISC-V |
+| Measure | ARM64 | RISC-V |
 |---|---|---|
-| ELF (bytes) | 92 368 | 26 992 |
-| Imagen en RAM, con pilas (KiB) | 112 | 108 |
-| Tablas de páginas (KiB) | 24 | 28 |
-| RAM libre al terminar (KiB) | 260 688 | 261 284 |
+| ELF (bytes) | 92,368 | 26,992 |
+| Image in RAM, with stacks (KiB) | 112 | 108 |
+| Page tables (KiB) | 24 | 28 |
+| Free RAM at the end (KiB) | 260,688 | 261,284 |
 
-El tiempo de arranque no se ha medido. El ELF de ARM64 salió idéntico al reconstruirlo; el de RISC-V no se ha comprobado.
+Boot time was not measured. The ARM64 ELF came out identical on rebuild; the RISC-V one was not checked.
 
-## Controladores (añadidos después)
+## Drivers (added later)
 
-| Controlador | ARM64 | RISC-V | Probado en |
+| Driver | ARM64 | RISC-V | Tested on |
 |---|---|---|---|
-| Bus PCIe (ECAM del árbol de dispositivos, bus 0, reparto de BAR) | sí | sí | QEMU |
-| Disco `virtio-blk` (paquete firmado del repositorio) | sí | sí | QEMU: lectura y escritura |
-| Discos `ahci` (SATA), `nvme` y `sdhci` (SD y eMMC), del repositorio | sí | sí | QEMU: lectura y escritura |
-| Aleatoriedad `virtio-rng` | sí | sí | QEMU |
-| Red `virtio-net` (mismo código que x86-64) | sí | sí | QEMU: dirección por DHCP |
+| PCIe bus (ECAM from the device tree, bus 0, BAR assignment) | yes | yes | QEMU |
+| `virtio-blk` disk (signed package from the repository) | yes | yes | QEMU: read and write |
+| `ahci` (SATA), `nvme` and `sdhci` (SD and eMMC) disks, from the repository | yes | yes | QEMU: read and write |
+| `virtio-rng` randomness | yes | yes | QEMU |
+| `virtio-net` network (same code as x86-64) | yes | yes | QEMU: address over DHCP |
 
-La red y la aleatoriedad van enlazadas en el kernel. Los de disco se descargan: el kernel recibe la dirección en el argumento de arranque `nano.repo=a.b.c.d:puerto`, comprueba la firma del catálogo y del paquete (por ejemplo `nvme.aarch64.npk` o `.riscv64.npk`, un ELF reubicable) y lo carga con permisos por segmento. Sin repositorio no hay disco. No se instala nada en él ni se guarda lo descargado, y el kernel solo lee el disco al arrancar (la escritura es de la prueba).
+Network and randomness are linked into the kernel. Disk drivers are downloaded: the kernel receives the address in the boot argument `nano.repo=a.b.c.d:port`, checks the signature of the catalog and of the package (for example `nvme.aarch64.npk` or `.riscv64.npk`, a relocatable ELF) and loads it with per-segment permissions. Without a repository there is no disk. Nothing is installed on it or saved from the download, and the kernel only reads the disk at boot (writing belongs to the test).
 
-## Límites
+## Limits
 
-- Sin procesos, llamadas al sistema, programas del repositorio, servidor, teclado, pantalla, escritorio ni IA: siguen siendo solo de x86-64. Sin puentes PCI ni USB.
-- Arrancan por UEFI desde un disco FAT (`nano-efi` lleva el kernel dentro y toma del firmware el árbol de dispositivos y el mapa de memoria), probado solo con el EDK II de QEMU con `acpi=off`. En ARM64 acepta que el firmware entregue el control en EL1 o en EL2 (en ese caso baja a EL1; el kernel no usa EL2). Sin ACPI, sin ISO y sin probar en placas reales.
-- Instalación: si el volumen de arranque lleva `EFI/NANO/INSTALL`, el kernel pregunta por el puerto serie en qué disco vacío (de 3 MiB o más) escribir una GPT con la partición de arranque, y pide confirmación. La dirección del repositorio va en `EFI/NANO/REPO` y se conserva; sin repositorio no hay controlador de disco y no se instala. Probado en QEMU con `virtio-blk`. No hay actualización ni eliminación de módulos en lo instalado.
-- Las direcciones de la UART, el GIC y el dispositivo de salida son las de `virt`, no se leen del árbol.
-- Una sola CPU. No hay ARM de 32 bits ni ESP32.
+- No processes, system calls, repository programs, server, keyboard, screen, desktop or AI: those remain x86-64 only. No PCI bridges or USB.
+- They boot over UEFI from a FAT disk (`nano-efi` carries the kernel inside and takes the device tree and memory map from the firmware), tested only with QEMU's EDK II with `acpi=off`. On ARM64 it accepts the firmware handing over at EL1 or EL2 (in that case it drops to EL1; the kernel does not use EL2). No ACPI, no ISO and untested on real boards.
+- Installation: if the boot volume carries `EFI/NANO/INSTALL`, the kernel asks over the serial port which empty disk (3 MiB or more) to write a GPT with the boot partition to, and asks for confirmation. The repository address goes in `EFI/NANO/REPO` and is kept; without a repository there is no disk driver and nothing is installed. Tested in QEMU with `virtio-blk`. No update or removal of modules on installed systems.
+- UART, GIC and exit device addresses are those of `virt`, not read from the tree.
+- A single CPU. No 32-bit ARM or ESP32.

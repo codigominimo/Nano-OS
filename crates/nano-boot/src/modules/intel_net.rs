@@ -186,7 +186,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Card, &'static s
     mac[..4].copy_from_slice(&low.to_le_bytes());
     mac[4..].copy_from_slice(&(high as u16).to_le_bytes());
     if mac == [0; 6] || mac == [0xFF; 6] {
-        return Err("sin dirección MAC");
+        return Err("no MAC address");
     }
 
     let mut receive = Ring::new(platform)?;

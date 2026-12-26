@@ -121,7 +121,7 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     );
     arch::breakpoint();
     if !BREAKPOINT_SEEN.load(Ordering::Relaxed) {
-        fail("el punto de interrupción no llegó");
+        fail("the breakpoint did not arrive");
     }
     println!("NANO cpu.exceptions=ok");
 
@@ -131,7 +131,7 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     check_frames(&mut frames);
     // SAFETY: una sola vez; aún sin paginación, las direcciones son físicas.
     if !unsafe { heap::init(&mut frames) } {
-        fail("sin memoria para el heap");
+        fail("out of memory for the heap");
     }
     check_heap();
     println!("NANO mem.heap_kib={}", heap::BYTES / 1024);
@@ -169,13 +169,13 @@ fn read_machine(dtb: u64) -> (Machine, u64, u64) {
     // SAFETY: el cargador deja ahí el árbol; la cabecera mide al menos 8 bytes.
     let header = unsafe { core::slice::from_raw_parts(dtb as *const u8, 8) };
     let Some(length) = fdt::total_size(header).filter(|&n| n <= 4 << 20) else {
-        fail("sin árbol de dispositivos");
+        fail("no device tree");
     };
     // SAFETY: longitud declarada por el propio árbol, en RAM.
     let blob = unsafe { core::slice::from_raw_parts(dtb as *const u8, length) };
     match fdt::parse(blob) {
         Some(machine) if !machine.ram.as_slice().is_empty() => (machine, dtb, length as u64),
-        _ => fail("árbol de dispositivos no válido"),
+        _ => fail("invalid device tree"),
     }
 }
 
@@ -195,13 +195,13 @@ fn init_memory(machine: &Machine, image: &Image, dtb: (u64, u64)) -> FrameAlloca
     // SAFETY: se ejecuta una sola vez.
     let regions = unsafe { &mut *REGIONS.0.get() };
     let Some(count) = fdt::regions(machine.ram.as_slice(), &list[..used + 3], regions) else {
-        fail("mapa de memoria demasiado grande");
+        fail("memory map too large");
     };
     let regions: &'static [MemoryRegion] = &regions[..count];
 
     let words = FrameAllocator::bitmap_words(regions);
     let Some(home) = FrameAllocator::bitmap_home(regions) else {
-        fail("sin memoria para el mapa de marcos");
+        fail("out of memory for the frame map");
     };
     // SAFETY: memoria libre y alineada; se aparta abajo.
     let bitmap = unsafe { core::slice::from_raw_parts_mut(home as *mut u64, words) };
@@ -212,17 +212,17 @@ fn init_memory(machine: &Machine, image: &Image, dtb: (u64, u64)) -> FrameAlloca
         stack_bytes: image.stack_top - image.guard - PAGE_SIZE,
     };
     let Ok(mut frames) = nano_kernel::init(&info, bitmap, &mut Serial) else {
-        fail("inicialización del kernel");
+        fail("kernel initialization");
     };
     if !frames.reserve(home, (words * 8).div_ceil(4096)) {
-        fail("no se pudo apartar el mapa de marcos");
+        fail("could not reserve the frame map");
     }
     frames
 }
 
 fn check_frames(frames: &mut FrameAllocator) {
     let Some(first) = frames.alloc() else {
-        fail("sin marcos libres");
+        fail("no free frames");
     };
     // SAFETY: marco libre, en RAM.
     let kept = unsafe {
@@ -235,7 +235,7 @@ fn check_frames(frames: &mut FrameAllocator) {
         && frames.alloc() == Some(first)
         && frames.free(first).is_ok();
     if !kept || !reused {
-        fail("el asignador de marcos no es coherente");
+        fail("the frame allocator is inconsistent");
     }
     println!("NANO mem.frames=ok");
 }
@@ -248,14 +248,14 @@ fn check_heap() {
         list.extend(0..1000_u64);
         let (boxed, list) = (black_box(boxed), black_box(list));
         if heap::used_bytes() < before + 8008 || *boxed != 0xA5 {
-            fail("las reservas no pasan por el heap");
+            fail("allocations bypass the heap");
         }
         if list.iter().sum::<u64>() != 499_500 {
-            fail("el heap no conserva los datos");
+            fail("the heap does not keep data");
         }
     }
     if heap::used_bytes() != before {
-        fail("el heap pierde memoria");
+        fail("the heap leaks memory");
     }
     println!("NANO heap=ok");
 }
@@ -297,11 +297,11 @@ fn init_paging(
 ) -> (u64, u64) {
     let mut tables = Physical { frames, count: 0 };
     let Some(root) = tables.alloc() else {
-        fail("sin memoria para las tablas");
+        fail("out of memory for the tables");
     };
     let mut map = |address, size, kind| {
         if paging39::map(&mut tables, arch::PAGING, root, address, size, kind).is_err() {
-            fail("tablas de páginas");
+            fail("page tables");
         }
     };
     for &device in arch::DEVICES {
@@ -349,13 +349,13 @@ fn init_paging(
 
 fn check_timer(frequency: u64) {
     if frequency == 0 {
-        fail("frecuencia del temporizador desconocida");
+        fail("unknown timer frequency");
     }
     let start = arch::counter();
     arch::timer_start(frequency / HZ);
     while TICKS.load(Ordering::Relaxed) < 5 {
         if arch::counter() - start > frequency {
-            fail("el temporizador no interrumpe");
+            fail("the timer does not interrupt");
         }
         core::hint::spin_loop();
     }

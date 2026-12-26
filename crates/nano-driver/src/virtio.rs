@@ -50,7 +50,7 @@ pub fn wait_ms(
     let deadline = rdtsc() + tsc_khz * milliseconds;
     while !ready() {
         if rdtsc() > deadline {
-            return Err("el dispositivo no responde");
+            return Err("the device does not respond");
         }
         core::hint::spin_loop();
     }
@@ -128,7 +128,7 @@ impl Device {
         features: u32,
     ) -> Result<Self, &'static str> {
         let layout =
-            nano_kernel::virtio::layout(platform, device).ok_or("sin interfaz virtio moderna")?;
+            nano_kernel::virtio::layout(platform, device).ok_or("no modern virtio interface")?;
         if layout.common.length < COMMON_BYTES {
             return Err("registros comunes incompletos");
         }
@@ -156,14 +156,14 @@ impl Device {
             for (group, wanted) in [(0, features), (1, VERSION_1)] {
                 store::<u32>(common + DEVICE_FEATURE_SELECT, group);
                 if load_from::<u32>(common + DEVICE_FEATURE) & wanted != wanted {
-                    return Err("faltan características necesarias");
+                    return Err("required features are missing");
                 }
                 store::<u32>(common + DRIVER_FEATURE_SELECT, group);
                 store::<u32>(common + DRIVER_FEATURE, wanted);
             }
             store::<u8>(common + STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
             if load_from::<u8>(common + STATUS) & FEATURES_OK == 0 {
-                return Err("rechazó las características");
+                return Err("rejected the features");
             }
         }
         Ok(Self {
@@ -181,19 +181,19 @@ impl Device {
         unsafe {
             store::<u16>(common + QUEUE_SELECT, index);
             if load_from::<u16>(common + QUEUE_SIZE) < SIZE {
-                return Err("cola demasiado pequeña");
+                return Err("queue too small");
             }
             store::<u16>(common + QUEUE_SIZE, SIZE);
 
             let offset =
                 u64::from(load_from::<u16>(common + QUEUE_NOTIFY_OFF)) * u64::from(self.multiplier);
             if offset + 2 > u64::from(self.notify_length) {
-                return Err("registro de aviso fuera de rango");
+                return Err("notify register out of range");
             }
             let notify = self.notify + offset;
             platform.map_mmio(notify, 2)?;
 
-            let ring = platform.page().ok_or("sin memoria para la cola")?;
+            let ring = platform.page().ok_or("out of memory for the queue")?;
             core::ptr::write_bytes(ring as *mut u8, 0, 4096);
             store::<u64>(common + QUEUE_DESC, ring);
             store::<u64>(common + QUEUE_DRIVER, ring + AVAILABLE);
@@ -322,7 +322,7 @@ impl Transport {
     pub fn request(&mut self, parts: &[Part]) -> Result<u32, &'static str> {
         let fits = |p: &Part| p.offset + u64::from(p.length) <= SPACE;
         if parts.is_empty() || parts.len() > SIZE as usize || !parts.iter().all(fits) {
-            return Err("petición no válida");
+            return Err("invalid request");
         }
         let buffer = self.queue.buffer_address();
         for (index, part) in parts.iter().enumerate() {
@@ -345,6 +345,6 @@ impl Transport {
             self.device.reset();
         }
         done?;
-        written.map(|(_, length)| length).ok_or("sin respuesta")
+        written.map(|(_, length)| length).ok_or("no response")
     }
 }

@@ -1,49 +1,51 @@
-# Informe de la fase 3 (2026-12-25)
+# Phase 3 report (2026-12-25)
 
-## Entorno
+**English** · [Castellano](PHASE-3.es.md)
 
-El mismo que en la [fase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, sin red).
+## Environment
 
-## Entregado
+Same as [phase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, no network).
 
-- Lectura de ACPI (RSDP, XSDT/RSDT) con validación de sumas y de rangos; de la MADT se sacan CPUs e IOAPIC, y de la MCFG la ventana ECAM.
-- Enumeración PCI por los puertos 0xCF8/0xCFC, siguiendo puentes.
-- Un ACPI ausente o defectuoso se informa y no impide arrancar.
+## Delivered
 
-## Aceptación y regresión — `cargo xtask test`
+- ACPI reading (RSDP, XSDT/RSDT) with checksum and range validation; CPUs and IOAPIC come from the MADT, the ECAM window from the MCFG.
+- PCI enumeration through ports 0xCF8/0xCFC, following bridges.
+- Missing or faulty ACPI is reported and does not prevent booting.
 
-23 pruebas unitarias del kernel (4 nuevas de ACPI, 2 de PCI) y 3 de la imagen, superadas. Las 9 imágenes de la [fase 2](PHASE-2.md) siguen superadas.
+## Acceptance and regression — `cargo xtask test`
 
-Inventario, con comparación exacta de la lista PCI:
+23 kernel unit tests (4 new for ACPI, 2 for PCI) and 3 image tests passed. The 9 images of [phase 2](PHASE-2.md) still pass.
 
-| Máquina | CPUs | Dispositivos PCI | Resultado |
+Inventory, with exact comparison of the PCI list:
+
+| Machine | CPUs | PCI devices | Result |
 |---|---|---|---|
-| `q35` de serie | 1 | 5 | superada |
-| `-smp 4`, un virtio-rng en el bus 0 y otro tras un puerto PCIe | 4 | 8 (uno en el bus 1) | superada |
+| stock `q35` | 1 | 5 | passed |
+| `-smp 4`, one virtio-rng on bus 0 and another behind a PCIe port | 4 | 8 (one on bus 1) | passed |
 
-Clippy con `-D warnings` en los crates del host y en el arranque.
+Clippy with `-D warnings` on the host and boot crates.
 
-## Medidas — `cargo xtask measure` (5 arranques)
+## Measurements — `cargo xtask measure` (5 boots)
 
-| Métrica | Fase 2 | Fase 3 |
+| Metric | Phase 2 | Phase 3 |
 |---|---|---|
-| Ejecutable EFI (bytes) | 32 768 | 43 520 |
-| ISO (bytes) | 83 968 | 94 208 |
-| Imagen del kernel en RAM (KiB) | 176 | 188 |
-| Libre al terminar el arranque (KiB) | 254 616 | 254 604 |
-| `efi_main` a `READY`, mediana (ms) | 30,1 | 34,3 (34,2–37,2) |
-| QEMU a `READY`, mediana (ms) | 3 123 | 3 364 (3 220–3 530) |
+| EFI executable (bytes) | 32,768 | 43,520 |
+| ISO (bytes) | 83,968 | 94,208 |
+| Kernel image in RAM (KiB) | 176 | 188 |
+| Free when boot ends (KiB) | 254,616 | 254,604 |
+| `efi_main` to `READY`, median (ms) | 30.1 | 34.3 (34.2–37.2) |
+| QEMU to `READY`, median (ms) | 3,123 | 3,364 (3,220–3,530) |
 
-El inventario imprime unas 25 líneas más por la serie; no se ha separado cuánto del tiempo añadido es eso y cuánto la exploración.
+The inventory prints about 25 more lines on the serial port; how much of the added time is that and how much is the scan was not separated.
 
-Reproducibilidad: dos construcciones separadas por `cargo clean` dieron la misma ISO (SHA-256).
+Reproducibility: two builds separated by `cargo clean` gave the same ISO (SHA-256).
 
-## Limitaciones
+## Limitations
 
-- No probado en hardware real.
-- Solo se leen las tablas ACPI situadas en memoria reservada por debajo de 4 GiB.
-- PCI: solo identidad y clase. No se leen BAR, capacidades ni interrupciones.
-- Solo se ve el árbol que cuelga del bus 0; un segundo puente raíz quedaría fuera.
-- La ECAM se informa pero no se usa, así que no hay acceso a la configuración PCIe extendida.
-- No se detectan dispositivos que no sean PCI (USB, puerto serie, teclado PS/2).
-- Todavía no hay controladores: ningún dispositivo se usa a través de este inventario.
+- Not tested on real hardware.
+- Only ACPI tables in reserved memory below 4 GiB are read.
+- PCI: identity and class only. BARs, capabilities and interrupts are not read.
+- Only the tree hanging from bus 0 is seen; a second root bridge would be left out.
+- The ECAM is reported but not used, so there is no access to extended PCIe configuration.
+- Non-PCI devices are not detected (USB, serial port, PS/2 keyboard).
+- No drivers yet: no device is used through this inventory.

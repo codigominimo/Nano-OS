@@ -71,6 +71,6 @@ unsafe impl GlobalAlloc for KernelHeap {
             .map
             .as_mut()
             .is_some_and(|map| map.free(offset, layout.size()));
-        assert!(freed, "liberación inválida en el heap");
+        assert!(freed, "invalid heap free");
     }
 }

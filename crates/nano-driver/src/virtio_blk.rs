@@ -25,7 +25,7 @@ pub fn matches(device: pci::Device) -> bool {
 impl BlockDisk {
     pub fn open(platform: &mut impl Bus, device: pci::Device) -> Result<Self, &'static str> {
         let transport = Transport::open(platform, device)?;
-        let sectors = transport.config_u64().ok_or("sin capacidad declarada")?;
+        let sectors = transport.config_u64().ok_or("no declared capacity")?;
         Ok(Self { transport, sectors })
     }
 }

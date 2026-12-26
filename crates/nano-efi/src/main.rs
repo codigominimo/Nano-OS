@@ -149,7 +149,7 @@ mod boot {
     }
 
     fn start(image: *mut c_void, system: u64) -> Result<(), &'static str> {
-        let blob = device_tree(system).ok_or("sin arbol de dispositivos")?;
+        let blob = device_tree(system).ok_or("no device tree")?;
         // SAFETY: servicios de arranque de la tabla del sistema, en sus
         // posiciones de la especificación.
         let (allocate, map_of, leave) = unsafe {
@@ -163,7 +163,7 @@ mod boot {
         let mut at = BASE;
         let pages = KERNEL.len().div_ceil(4096);
         if allocate(BY_ADDRESS, LOADER_DATA, pages, &mut at) != 0 {
-            return Err("la memoria del kernel esta ocupada");
+            return Err("the kernel memory is taken");
         }
         // SAFETY: páginas recién reservadas, sin nada más en ellas.
         unsafe { core::ptr::copy_nonoverlapping(KERNEL.as_ptr(), at as *mut u8, KERNEL.len()) };
@@ -181,15 +181,15 @@ mod boot {
         ) != 0
             || stride < 40
         {
-            return Err("sin mapa de memoria");
+            return Err("no memory map");
         }
         let mut ranges = [(0, 0); MAX_RESERVED];
         let count = reserved(&map[..size], stride, &mut ranges).ok_or("mapa muy fragmentado")?;
         let length = fdt_reserve::with_reservations(blob, &ranges[..count], volume, tree)
-            .ok_or("arbol de dispositivos no valido")?;
+            .ok_or("invalid device tree")?;
         // Sin nada entre el mapa y la salida: la clave debe seguir valiendo.
         if leave(image, key) != 0 {
-            return Err("el firmware no suelta el equipo");
+            return Err("the firmware does not release the machine");
         }
         jump(
             tree.as_ptr() as u64,
@@ -309,7 +309,7 @@ mod boot {
                 1 => say(system, "NANO efi level=1\r\n"),
                 2 => say(system, "NANO efi level=2\r\n"),
                 _ => {
-                    say(system, "NANO efi.failed nivel de excepcion no admitido\r\n");
+                    say(system, "NANO efi.failed unsupported exception level\r\n");
                     return 1;
                 }
             }

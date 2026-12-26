@@ -87,17 +87,17 @@ fn memory(frames: &mut FrameAllocator) {
             (words.read_volatile(), words.add(511).read_volatile())
         };
         if last != head || frames.free(head).is_err() {
-            crate::fail("un marco perdió su contenido");
+            crate::fail("a frame lost its contents");
         }
         head = next;
     }
     if frames.free_bytes() != free {
-        crate::fail("la memoria libre no se recupera");
+        crate::fail("free memory is not recovered");
     }
 
     let mut huge: Vec<u8> = Vec::new();
     if huge.try_reserve_exact(crate::heap::BYTES * 2).is_ok() {
-        crate::fail("el heap aceptó una reserva imposible");
+        crate::fail("the heap accepted an impossible allocation");
     }
     let _ = writeln!(crate::Serial, "NANO selftest.memory=ok frames={count}");
 }
@@ -110,7 +110,7 @@ fn timer(tsc_khz: u64) {
     const TICKS: u64 = 50;
     // SAFETY: el temporizador ya se comprobó.
     let Some(cycles) = (unsafe { crate::timer::wait_ticks(TICKS, tsc_khz * 5000) }) else {
-        crate::fail("el temporizador se detuvo");
+        crate::fail("the timer stopped");
     };
     let elapsed_ms = cycles / tsc_khz.max(1);
     let expected_ms = TICKS * 1000 / crate::timer::HZ;
@@ -119,6 +119,6 @@ fn timer(tsc_khz: u64) {
         "NANO selftest.timer_ms={elapsed_ms} expected={expected_ms}"
     );
     if elapsed_ms.abs_diff(expected_ms) * 5 > expected_ms {
-        crate::fail("el temporizador no concuerda con el TSC");
+        crate::fail("the timer disagrees with the TSC");
     }
 }

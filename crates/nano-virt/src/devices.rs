@@ -66,7 +66,7 @@ pub fn assign(host: &PciHost) -> Found {
     for device in devices.iter().flatten() {
         let write = |ecam: &mut Ecam, offset, value| ecam.put(*device, offset, value);
         if !pci::assign_bars(&mut ecam, write, *device, &mut next, end) {
-            fail("no caben los dispositivos PCI");
+            fail("too many PCI devices");
         }
     }
     Found {
@@ -103,7 +103,7 @@ impl Bus for Platform<'_, '_> {
         let end = address.checked_add(length);
         (address >= self.window.0 && end.is_some_and(|end| end <= self.window.1))
             .then_some(())
-            .ok_or("registro fuera de la ventana PCI")
+            .ok_or("register outside the PCI window")
     }
 
     fn page(&mut self) -> Option<u64> {
@@ -150,7 +150,7 @@ fn random(platform: &mut Platform, device: pci::Device) -> Result<(), &'static s
         device_writes: true,
     }])?;
     if written == 0 || transport.buffer()[..16] == [0; 16] {
-        return Err("sin datos aleatorios");
+        return Err("no random data");
     }
     println!("NANO module.virtio-rng=active bytes={written}");
     Ok(())
@@ -159,7 +159,7 @@ fn random(platform: &mut Platform, device: pci::Device) -> Result<(), &'static s
 /// Lee el principio de cada disco que entregaron los controladores.
 fn check(platform: &mut Platform) {
     let Some(data) = platform.page() else {
-        fail("sin memoria para leer el disco");
+        fail("out of memory to read the disk");
     };
     for disk in core::mem::take(&mut platform.disks) {
         // SAFETY: marco propio, mapeado en identidad.
@@ -229,7 +229,7 @@ pub fn start(
         return;
     }
     let Some((mut card, config)) = link else {
-        println!("NANO repository=unreachable sin red");
+        println!("NANO repository=unreachable no network");
         return;
     };
     if let Err(reason) = repo::load(&mut platform, &mut card, config, repository, &others) {

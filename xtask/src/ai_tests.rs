@@ -38,7 +38,7 @@ fn told(serial: &str) -> Vec<&str> {
         .filter(|l| l.contains("NANO process.log "))
         .filter_map(|l| l.split_once("name=storyteller "))
         .map(|(_, text)| text.trim_end_matches('\r'))
-        .filter(|t| !t.starts_with("contexto="))
+        .filter(|t| !t.starts_with("context="))
         .collect()
 }
 
@@ -60,10 +60,10 @@ pub fn run() -> Result<(), String> {
     let run = qemu::headless(None, &extra, TIMEOUT)?;
     let markers = [
         "NANO model bytes=",
-        "name=storyteller contexto=80",
+        "name=storyteller context=80",
         "name=storyteller code=0",
         "NANO model.elapsed_ms=",
-        "name=logger cuento terminado",
+        "name=logger story finished",
         "NANO processes.leaked_bytes=0",
         "NANO READY",
     ];
@@ -87,7 +87,7 @@ pub fn run() -> Result<(), String> {
     };
     let iso = crate::build_media("nano-ai-empty", None, media)?.iso;
     let run = qemu::headless(Some(&iso), &[], TIMEOUT)?;
-    let markers = ["name=storyteller sin modelo", "code=1", "NANO READY"];
+    let markers = ["name=storyteller no model", "code=1", "NANO READY"];
     expect(&run, QEMU_SUCCESS, &markers)?;
     println!("ok ai::without-model");
     Ok(())

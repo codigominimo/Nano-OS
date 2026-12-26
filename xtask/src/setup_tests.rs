@@ -78,10 +78,10 @@ fn extra_of(disk: &Path) -> [String; 4] {
 /// Elegir, confirmar y reiniciar.
 fn answers(selection: &str) -> [(&'static str, &str); 4] {
     [
-        ("Qué instalar", selection),
-        ("Disco de destino", "0"),
-        ("para continuar:", "SI"),
-        ("pulsa Enter para reiniciar", ""),
+        ("What to install", selection),
+        ("Target disk", "0"),
+        ("to continue:", "YES"),
+        ("press Enter to reboot", ""),
     ]
 }
 
@@ -96,7 +96,7 @@ pub fn run() -> Result<(), String> {
     let mut refused = answers("server");
     refused[2].1 = "no";
     let serial = converse(&online, &disk, true, &refused[..3], false)?;
-    contains(&serial, &["== Instalador de Nano OS ==", "Disco 0: 16 MiB"])?;
+    contains(&serial, &["== Nano OS installer ==", "Disk 0: 16 MiB"])?;
     if read(&disk)?.iter().any(|&b| b != 0) {
         return Err("se escribió sin confirmación".into());
     }
@@ -107,12 +107,12 @@ pub fn run() -> Result<(), String> {
     contains(
         &serial,
         &[
-            "Red: ",
+            "Network: ",
             "NANO net.ip=10.0.2.15 source=dhcp",
             "IP 10.0.2.15 (DHCP)",
-            "controlador virtio-pci (incluido en la ISO)",
-            "controlador virtio-blk (del repositorio)",
-            "controlador virtio-net (incluido en la ISO)",
+            "driver virtio-pci (included in the ISO)",
+            "driver virtio-blk (from the repository)",
+            "driver virtio-net (included in the ISO)",
             "NANO install.package name=logger",
             "NANO install.package name=httpd",
             "NANO install=ok disk=0",
@@ -148,16 +148,16 @@ pub fn run() -> Result<(), String> {
         QEMU_SUCCESS,
         &[
             "NANO module.virtio-blk=active devices=1 source=package",
-            "name=httpd sin red",
+            "name=httpd no network",
             "NANO READY",
         ],
     )?;
     println!("ok setup::boots-from-disk-offline");
 
     let update = [
-        ("Qué instalar", "actualizar"),
-        ("para continuar:", "SI"),
-        ("Qué instalar", ""),
+        ("What to install", "update"),
+        ("to continue:", "YES"),
+        ("What to install", ""),
     ];
     let before = read(&disk)?;
     let serial = converse(&online, &disk, true, &update, false)?;
@@ -169,9 +169,9 @@ pub fn run() -> Result<(), String> {
 
     repo::publish_newer(&directory, "httpd", Version(0, 1, 1))?;
     let newer = [
-        ("Qué instalar", "actualizar"),
-        ("para continuar:", "SI"),
-        ("pulsa Enter para reiniciar", ""),
+        ("What to install", "update"),
+        ("to continue:", "YES"),
+        ("press Enter to reboot", ""),
     ];
     let serial = converse(&online, &disk, true, &newer, true)?;
     contains(&serial, &["NANO update=ok disk=0"])?;
@@ -224,9 +224,9 @@ pub fn run() -> Result<(), String> {
     repo::generate()?;
     let before = read(&disk)?;
     let old = [
-        ("Qué instalar", "actualizar"),
-        ("para continuar:", "SI"),
-        ("volver a intentarlo", ""),
+        ("What to install", "update"),
+        ("to continue:", "YES"),
+        ("try again", ""),
     ];
     let serial = converse(&online, &disk, true, &old, false)?;
     contains(&serial, &["NANO install=failed Downgrade"])?;
@@ -243,7 +243,7 @@ pub fn run() -> Result<(), String> {
     fs::write(&package, bad).map_err(|e| e.to_string())?;
     let blank = blank_disk("disk-setup-altered.img")?;
     let mut steps = answers("server");
-    steps[3] = ("volver a intentarlo", "");
+    steps[3] = ("try again", "");
     let serial = converse(&online, &blank, true, &steps, false);
     fs::write(&package, good).map_err(|e| e.to_string())?;
     contains(
@@ -258,12 +258,12 @@ pub fn run() -> Result<(), String> {
     }
     println!("ok setup::rejects-an-altered-download");
 
-    let without = [("volver a intentarlo", "")];
+    let without = [("try again", "")];
     let serial = converse(&online, &blank, false, &without, false)?;
     contains(
         &serial,
         &[
-            "Red: no hay ningún adaptador",
+            "Network: no compatible adapter",
             "NANO install=failed NoNetwork",
         ],
     )?;

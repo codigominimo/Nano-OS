@@ -118,7 +118,7 @@ impl Bus for Kernel<'_> {
     fn map_mmio(&mut self, address: u64, length: u64) -> Result<(), &'static str> {
         (self.0.map_mmio)(self.0.context, address, length)
             .then_some(())
-            .ok_or("no se pudo mapear el dispositivo")
+            .ok_or("could not map the device")
     }
 
     fn page(&mut self) -> Option<u64> {

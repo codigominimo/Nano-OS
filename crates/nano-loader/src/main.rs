@@ -252,7 +252,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *const u8) -> usize {
     }
     boot(active, false);
     boot(1 - active, false);
-    say(system, "NANO loader.failed no hay sistema que arrancar\r\n");
+    say(system, "NANO loader.failed no system to boot\r\n");
     1
 }
 

@@ -24,7 +24,7 @@ impl Registers {
         bar: u8,
         length: u64,
     ) -> Result<Self, &'static str> {
-        let base = memory_bar(platform, device, bar).ok_or("sin registros en memoria")?;
+        let base = memory_bar(platform, device, bar).ok_or("no memory registers")?;
         platform.map_mmio(base, length)?;
         Ok(Self(base))
     }
@@ -82,7 +82,10 @@ impl<const N: usize> Ring<N> {
     pub fn new(platform: &mut Platform) -> Result<Self, &'static str> {
         const { assert!(N * 16 <= 4096) };
         let mut frame = || -> Result<u64, &'static str> {
-            let frame = platform.frames.alloc().ok_or("sin memoria para la red")?;
+            let frame = platform
+                .frames
+                .alloc()
+                .ok_or("out of memory for the network")?;
             // SAFETY: marco libre recién reservado y mapeado en identidad.
             unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
             Ok(frame)

@@ -297,7 +297,7 @@ fn test() -> Result<(), String> {
                 "NANO mem.frames=ok",
                 "NANO heap=ok",
                 "NANO timer=ok",
-                "NANO process.log pid=3 name=client eco correcto",
+                "NANO process.log pid=3 name=client echo ok",
                 "NANO processes exited=2 killed=1",
                 "NANO processes.leaked_bytes=0",
                 "NANO READY",
@@ -467,9 +467,9 @@ fn userland() -> Result<(), String> {
                 "name=reader vector=14 error=0x5 address=0x100000\r",
                 "name=porter vector=13 ",
                 "name=spinner reason=budget",
-                "name=prober argumentos rechazados",
+                "name=prober arguments rejected",
                 "name=prober code=0",
-                "name=client eco correcto",
+                "name=client echo ok",
                 "name=client code=0",
                 "name=echo code=0",
                 "NANO processes exited=3 killed=3",
@@ -487,7 +487,7 @@ fn userland() -> Result<(), String> {
         if let Some(missing) = wanted.iter().find(|w| !run.serial.contains(*w)) {
             return Err(format!("{name}: falta `{missing}`:\n{}", run.serial));
         }
-        if run.serial.contains("no deberia llegar") {
+        if run.serial.contains("should not get here") {
             return Err(format!("{name}: un proceso hostil siguió:\n{}", run.serial));
         }
         println!("ok userland::{name}");
@@ -495,7 +495,7 @@ fn userland() -> Result<(), String> {
     Ok(())
 }
 
-/// Lo que `q35` trae de serie, sin red.
+/// Lo que `q35` trae de serie, no network.
 const Q35: [&str; 5] = [
     "00:00.0 8086:29c0 class=06.00.00", // puente host
     "00:01.0 1234:1111 class=03.00.00", // VGA
@@ -560,7 +560,7 @@ fn inventory() -> Result<(), String> {
             1,
             &with_legacy,
             &[
-                "NANO module.virtio-rng=failed Start(\"sin interfaz virtio moderna\")",
+                "NANO module.virtio-rng=failed Start(\"no modern virtio interface\")",
                 "NANO hw.unclaimed 00:04.0 1af4:1005",
                 "NANO modules installed=6 loaded=2 active=1",
             ],

@@ -74,7 +74,7 @@ static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::n
 fn runtime() -> &'static mut Runtime {
     // SAFETY: `run` publica el puntero mientras puede haber procesos.
     let pointer = unsafe { *RUNTIME.0.get() };
-    assert!(!pointer.is_null(), "interrupción de proceso sin procesos");
+    assert!(!pointer.is_null(), "process interrupt without processes");
     // SAFETY: acceso exclusivo, ver arriba.
     unsafe { &mut *pointer }
 }
@@ -185,7 +185,7 @@ pub unsafe fn run(
 
 fn release(frames: &mut FrameAllocator, owned: &[u64]) {
     for &frame in owned {
-        assert!(frames.free(frame).is_ok(), "marco de proceso ya libre");
+        assert!(frames.free(frame).is_ok(), "process frame already free");
     }
 }
 
@@ -197,14 +197,14 @@ fn map_user(
     address: u64,
     flags: u64,
 ) -> Result<u64, &'static str> {
-    let frame = frames.alloc().ok_or("sin memoria")?;
+    let frame = frames.alloc().ok_or("out of memory")?;
     owned.push(frame);
     // SAFETY: marco recién reservado y mapeado en identidad.
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
     let mut tables = Physical::owning(frames, owned);
     mapper
         .map_page(&mut tables, address, frame, flags | USER)
-        .map_err(|_| "no se pudo mapear")?;
+        .map_err(|_| "could not map")?;
     Ok(frame)
 }
 
@@ -215,13 +215,13 @@ fn load(
     owned: &mut Vec<u64>,
     file: &[u8],
 ) -> Result<(u64, u64, u64), &'static str> {
-    let image = pe::parse(file).ok_or("no es un PE de 64 bits")?;
+    let image = pe::parse(file).ok_or("not a 64-bit PE image")?;
     if image.base != USER_BASE || image.entry >= MAX_IMAGE {
-        return Err("base o entrada no válidas");
+        return Err("invalid base or entry point");
     }
     let mut mapper = paging
         .fork(&mut Physical::owning(frames, owned))
-        .map_err(|_| "sin memoria")?;
+        .map_err(|_| "out of memory")?;
 
     for section in image.sections() {
         let end = section.address.saturating_add(section.size);
@@ -230,7 +230,7 @@ fn load(
             || end > MAX_IMAGE
             || (section.write && section.execute)
         {
-            return Err("sección no válida");
+            return Err("invalid section");
         }
         let flags = match (section.write, section.execute) {
             (true, _) => WRITE | NO_EXECUTE,
@@ -241,7 +241,7 @@ fn load(
         let data = file
             .get(section.file_offset as usize..)
             .and_then(|rest| rest.get(..initialized as usize))
-            .ok_or("sección fuera del archivo")?;
+            .ok_or("section outside the file")?;
         for offset in (0..section.size).step_by(PAGE_SIZE as usize) {
             let address = USER_BASE + section.address + offset;
             let frame = map_user(&mut mapper, frames, owned, address, flags)?;
@@ -358,7 +358,7 @@ impl Runtime {
                 .ok()?;
         }
         if !ps2::init() {
-            let _ = writeln!(Serial, "NANO input=partial sin ratón");
+            let _ = writeln!(Serial, "NANO input=partial no mouse");
         }
         self.viewer = Some(pid);
         let _ = writeln!(
@@ -408,7 +408,7 @@ impl Runtime {
             }
             None => {
                 let Some(kernel) = self.kernel.take() else {
-                    crate::fail("no hay a dónde volver");
+                    crate::fail("nowhere to return to");
                 };
                 *frame = *kernel;
                 load_root(self.kernel_root);

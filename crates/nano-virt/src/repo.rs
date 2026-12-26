@@ -75,7 +75,7 @@ impl Client<'_> {
         let khz = self.khz;
         let mut clock = || arch::counter() / khz;
         let body = net_client::get(self.nic, &self.to, self.port, path, self.buffer, &mut clock)
-            .map_err(|_| "no se pudo descargar")?;
+            .map_err(|_| "could not download")?;
         Ok(&self.buffer[body])
     }
 }
@@ -144,24 +144,24 @@ unsafe fn platform<'a>(context: *mut c_void) -> &'a mut Platform<'a, 'a> {
 
 /// Coloca la imagen en `base` y devuelve su entrada y dónde acaba.
 fn place(platform: &mut Platform, file: &[u8], base: u64) -> Result<(Entry, u64), &'static str> {
-    let image = elf::parse(file, arch::ELF_MACHINE).ok_or("no es un ELF de esta arquitectura")?;
-    let size = image.size().ok_or("imagen no válida")?;
+    let image = elf::parse(file, arch::ELF_MACHINE).ok_or("not an ELF of this architecture")?;
+    let size = image.size().ok_or("invalid image")?;
     if size == 0 || size > MAX_BYTES as u64 || image.entry >= size {
-        return Err("imagen de tamaño no válido");
+        return Err("invalid image size");
     }
     let size = size.next_multiple_of(PAGE);
     let physical = platform
         .frames
         .alloc_contiguous((size / PAGE) as usize)
-        .ok_or("sin memoria para la imagen")?;
+        .ok_or("out of memory for the image")?;
     // SAFETY: marcos contiguos recién reservados y mapeados en identidad.
     let memory = unsafe { core::slice::from_raw_parts_mut(physical as *mut u8, size as usize) };
     memory.fill(0);
-    image.load(memory, base).ok_or("reubicaciones no válidas")?;
+    image.load(memory, base).ok_or("invalid relocations")?;
     let root = platform.root;
     for segment in image.segments() {
         if !segment.address.is_multiple_of(PAGE) {
-            return Err("segmento sin alinear");
+            return Err("unaligned segment");
         }
         let kind = match (segment.write, segment.execute) {
             (true, true) => return Err("segmento escribible y ejecutable"),
@@ -184,7 +184,7 @@ fn place(platform: &mut Platform, file: &[u8], base: u64) -> Result<(Entry, u64)
                 PAGE,
                 kind,
             )
-            .map_err(|_| "no se pudo mapear la imagen")?;
+            .map_err(|_| "could not map the image")?;
         }
     }
     arch::sync_code(physical, size);
@@ -228,7 +228,7 @@ fn run(
         match unsafe { entry(&host, &found) } {
             OK => active += 1,
             nano_driver::NOT_MINE => {}
-            _ => return Err("el controlador no pudo iniciar el dispositivo"),
+            _ => return Err("the driver could not start the device"),
         }
     }
     Ok(active)
@@ -242,11 +242,11 @@ pub fn load(
     repository: &str,
     devices: &[pci::Device],
 ) -> Result<(), &'static str> {
-    let (server, port) = endpoint(repository).ok_or("dirección del repositorio no válida")?;
+    let (server, port) = endpoint(repository).ok_or("invalid repository address")?;
     let frames = platform
         .frames
         .alloc_contiguous(MAX_BYTES / PAGE as usize)
-        .ok_or("sin memoria para descargar")?;
+        .ok_or("out of memory to download")?;
     let mut client = Client {
         nic,
         to: Endpoint {
@@ -261,13 +261,13 @@ pub fn load(
     };
 
     let data = client.download("/catalog")?;
-    let (text, signature) = catalog::split_signed(data).ok_or("catálogo no válido")?;
+    let (text, signature) = catalog::split_signed(data).ok_or("invalid catalog")?;
     if !signed(text, signature) {
-        return Err("catálogo con firma no válida");
+        return Err("catalog with an invalid signature");
     }
     let text: Vec<u8> = text.to_vec();
-    let text = core::str::from_utf8(&text).map_err(|_| "catálogo no válido")?;
-    let catalog = catalog::parse(text).map_err(|_| "catálogo no válido")?;
+    let text = core::str::from_utf8(&text).map_err(|_| "invalid catalog")?;
+    let catalog = catalog::parse(text).map_err(|_| "invalid catalog")?;
     let plan = catalog
         .plan(
             &[],
@@ -276,7 +276,7 @@ pub fn load(
             nano_abi::VERSION as u16,
             VERSION as u16,
         )
-        .map_err(|_| "el catálogo no resuelve este equipo")?;
+        .map_err(|_| "the catalog does not resolve this machine")?;
     let wanted: Vec<(&str, Version)> = plan
         .iter()
         .filter(|i: &&&Item| i.manifest.kind == Kind::Driver && !i.builtin)
@@ -292,7 +292,7 @@ pub fn load(
             let found = package::driver(data, arch::DRIVER_PACKAGE, signed)
                 .map_err(|_| "paquete rechazado")?;
             if found.name != name || found.version != version {
-                return Err("el paquete no es el que dice el catálogo");
+                return Err("the package is not the one in the catalog");
             }
             let (entry, next) = place(platform, found.data, base)?;
             base = next;

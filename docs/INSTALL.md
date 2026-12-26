@@ -1,46 +1,48 @@
-# Instalación modular
+# Modular installation
 
-La ISO base abre directamente el instalador. El sistema instalado arranca del disco y no necesita red.
+**English** · [Castellano](INSTALL.es.md)
 
-## Reproducir el ciclo en QEMU
+The base ISO opens the installer directly. The installed system boots from disk and needs no network.
+
+## Reproducing the cycle in QEMU
 
 ```powershell
 cargo xtask run
 ```
 
-Genera el repositorio en `build/repo`, lo sirve en `127.0.0.1:8000`, crea `build/nano.img` si no existe (16 MiB) y abre la ISO en una ventana. Se puede escribir en la ventana o en el terminal:
+It generates the repository in `build/repo`, serves it at `127.0.0.1:8000`, creates `build/nano.img` if missing (16 MiB) and opens the ISO in a window. You can type in the window or in the terminal:
 
-1. `server` cuando pregunte qué instalar.
-2. `0` como disco de destino y `SI` para confirmar.
-3. Intro para reiniciar: QEMU se cierra.
+1. `server` when asked what to install.
+2. `0` as the target disk and `YES` to confirm (`SI` if built with `NANO_LANG=es`).
+3. Enter to reboot: QEMU closes.
 
-Para arrancar el disco instalado, sin ISO ni red:
+To boot the installed disk, without ISO or network:
 
 ```powershell
 cargo xtask boot
 ```
 
-Con `server`, sin tarjeta de red, `httpd` informa `sin red` y el arranque termina. El instalador no escribe en un disco con datos: borra `build/nano.img` para repetir.
+With `server` and no network card, `httpd` reports `no network` and the boot finishes. The installer does not write to a disk that holds data: delete `build/nano.img` to repeat.
 
-El mismo ciclo, automático y además sirviendo HTTP desde el disco, está en las pruebas `setup::` de `cargo xtask test`.
+The same cycle, automated and also serving HTTP from the disk, is in the `setup::` tests of `cargo xtask test`.
 
-Por separado: `cargo xtask build` deja `build/nano-setup.iso`, que busca el repositorio en `10.0.2.2:8000` (el anfitrión visto desde QEMU), y `cargo xtask repo` lo sirve.
+Separately: `cargo xtask build` leaves `build/nano-setup.iso`, which looks for the repository at `10.0.2.2:8000` (the host as seen from QEMU), and `cargo xtask repo` serves it.
 
-En Windows también se puede usar `.\script\qemu.ps1` (instalador) y `.\script\qemu.ps1 -Instalado` (disco instalado, en una ventana). `-DiscoNuevo` borra el disco antes. Con `-Disco build\nano.qcow2` se usa otro disco, en formato qcow2.
+On Windows you can also use `.\script\qemu.ps1` (installer) and `.\script\qemu.ps1 -Instalado` (installed disk, in a window). `-DiscoNuevo` wipes the disk first. `-Disco build\nano.qcow2` uses another disk, in qcow2 format.
 
-## Red
+## Network
 
-Al arrancar, la dirección, la máscara, la puerta de enlace y el DNS se piden por DHCP, tanto en el instalador como en el sistema instalado. El repositorio puede darse por nombre o por dirección:
+At boot, address, mask, gateway and DNS are requested over DHCP, both in the installer and in the installed system. The repository can be given by name or by address:
 
 ```powershell
 cargo xtask build repo.example:8000
 ```
 
-La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; `cargo xtask test` solo comprueba el caso de un nombre que no existe, para no depender de Internet. `cargo xtask repo` solo escucha en este equipo; con `--lan`, en toda la red local.
+Name resolution is tested with a fake DNS and by hand in QEMU; `cargo xtask test` only checks the case of a name that does not exist, so as not to depend on the Internet. `cargo xtask repo` listens on this machine only; with `--lan`, on the whole local network.
 
-## ARM64 y RISC-V
+## ARM64 and RISC-V
 
-Genera un disco que arranca por UEFI y abre un instalador **por el puerto serie**: enseña los discos vacíos, pide el número y después `SI`. Los discos con datos no se tocan, y sin respuesta el arranque se queda esperando. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
+This generates a disk that boots over UEFI and opens an installer **on the serial port**: it lists the empty disks, asks for the number and then `YES`. Disks with data are not touched, and without an answer the boot keeps waiting. The address is the repository's as seen from the machine (`10.0.2.2` from QEMU), and must be IPv4:
 
 ```powershell
 cargo xtask virt arm64 media 10.0.2.2:8000
@@ -50,60 +52,60 @@ cargo xtask virt arm64 media 10.0.2.2:8000
 cargo xtask repo
 ```
 
-El disco queda en `build/nano-setup-arm64.img` (con `riscv64`, en `build/nano-setup-riscv64.img`). El repositorio hace falta para instalar y en cada arranque posterior. Solo probado en las máquinas `virt` de QEMU con `acpi=off`, con disco y red virtio para el instalador.
+The disk is left in `build/nano-setup-arm64.img` (with `riscv64`, in `build/nano-setup-riscv64.img`). The repository is needed to install and on every later boot. Tested only on QEMU's `virt` machines with `acpi=off`, with virtio disk and network for the installer.
 
-## Probar en un PC real
+## Trying it on a real PC
 
-Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.
+It has not been tried on any yet. You need an x86-64 PC with UEFI and **Secure Boot disabled**, wired network (Intel or Realtek) to the same router as this machine, and a USB stick to boot from.
 
-1. Genera los archivos con la dirección de este equipo en la red local (la que muestra `ipconfig`):
+1. Generate the files with this machine's address on the local network (the one shown by `ipconfig`):
 
    ```powershell
    cargo xtask build 192.168.1.10:8000
    ```
 
-2. Copia el **contenido** de `build/usb` (la carpeta `EFI`) a la raíz de una memoria USB en FAT32. No hace falta formatearla ni escribir la ISO. `cargo xtask build` y `run` vuelven a generar esa carpeta.
-3. Sirve el repositorio y deja la orden abierta. Si Windows pregunta, permite el acceso solo en redes privadas:
+2. Copy the **contents** of `build/usb` (the `EFI` folder) to the root of a FAT32 USB stick. No need to format it or write the ISO. `cargo xtask build` and `run` regenerate that folder.
+3. Serve the repository and leave the command running. If Windows asks, allow access on private networks only:
 
    ```powershell
    cargo xtask repo --lan
    ```
 
-4. Arranca el PC desde la memoria (menú de arranque del firmware, entrada UEFI), mejor sin concentradores USB de por medio (solo se han probado en QEMU).
+4. Boot the PC from the stick (firmware boot menu, UEFI entry), preferably without USB hubs in between (they have only been tested in QEMU).
 
-**Primera prueba, sin escribir nada:** llega hasta la lista de discos y apaga antes de confirmar. Anota qué red, teclado y discos aparecen.
+**First test, writing nothing:** get to the disk list and power off before confirming. Note which network, keyboard and disks show up.
 
-**Instalar:** el instalador solo escribe en un disco vacío (principio y final a cero). Usa otra memoria USB como destino. Vaciarla con `diskpart` (`list disk`, `select disk N`, `clean all`) **borra todo lo que contenga**; comprueba bien el número.
+**Installing:** the installer only writes to an empty disk (start and end zeroed). Use another USB stick as the target. Emptying it with `diskpart` (`list disk`, `select disk N`, `clean all`) **erases everything on it**; check the number carefully.
 
-El sistema no escribe registro en el disco: si algo falla, haz una foto de la pantalla. Los mensajes del arranque (también pánicos y excepciones) salen en ella, y el instalador lista los identificadores PCI de discos, red y USB. Lo que ocurra antes de saltar al kernel, o entre activar sus páginas y mapear la pantalla, no se ve. En los sistemas instalados, los programas toman después la pantalla.
+The system writes no log to disk: if something fails, take a photo of the screen. Boot messages (panics and exceptions included) appear there, and the installer lists the PCI IDs of disks, network and USB. Whatever happens before jumping to the kernel, or between activating its page tables and mapping the screen, is not visible. On installed systems, programs take over the screen afterwards.
 
-## Actualizar un sistema instalado
+## Updating an installed system
 
-Arranca el medio de instalación con red y repositorio y, donde pregunta qué instalar, escribe `actualizar`. Descarga las versiones del catálogo firmado para los controladores y módulos ya elegidos, y pide `SI` antes de escribir. Si no hay cambios no escribe, y rechaza versiones anteriores a las instaladas (`Downgrade`).
+Boot the installation medium with network and repository and, where it asks what to install, type `update`. It downloads the versions in the signed catalog for the drivers and modules already chosen, and asks for `YES` before writing. If nothing changed it does not write, and it rejects versions older than the installed ones (`Downgrade`).
 
-- **El kernel** también se actualiza desde el repositorio, solo en discos con cargador. Con `NewerMedium`, genera un medio de instalación nuevo.
-- La versión nueva se escribe aparte y se **prueba en el siguiente arranque**: si no llega a confirmarse, se vuelve a la anterior (ver [vuelta atrás](KERNEL-UPDATE.md)). Si se cuelga, reinicia a mano. En discos sin cargador se sustituye en el sitio y un corte puede dejarlos sin arrancar.
-- Los discos instalados antes de esta función no tienen holgura en la partición: si la versión nueva ocupa más, falla con `TooSmall` y hay que reinstalar.
-- Solo x86-64.
+- **The kernel** is also updated from the repository, only on disks with the loader. On `NewerMedium`, build a new installation medium.
+- The new version is written aside and **tried on the next boot**: if it is not confirmed, the previous one comes back (see [rollback](KERNEL-UPDATE.md)). If it hangs, reboot by hand. On disks without the loader it is replaced in place and a power cut can leave them unbootable.
+- Disks installed before this feature have no spare room in the partition: if the new version is larger, it fails with `TooSmall` and you have to reinstall.
+- x86-64 only.
 
-## Módulos y macromódulos
+## Modules and macromodules
 
-Cada módulo declara sus datos en `crates/modules/<nombre>/module.nmf`; los controladores, en `crates/modules/drivers/<área>/<nombre>/`:
+Each module declares its data in `crates/modules/<name>/module.nmf`; drivers, in `crates/modules/drivers/<area>/<name>/`:
 
 ```
 [module]
 name = httpd
 version = 0.1.0
-kind = service          # service o driver
+kind = service          # service or driver
 arch = x86_64
-abi = 4                 # llamadas al sistema, o interfaz de controladores
-delivery = package       # controlador del repositorio; si falta, va en la ISO
+abi = 4                 # system calls, or driver interface
+delivery = package       # driver from the repository; if missing, it is in the ISO
 depends = logger>=0.1.0
-hardware = 1af4:1041    # solo controladores: fabricante:dispositivo PCI
-class = 01.06.01        # o clase.subclase.interfaz, para estándares
+hardware = 1af4:1041    # drivers only: PCI vendor:device
+class = 01.06.01        # or class.subclass.interface, for standards
 ```
 
-Un macromódulo (`crates/macro-modules/<nombre>.nmm`) solo lista módulos:
+A macromodule (`crates/macro-modules/<name>.nmm`) only lists modules:
 
 ```
 [macro]
@@ -111,54 +113,54 @@ name = server
 modules = httpd
 ```
 
-El código de los servicios sigue en `crates/nano-user/src/bin`. Un controlador incluido en la ISO vive en `crates/nano-boot/src/modules`, y la versión y dependencias de su manifiesto deben coincidir con las del kernel; uno del repositorio tiene su propio crate junto al manifiesto.
+Service code is still in `crates/nano-user/src/bin`. A driver included in the ISO lives in `crates/nano-boot/src/modules`, and the version and dependencies in its manifest must match the kernel's; a repository driver has its own crate next to the manifest.
 
-El catálogo es la unión de los manifiestos, firmada. El instalador añade los controladores del hardware detectado, resuelve dependencias (cada módulo una vez) y descarga solo los paquetes que el medio no trae. Comprueba la firma del catálogo y de cada paquete, y que nombre y versión sean los pedidos.
+The catalog is the union of the manifests, signed. The installer adds the drivers for the detected hardware, resolves dependencies (each module once) and downloads only the packages the medium does not carry. It checks the signature of the catalog and of each package, and that name and version are the requested ones.
 
-## Controladores del repositorio
+## Repository drivers
 
-Un controlador del repositorio es un PE reubicable firmado como paquete de controlador (un programa no puede hacerse pasar por uno). Habla con el kernel por la interfaz versionada de `crates/nano-driver`, no por la ABI de Rust.
+A repository driver is a relocatable PE signed as a driver package (a program cannot pass as one). It talks to the kernel through the versioned interface in `crates/nano-driver`, not through the Rust ABI.
 
-Tras leer el catálogo, el instalador busca los que piden los dispositivos detectados, los toma del medio o los descarga, comprueba firma, nombre y versión y los carga antes de enumerar los discos. Al instalar los copia a `EFI/NANO/DRIVERS`; en cada arranque los lee el firmware UEFI, de modo que el controlador del disco no necesita estar en el kernel.
+After reading the catalog, the installer picks those requested by the detected devices, takes them from the medium or downloads them, checks signature, name and version and loads them before enumerating disks. On installation it copies them to `EFI/NANO/DRIVERS`; on every boot the UEFI firmware reads them, so the disk driver need not be in the kernel.
 
-Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento solo pueden ofrecer discos, y su zona de código se puede escribir a través del mapa de identidad.
+They run with full privileges: a fault in one stops the system. For now they can only provide disks, and their code area is writable through the identity map.
 
-| Controlador | Para | Probado en |
+| Driver | For | Tested on |
 | --- | --- | --- |
-| `virtio-blk` | discos de máquinas virtuales | QEMU |
-| `ahci` | discos SATA | QEMU |
-| `nvme` | SSD NVMe (primer espacio de nombres, bloques de 512 bytes) | QEMU |
-| `sdhci` | tarjetas SD y eMMC en controladores SDHCI (primera ranura; el arranque desde ellas depende del firmware) | QEMU |
-| `usb-storage` | discos y memorias USB (conectados al encender a un puerto xHCI o a un concentrador; sectores de 512 bytes, hasta 2 TiB) | QEMU |
+| `virtio-blk` | virtual machine disks | QEMU |
+| `ahci` | SATA disks | QEMU |
+| `nvme` | NVMe SSDs (first namespace, 512-byte blocks) | QEMU |
+| `sdhci` | SD and eMMC cards on SDHCI controllers (first slot; booting from them depends on the firmware) | QEMU |
+| `usb-storage` | USB disks and sticks (plugged in at power-on into an xHCI port or a hub; 512-byte sectors, up to 2 TiB) | QEMU |
 
-Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
+None has been tested on real hardware. On a machine with disks, the installer writes to the one you choose among the empty ones.
 
-## Qué incluye la ISO base
+## What the base ISO contains
 
-Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red Intel y Realtek, teclado y ratón USB (xHCI) y PS/2, consola (serie y pantalla), detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
+Kernel, the virtio bus, network and randomness drivers, the Intel and Realtek network cards, USB (xHCI) and PS/2 keyboard and mouse, console (serial and screen), PCI/ACPI detection, network client and installer. No packages, HTTP server or desktop. No disk driver.
 
-| Red en la ISO | Tarjetas | Probado en |
+| Network in the ISO | Cards | Tested on |
 | --- | --- | --- |
-| `virtio-net` | máquinas virtuales | QEMU |
-| `intel-net` | e1000 y e1000e (incluidas I217, I218 e I219), 82576, I210, I350, I225 e I226 | QEMU: `e1000`, `e1000e`, `igb` |
-| `realtek-net` | 8139C+, 8168/8111, 8125 y 8126 | QEMU: `rtl8139` |
+| `virtio-net` | virtual machines | QEMU |
+| `intel-net` | e1000 and e1000e (including I217, I218 and I219), 82576, I210, I350, I225 and I226 | QEMU: `e1000`, `e1000e`, `igb` |
+| `realtek-net` | 8139C+, 8168/8111, 8125 and 8126 | QEMU: `rtl8139` |
 
-Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han probado**: QEMU no las emula. Con varias tarjetas se usa la primera que consigue dirección; sin cable, cada una retrasa el arranque unos segundos.
+The I219, I225/I226 and every Realtek gigabit and 2.5 gigabit card are **untested**: QEMU does not emulate them. With several cards, the first one that gets an address is used; without a cable, each one delays the boot by a few seconds.
 
-## Teclado y ratón USB
+## USB keyboard and mouse
 
-`usb-input` maneja el controlador xHCI (USB 2 y 3) y los teclados y ratones con protocolo de arranque. Probado en QEMU, no en hardware real.
+`usb-input` drives the xHCI controller (USB 2 and 3) and keyboards and mice with the boot protocol. Tested in QEMU, not on real hardware.
 
-Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinco niveles); no hay conexión en caliente. De los concentradores solo se ha probado el de QEMU (USB 1.1): los de USB 2 y 3 están sin probar. La distribución del teclado (PS/2 y USB) es la española, con Mayús, Bloq Mayús y AltGr; se cambia a la estadounidense compilando con `NANO_KEYBOARD=us`. Solo se escriben signos ASCII: la ñ, ç, ¿, ¡, · y las tildes no hacen nada, y `` ` `` y `^` salen solas, sin componer.
+It only sees what is plugged in at power-on, directly or behind hubs (up to five levels); there is no hot plugging. Only QEMU's hub (USB 1.1) has been tested: USB 2 and 3 hubs are untested. The keyboard layout (PS/2 and USB) is US; the Spanish one, with AltGr, is built with `NANO_KEYBOARD=es`. Only ASCII signs are typed: ñ, ç, ¿, ¡, · and accents do nothing, and `` ` `` and `^` come out alone, without composing.
 
-## Lo que todavía no hace
+## What it does not do yet
 
-- **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
-- La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- No hay Wi-Fi ni adaptadores de red USB. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
-- No se pueden cargar controladores desde USB.
-- No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
-- El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
-- No hay SSH: `server` es solo el servidor HTTP estático.
-- La firma usa la clave de desarrollo pública salvo que se defina `NANO_SIGNING_KEY`.
-- No se ha probado en hardware real.
+- **No HTTPS.** Downloads are plain HTTP. Signatures prevent installing altered content, but anyone listening on the network sees what is installed and can offer an old catalog. For the same reason the catalog cannot yet be downloaded from GitHub.
+- The DHCP lease is not renewed. Only the first DNS server and IPv4 addresses are used. Neither is authenticated.
+- No Wi-Fi or USB network adapters. No hardware RAID or disks behind Intel VMD; storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
+- Drivers cannot be loaded from USB.
+- Packages are not read from USB; "local packages" means included in the ISO itself.
+- The `ai` macromodule needs the model on the medium: the base ISO cannot install it.
+- No SSH: `server` is just the static HTTP server.
+- Signing uses the public development key unless `NANO_SIGNING_KEY` is set.
+- Not tested on real hardware.

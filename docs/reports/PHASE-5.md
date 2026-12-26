@@ -1,57 +1,59 @@
-# Informe de la fase 5 (2026-12-25)
+# Phase 5 report (2026-12-25)
 
-## Entorno
+**English** · [Castellano](PHASE-5.es.md)
 
-El mismo que en la [fase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, sin red).
+## Environment
 
-## Entregado
+Same as [phase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, no network).
 
-- Procesos en anillo 3, cada uno con su espacio de direcciones; el kernel es inaccesible desde ellos.
-- Planificador por turnos con expulsión por temporizador.
-- Seis llamadas al sistema versionadas (`crates/nano-abi`): versión, salir, escribir, ceder, enviar y recibir. Los punteros del usuario se comprueban página a página.
-- Mensajes de hasta 64 bytes entre procesos, con buzón de 4.
-- Programas de usuario en Rust (`crates/nano-user`), como PE de base fija.
-- Initrd propio, leído por UEFI de `EFI\NANO\INITRD`.
+## Delivered
 
-## Aceptación y regresión — `cargo xtask test`
+- Ring 3 processes, each with its own address space; the kernel is inaccessible from them.
+- Round-robin scheduler with timer preemption.
+- Six versioned system calls (`crates/nano-abi`): version, exit, write, yield, send and receive. User pointers are checked page by page.
+- Messages of up to 64 bytes between processes, with a mailbox of 4.
+- User programs in Rust (`crates/nano-user`), as fixed-base PE.
+- Own initrd, read by UEFI from `EFI\NANO\INITRD`.
 
-39 pruebas unitarias del kernel y 4 de la imagen, superadas. Las imágenes de la [fase 2](PHASE-2.md) y las máquinas de la [fase 4](PHASE-4.md) siguen superadas.
+## Acceptance and regression — `cargo xtask test`
 
-| Initrd | Comprueba | Resultado |
+39 kernel unit tests and 4 image tests passed. The images of [phase 2](PHASE-2.md) and the machines of [phase 4](PHASE-4.md) still pass.
+
+| Initrd | Checks | Result |
 |---|---|---|
-| normal (`echo`, `reader`, `client`) | dos procesos intercambian mensajes mientras un tercero falla; no se pierde memoria | superada |
-| hostil (además `porter`, `spinner`, `prober`) | leer el kernel, usar un puerto de E/S, no ceder la CPU y pasar punteros inválidos no afectan al resto | superada |
-| dañado | se rechaza y el sistema arranca | superada |
-| ausente | el sistema arranca | superada |
+| normal (`echo`, `reader`, `client`) | two processes exchange messages while a third one fails; no memory is lost | passed |
+| hostile (plus `porter`, `spinner`, `prober`) | reading the kernel, using an I/O port, not yielding the CPU and passing invalid pointers do not affect the rest | passed |
+| damaged | it is rejected and the system boots | passed |
+| absent | the system boots | passed |
 
-Clippy con `-D warnings` en todos los crates.
+Clippy with `-D warnings` on every crate.
 
-## Medidas — `cargo xtask measure` (5 arranques, `q35` de serie)
+## Measurements — `cargo xtask measure` (5 boots, stock `q35`)
 
-| Métrica | Fase 4 | Fase 5 |
+| Metric | Phase 4 | Phase 5 |
 |---|---|---|
-| Ejecutable EFI (bytes) | 72 192 | 81 408 |
-| Initrd (bytes, tres programas) | — | 7 764 |
-| ISO (bytes) | 122 880 | 141 312 |
-| Imagen del kernel en RAM (KiB) | 216 | 260 |
-| Libre al terminar el arranque (KiB) | 254 576 | 254 524 |
-| `efi_main` a `READY`, mediana (ms) | 37,5 | 53,9 (50,1–59,4) |
-| QEMU a `READY`, mediana (ms) | 3 276 | 3 604 (3 238–3 660) |
+| EFI executable (bytes) | 72,192 | 81,408 |
+| Initrd (bytes, three programs) | — | 7,764 |
+| ISO (bytes) | 122,880 | 141,312 |
+| Kernel image in RAM (KiB) | 216 | 260 |
+| Free when boot ends (KiB) | 254,576 | 254,524 |
+| `efi_main` to `READY`, median (ms) | 37.5 | 53.9 (50.1–59.4) |
+| QEMU to `READY`, median (ms) | 3,276 | 3,604 (3,238–3,660) |
 
-El tiempo de arranque incluye ahora la ejecución de los tres programas de prueba.
+Boot time now includes running the three test programs.
 
-Reproducibilidad: dos construcciones separadas por `cargo clean` dieron la misma ISO (SHA-256).
+Reproducibility: two builds separated by `cargo clean` gave the same ISO (SHA-256).
 
-## Limitaciones
+## Limitations
 
-- No probado en hardware real.
-- Los procesos solo se ejecutan durante el arranque; cuando ninguno puede avanzar, el sistema sigue y se detiene. No hay creación de procesos en marcha.
-- Cada proceso dispone de 1 s de CPU: vale para la demostración, no para servicios.
-- Cualquier proceso puede enviar a cualquiera, identificado por su número. No hay permisos ni nombres de servicio.
-- La memoria de un proceso muerto se libera cuando terminan todos.
-- Una CPU; el kernel no es expulsable. Sin SMEP, SMAP ni ASLR.
-- Los controladores siguen en el kernel.
+- Not tested on real hardware.
+- Processes only run during boot; when none can progress, the system moves on and stops. No process creation at run time.
+- Each process has 1 s of CPU: fine for the demonstration, not for services.
+- Any process can send to any other, identified by number. No permissions or service names.
+- A dead process's memory is freed when all have finished.
+- One CPU; the kernel is not preemptible. No SMEP, SMAP or ASLR.
+- Drivers are still in the kernel.
 
-## Decisión pendiente
+## Pending decision
 
-La hoja de ruta dejaba para ahora decidir los módulos cargables. Propuesta: no cargar código en el kernel; cuando haga falta descargar o actualizar un controlador, ejecutarlo como proceso. Requiere dar a los procesos acceso controlado a MMIO, DMA e interrupciones, que hoy no existe.
+The roadmap left loadable modules to be decided now. Proposal: do not load code into the kernel; when a driver must be unloaded or updated, run it as a process. That requires giving processes controlled access to MMIO, DMA and interrupts, which does not exist today.

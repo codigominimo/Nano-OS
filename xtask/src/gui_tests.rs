@@ -247,14 +247,14 @@ pub fn run() -> Result<(), String> {
         qemu::serve(
             None,
             &extra,
-            "escritorio listo",
+            "desktop ready",
             &[
                 loaded,
-                "logger escritorio abierto",
-                "name=desktop texto hola",
-                "name=desktop ventana movida ",
-                "name=desktop ventana cerrada",
-                "name=desktop escritorio cerrado",
+                "logger desktop opened",
+                "name=desktop text hola",
+                "name=desktop window moved ",
+                "name=desktop window closed",
+                "name=desktop desktop closed",
                 "NANO processes.leaked_bytes=0",
                 "NANO READY",
             ],
@@ -288,13 +288,13 @@ fn usb_installer() -> Result<(), String> {
         Some(&iso),
         &extra,
         "NANO usb.hid=keyboard",
-        &["Disco de destino"],
+        &["Target disk"],
         TIMEOUT,
         || {
             let mut monitor = Monitor::connect(port)?;
             thread::sleep(Duration::from_secs(5));
             // Las mayúsculas se escriben y se borran antes de contestar.
-            // Y dos signos de la distribución española.
+            // Y dos signos de la distribución estadounidense.
             let shifted = [
                 "shift-x",
                 "shift-q",
@@ -316,7 +316,7 @@ fn usb_installer() -> Result<(), String> {
             Ok(())
         },
     )?;
-    if !serial.contains("XQ") || !serial.contains("/@") {
+    if !serial.contains("XQ") || !serial.contains("&2") {
         return Err(format!("sin mayúsculas o signos en el eco:\n{serial}"));
     }
     println!("ok gui::installer-answers-from-usb");

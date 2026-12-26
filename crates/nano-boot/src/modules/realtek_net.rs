@@ -142,7 +142,7 @@ impl Nic for Card {
 fn open(platform: &mut Platform, device: pci::Device) -> Result<Card, &'static str> {
     let revision = platform.read(device.bus, device.device, device.function, 8) & 0xFF;
     let family = match device.id {
-        0x8139 if revision < 0x20 => return Err("8139 antigua sin modo C+"),
+        0x8139 if revision < 0x20 => return Err("old 8139 without C+ mode"),
         0x8139 => Family::FastEthernet,
         0x8125 | 0x8126 => Family::Multigigabit,
         _ => Family::Gigabit,
@@ -153,14 +153,14 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Card, &'static s
     let tsc_khz = platform.tsc_khz;
     registers.write8(COMMAND, RESET);
     if !card::settle(tsc_khz, 100, || registers.read8(COMMAND) & RESET == 0) {
-        return Err("la tarjeta no termina de reiniciarse");
+        return Err("the card does not finish resetting");
     }
     let mut mac = [0; 6];
     for (index, byte) in mac.iter_mut().enumerate() {
         *byte = registers.read8(MAC + index as u64);
     }
     if mac == [0; 6] || mac == [0xFF; 6] {
-        return Err("sin dirección MAC");
+        return Err("no MAC address");
     }
 
     let mut receive = Ring::new(platform)?;

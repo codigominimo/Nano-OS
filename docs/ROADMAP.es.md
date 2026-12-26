@@ -1,0 +1,22 @@
+# Hoja de ruta
+
+[English](ROADMAP.md) · **Castellano**
+
+Cada fase entrega código, pruebas, regresión de las anteriores e informe en `reports/`.
+
+| Fase | Entrega | Aceptación |
+|---|---|---|
+| 1 ✅ | ISO UEFI, serie, excepciones, mapa de memoria | `cargo xtask test` |
+| 2 ✅ | Tablas de páginas propias, asignador con liberación, heap, pila de doble fallo, temporizador | Recupera memoria del firmware; un desbordamiento de pila se informa sin reinicio |
+| 3 ✅ | ACPI y PCI: inventario de hardware | El inventario coincide con los dispositivos configurados en QEMU |
+| 4 ✅ | Manifiestos, resolutor y gestor con módulos enlazados estáticamente; primer controlador (virtio-rng) | Se carga solo si el dispositivo existe; conflictos y ciclos rechazados |
+| 5 ✅ | Core: procesos, llamadas al sistema, IPC, initrd | Dos procesos aislados se comunican; un fallo no tumba el kernel |
+| 6 ✅ | virtio-blk, instalador, paquetes locales firmados | Instala en disco vacío y arranca sin la ISO; paquete alterado rechazado |
+| 7 ✅ | virtio-net y primer macromódulo demostrable: Server (HTTP estático) | Petición desde el host; desinstalar conserva lo compartido |
+| 8 ✅ | Desktop por software (framebuffer) | Ventana y entrada en QEMU |
+| 9 ✅ | AI: GGUF e inferencia con un modelo pequeño | Presupuesto de memoria medido, sin prometer modelos concretos |
+| 10 ✅ | ARM64 y RISC-V | La misma batería básica en ambos |
+
+Pendiente de la instalación, sin fase asignada: dependencias entre paquetes y registro del hardware no soportado.
+
+Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con datos de coste.

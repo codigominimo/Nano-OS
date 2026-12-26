@@ -1,4 +1,4 @@
-//! Servidor: devuelve cada mensaje a quien lo envió y termina con "adios".
+//! Servidor: devuelve cada mensaje a quien lo envió y termina con "bye".
 #![no_std]
 #![no_main]
 
@@ -11,8 +11,8 @@ fn main(_pid: u64) -> u64 {
     loop {
         let (from, length) = receive(&mut buffer);
         let message = &buffer[..length.min(MESSAGE_BYTES)];
-        if message == b"adios" {
-            log("me despido");
+        if message == b"bye" {
+            log("goodbye");
             return 0;
         }
         if send(from, message).is_err() {

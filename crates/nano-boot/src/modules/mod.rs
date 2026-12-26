@@ -34,7 +34,7 @@ impl Platform<'_> {
     pub fn map_mmio(&mut self, address: u64, length: u64) -> Result<(), &'static str> {
         self.paging
             .map_mmio(self.frames, self.regions, address, length)
-            .map_err(|_| "no se pudo mapear el dispositivo")
+            .map_err(|_| "could not map the device")
     }
 
     /// Heap ocupado menos marcos libres: su diferencia es la RAM consumida.

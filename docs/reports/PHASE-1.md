@@ -1,43 +1,45 @@
-# Informe de la fase 1 (2026-12-25)
+# Phase 1 report (2026-12-25)
 
-## Entorno
+**English** · [Castellano](PHASE-1.es.md)
 
-Windows 11, AMD Ryzen 7 3750H, Rust 1.100.1, QEMU 11.1.0 (emulación TCG, máquina `q35`, 256 MiB, sin red).
+## Environment
 
-## Aceptación y regresión — `cargo xtask test`
+Windows 11, AMD Ryzen 7 3750H, Rust 1.100.1, QEMU 11.1.0 (TCG emulation, `q35` machine, 256 MiB, no network).
 
-| Prueba | Comprueba | Resultado |
+## Acceptance and regression — `cargo xtask test`
+
+| Test | Checks | Result |
 |---|---|---|
-| 6 unitarias del kernel | contrato de arranque, estadísticas, asignador | superadas |
-| 3 unitarias de la imagen | cadena FAT12, límite, catálogo El Torito, determinismo | superadas |
-| QEMU `nano` | arranque, breakpoint, memoria, marcos, `READY`, salida 33 | superada |
-| QEMU `nano-selftest-panic` | un pánico se informa y falla (salida 35) | superada |
-| QEMU `nano-selftest-fault` | `ud2` llega al manejador como vector 6 (salida 35) | superada |
+| 6 kernel unit tests | boot contract, statistics, allocator | passed |
+| 3 image unit tests | FAT12 chain, limit, El Torito catalog, determinism | passed |
+| QEMU `nano` | boot, breakpoint, memory, frames, `READY`, exit 33 | passed |
+| QEMU `nano-selftest-panic` | a panic is reported and fails (exit 35) | passed |
+| QEMU `nano-selftest-fault` | `ud2` reaches the handler as vector 6 (exit 35) | passed |
 
-Clippy con `-D warnings` en los crates del host y del arranque.
+Clippy with `-D warnings` on the host and boot crates.
 
-## Medidas — `cargo xtask measure` (5 arranques)
+## Measurements — `cargo xtask measure` (5 boots)
 
-| Métrica | Valor |
+| Metric | Value |
 |---|---|
-| Ejecutable EFI | 25 088 bytes |
-| ISO | 75 776 bytes |
-| Imagen del kernel en RAM (incluye pila de 64 KiB) | 140 KiB |
-| RAM descrita por el firmware | 255 756 KiB |
-| Libre de inmediato | 215 320 KiB |
-| Recuperable del firmware (fase 2) | 40 296 KiB |
-| De lanzar QEMU a `READY` | mediana 3 222 ms (3 071–3 820) |
-| De `efi_main` a `READY` (TSC) | mediana 14,8 ms (14,1–15,7) |
-| Coste incremental por módulo | no aplica: aún no hay módulos |
+| EFI executable | 25,088 bytes |
+| ISO | 75,776 bytes |
+| Kernel image in RAM (includes 64 KiB stack) | 140 KiB |
+| RAM described by the firmware | 255,756 KiB |
+| Free immediately | 215,320 KiB |
+| Reclaimable from firmware (phase 2) | 40,296 KiB |
+| From launching QEMU to `READY` | median 3,222 ms (3,071–3,820) |
+| From `efi_main` to `READY` (TSC) | median 14.8 ms (14.1–15.7) |
+| Incremental cost per module | not applicable: no modules yet |
 
-El tiempo total está dominado por QEMU y el firmware. El tiempo del kernel usa un TSC calibrado con `Stall` e incluye 10 ms de esa calibración y la salida serie. No son cifras de hardware real.
+Total time is dominated by QEMU and the firmware. Kernel time uses a TSC calibrated with `Stall` and includes 10 ms of that calibration and serial output. These are not real hardware figures.
 
-Reproducibilidad: dos construcciones separadas por `cargo clean`, en la misma máquina y ruta, dieron ISO idénticas (SHA-256).
+Reproducibility: two builds separated by `cargo clean`, on the same machine and path, gave identical ISOs (SHA-256).
 
-## Limitaciones
+## Limitations
 
-- No probado en hardware real ni con otro firmware. Sin Secure Boot.
-- La ISO no es híbrida: copiada tal cual a un USB puede no arrancar.
-- Se usan las tablas de páginas del firmware; la memoria de arranque aún no se recupera.
-- Sin pila separada para doble fallo: desbordar la pila reinicia la máquina.
-- Interrupciones externas deshabilitadas; una sola CPU.
+- Not tested on real hardware or other firmware. No Secure Boot.
+- The ISO is not hybrid: copied as is to USB it may not boot.
+- The firmware's page tables are used; boot memory is not reclaimed yet.
+- No separate double-fault stack: overflowing the stack resets the machine.
+- External interrupts disabled; a single CPU.

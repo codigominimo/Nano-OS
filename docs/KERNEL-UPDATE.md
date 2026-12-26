@@ -1,59 +1,61 @@
-# Actualización con vuelta atrás
+# Updates with rollback
 
-Alcance: x86-64. `actualizar` trae controladores, módulos y kernel, los escribe en el sistema libre y vuelve atrás si falla.
+**English** · [Castellano](KERNEL-UPDATE.es.md)
+
+Scope: x86-64. `update` brings drivers, modules and kernel, writes them to the spare system and rolls back if it fails.
 
 ## Idea
 
-El disco guarda **dos sistemas completos**. Se actualiza siempre el que no está en uso, y el cambio solo queda fijo cuando el nuevo arranca bien. Van completos (kernel, controladores, módulos y catálogo) porque un kernel antiguo no tiene por qué entender módulos nuevos.
+The disk holds **two complete systems**. The one not in use is always the one updated, and the change only becomes permanent when the new one boots well. They are complete (kernel, drivers, modules and catalog) because an old kernel need not understand new modules.
 
-| Partición | Contenido | Quién escribe |
+| Partition | Contents | Written by |
 |---|---|---|
-| ESP, 1 MiB | cargador mínimo y `STATE` | el cargador y la confirmación |
-| sistema A | volumen como el de hoy | la actualización, si B está en uso |
-| sistema B | igual | la actualización, si A está en uso |
+| ESP, 1 MiB | minimal loader and `STATE` | the loader and the confirmation |
+| system A | a volume with kernel and packages | the update, if B is in use |
+| system B | the same | the update, if A is in use |
 
-El **cargador** es una aplicación UEFI propia y pequeña, como `nano-efi`. No se actualiza nunca: lee `STATE`, elige sistema y arranca su `BOOTX64.EFI` por la ruta de su partición, para que el kernel encuentre sus ficheros igual que ahora.
+The **loader** is a small UEFI application of our own, like `nano-efi`. It is never updated: it reads `STATE`, picks a system and starts its `BOOTX64.EFI` through its partition's path, so the kernel finds its files as usual.
 
-`STATE` es un sector: sistema fijo, candidato (o ninguno), si el candidato ya se probó y una suma de comprobación.
+`STATE` is one sector: permanent system, candidate (or none), whether the candidate has been tried, and a checksum.
 
-## Secuencia
+## Sequence
 
-1. `actualizar` escribe el sistema libre entero y lo relee.
-2. Escribe en `STATE` «candidato = B, sin probar».
-3. El cargador marca «probado» **antes** de arrancar B.
-4. B carga controladores, comprueba que puede escribir en su disco y escribe «fijo = B».
-5. Si B no llega al paso 4, el siguiente arranque vuelve a A.
+1. `update` writes the whole spare system and reads it back.
+2. It writes "candidate = B, untried" into `STATE`.
+3. The loader marks it "tried" **before** starting B.
+4. B loads its drivers, checks that it can write to its disk and writes "permanent = B".
+5. If B does not reach step 4, the next boot goes back to A.
 
-## Fallos
+## Failures
 
-| Fallo | Resultado |
+| Failure | Result |
 |---|---|
-| Corte escribiendo el sistema libre | arranca el fijo |
-| Corte escribiendo `STATE` | un sector: queda el valor anterior; si la suma no cuadra, arranca A |
-| El candidato entra en pánico | reinicia solo y vuelve al fijo |
-| El candidato se cuelga | **hay que reiniciar a mano**; después vuelve al fijo |
-| El candidato arranca pero un programa falla | **no vuelve atrás**: la confirmación solo cubre el arranque |
-| Fallo en el cargador | el disco no arranca; por eso es mínimo y no se actualiza |
+| Power cut while writing the spare system | the permanent one boots |
+| Power cut while writing `STATE` | one sector: the previous value stays; if the checksum does not match, A boots |
+| The candidate panics | it reboots by itself and goes back to the permanent one |
+| The candidate hangs | **reboot by hand**; then it goes back to the permanent one |
+| The candidate boots but a program fails | **no rollback**: the confirmation only covers booting |
+| Fault in the loader | the disk does not boot; that is why it is minimal and never updated |
 
-## Cambios necesarios
+## Changes it took
 
-- Cargador nuevo (`crates/nano-loader`).
-- Instalación con tres particiones; hoy es una.
-- El kernel del repositorio, como paquete firmado con versión y la misma regla contra versiones anteriores.
-- Confirmación al arrancar y reinicio ante pánico.
-- Pruebas en QEMU: actualización correcta, candidato que entra en pánico, candidato que se cuelga y corte a media escritura.
+- A new loader (`crates/nano-loader`).
+- Installation with three partitions; before there was one.
+- The kernel in the repository, as a signed, versioned package with the same rule against older versions.
+- Confirmation at boot and reboot on panic.
+- Tests in QEMU: successful update, candidate that panics, unconfirmed candidate. A power cut in the middle of writing has no test of its own.
 
-## Límites
+## Limits
 
-- Los discos ya instalados **hay que reinstalarlos**: cambia el particionado.
-- No protege de un disco defectuoso ni del cargador.
-- El firmware solo se ha probado en QEMU (OVMF). Arrancar desde una segunda partición puede comportarse distinto en un PC real.
-- Sin Secure Boot, el cargador no verifica firmas; se verifican al descargar.
+- Disks installed earlier **have to be reinstalled** to get rollback: the partitioning changes.
+- It does not protect against a faulty disk or the loader.
+- The firmware has only been tested in QEMU (OVMF). Booting from a second partition may behave differently on a real PC.
+- Without Secure Boot the loader does not verify signatures; they are verified on download.
 
-## Fases
+## Phases
 
-1. **Hecha:** cargador (`crates/nano-loader`) y disco de tres particiones.
-2. **Hecha:** `actualizar` al sistema libre, con prueba única, confirmación, reinicio ante pánico y vuelta atrás. Probado en QEMU: actualización correcta, pánico y prueba sin confirmar. El corte a media escritura no tiene prueba propia.
-3. **Hecha:** el repositorio publica `kernel.npk`, firmado y con versión; se rechazan las anteriores. Si sus ABI no son las del medio de instalación, falla con `NewerMedium`: hay que generar un medio nuevo. En discos sin cargador el kernel no cambia.
+1. **Done:** loader (`crates/nano-loader`) and three-partition disk.
+2. **Done:** `update` to the spare system, with a single trial, confirmation, reboot on panic and rollback.
+3. **Done:** the repository publishes `kernel.npk`, signed and versioned; older ones are rejected. If its ABIs differ from the installation medium's, it fails with `NewerMedium`: build a new medium. On disks without the loader the kernel does not change.
 
-La confirmación ocurre tras cargar los controladores y pedir la red, antes de los programas. Los discos instalados con el cargador de la fase 1 se actualizan sin prueba, como antes.
+Confirmation happens after loading drivers and requesting the network, before the programs. Disks installed with the phase 1 loader are updated without a trial, as before.

@@ -13,7 +13,7 @@ program!(main);
 fn main(pid: u64) -> u64 {
     MINE.store(pid, Ordering::SeqCst);
     let mut buffer = [0; MESSAGE_BYTES];
-    for round in [b"hola uno", b"hola dos"] {
+    for round in [b"hello one", b"hello two"] {
         if send(1, round).is_err() {
             return 1;
         }
@@ -26,8 +26,8 @@ fn main(pid: u64) -> u64 {
     if MINE.load(Ordering::SeqCst) != pid {
         return 3;
     }
-    log("eco correcto");
-    if send(1, b"adios").is_err() {
+    log("echo ok");
+    if send(1, b"bye").is_err() {
         return 4;
     }
     0

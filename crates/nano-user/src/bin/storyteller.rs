@@ -27,11 +27,11 @@ static MEMORY: Scratch = Scratch(UnsafeCell::new([0.0; SCRATCH]));
 
 fn main(_: u64) -> u64 {
     let Ok(file) = model_open() else {
-        log("sin modelo");
+        log("no model");
         return 1;
     };
     let Ok(model) = Model::parse(file) else {
-        log("modelo no admitido");
+        log("unsupported model");
         return 2;
     };
     // SAFETY: única referencia a la memoria de trabajo.
@@ -42,11 +42,11 @@ fn main(_: u64) -> u64 {
         return 3;
     };
     if needed > scratch.len() {
-        log("el modelo no cabe en la memoria de trabajo");
+        log("the model does not fit in working memory");
         return 4;
     }
     let mut line = Line::default();
-    let _ = write!(line, "contexto={CONTEXT} trabajo_bytes={}", needed * 4);
+    let _ = write!(line, "context={CONTEXT} work_bytes={}", needed * 4);
     log(line.as_str());
 
     let mut text = Text::default();
@@ -65,7 +65,7 @@ fn main(_: u64) -> u64 {
     }
     text.flush();
     // Sin registro no hay a quién avisar.
-    let _ = send(1, b"cuento terminado");
+    let _ = send(1, b"story finished");
     0
 }
 

@@ -45,8 +45,8 @@ fn check_site(port: u16) -> Result<(), String> {
     // La página se repite: el servidor sigue tras cada conexión.
     for (path, status, body) in [
         ("/", "200 OK", "<h1>Nano OS</h1>"),
-        ("/grande", "200 OK", big.as_str()),
-        ("/otra", "404 Not Found", "no existe"),
+        ("/big", "200 OK", big.as_str()),
+        ("/otra", "404 Not Found", "not found"),
         ("/", "200 OK", "<h1>Nano OS</h1>"),
     ] {
         let response = get(port, path)?;
@@ -119,7 +119,7 @@ pub fn run() -> Result<(), String> {
 
     let serial = serve(
         &disk,
-        &["logger latido", "logger http 200", "logger http 404"],
+        &["logger heartbeat", "logger http 200", "logger http 404"],
     )?;
     within_budget(&serial)?;
     println!("ok net::serves-http-from-disk");
@@ -127,11 +127,11 @@ pub fn run() -> Result<(), String> {
     boot(Some(&remove_monitor), &disk, &["NANO remove=ok disk=0"])?;
     let serial = serve(&disk, &["logger http 200"])?;
     absent(&serial, "beacon")?;
-    absent(&serial, "latido")?;
+    absent(&serial, "heartbeat")?;
     println!("ok net::removal-keeps-the-shared-package");
 
     // Sin tarjeta, el servidor termina y el arranque acaba.
-    boot(None, &disk, &["name=httpd sin red", "NANO READY"])?;
+    boot(None, &disk, &["name=httpd no network", "NANO READY"])?;
     println!("ok net::without-network-card");
 
     boot(

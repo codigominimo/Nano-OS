@@ -175,8 +175,8 @@ fn installs(machine: &Machine) -> Result<(), String> {
         "virtio-blk-pci,drive=d0",
     ];
     let blank = [&disks[..], &network].concat();
-    const DISK: &str = "Disco de destino";
-    const CONFIRM: &str = "Escribe SI para continuar:";
+    const DISK: &str = "Target disk";
+    const CONFIRM: &str = "Type YES to continue:";
     let empty = vec![0; 16 << 20];
     // Elegir el disco con datos o no confirmar no escribe en ninguno.
     for steps in [&[(DISK, "1")][..], &[(DISK, "2"), (CONFIRM, "no")]] {
@@ -184,7 +184,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
         expect(
             &run,
             QEMU_SUCCESS,
-            &["No se ha escrito nada.", "NANO READY"],
+            &["Nothing has been written.", "NANO READY"],
         )
         .map_err(|e| format!("{} negarse: {e}", machine.name))?;
         if fs::read(&target).map_err(|e| e.to_string())? != empty {
@@ -193,7 +193,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::writes-nothing-without-confirmation", machine.name);
 
-    let run = uefi_run(machine, &source, &blank, &[(DISK, "2"), (CONFIRM, "SI")])?;
+    let run = uefi_run(machine, &source, &blank, &[(DISK, "2"), (CONFIRM, "YES")])?;
     for wanted in [
         "NANO install.skipped disk=1 NotEmpty",
         "NANO install=ok disk=2",

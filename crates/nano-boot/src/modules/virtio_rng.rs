@@ -39,7 +39,7 @@ fn sample(transport: &mut Transport) -> Result<[u8; SAMPLE as usize], &'static s
         device_writes: true,
     }])?;
     if written == 0 || written > SAMPLE {
-        return Err("respuesta inválida");
+        return Err("invalid response");
     }
     let mut out = [0; SAMPLE as usize];
     out.copy_from_slice(&transport.buffer()[..SAMPLE as usize]);
@@ -67,7 +67,7 @@ impl<'a> Module<Platform<'a>> for Rng {
             let first = sample(&mut transport)?;
             let second = sample(&mut transport)?;
             if first == second {
-                return Err("la entropía se repite");
+                return Err("the entropy repeats");
             }
             self.devices.push(transport);
         }

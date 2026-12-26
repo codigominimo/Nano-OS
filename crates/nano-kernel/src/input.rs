@@ -14,7 +14,7 @@ const PLAIN: &[u8; 21] = b"1234567890-=[]\\;'`,./";
 const SHIFTED: &[u8; 21] = b"!@#$%^&*()_+{}|:\"~<>?";
 
 /// Distribución del teclado. La española salvo que se compile con
-/// `NANO_KEYBOARD=us`.
+/// `NANO_KEYBOARD=es`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
     Es,
@@ -24,8 +24,8 @@ pub enum Layout {
 impl Default for Layout {
     fn default() -> Self {
         match option_env!("NANO_KEYBOARD") {
-            Some("us") => Layout::Us,
-            _ => Layout::Es,
+            Some("es") => Layout::Es,
+            _ => Layout::Us,
         }
     }
 }

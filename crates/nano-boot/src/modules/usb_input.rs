@@ -105,7 +105,7 @@ pub fn poll(mut event: impl FnMut(Event)) {
 }
 
 fn page(platform: &mut Platform) -> Result<u64, &'static str> {
-    let frame = platform.frames.alloc().ok_or("sin memoria para USB")?;
+    let frame = platform.frames.alloc().ok_or("out of memory for USB")?;
     // SAFETY: marco libre recién reservado y mapeado en identidad.
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
     Ok(frame)
@@ -352,7 +352,7 @@ impl Controller {
             found = self.event().filter(|e| e.kind == kind);
             found.is_some()
         });
-        found.ok_or("el controlador USB no responde")
+        found.ok_or("the USB controller does not respond")
     }
 
     fn order(&mut self, parameter: u64, control: u32) -> Result<u32, &'static str> {
@@ -739,7 +739,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
     let halted = || registers.read32(operational + STATUS) & 1 != 0;
     registers.write32(operational + COMMAND, 0);
     if !settle(tsc_khz, 100, halted) {
-        return Err("el controlador USB no se detiene");
+        return Err("the USB controller does not stop");
     }
     registers.write32(operational + COMMAND, 2);
     let ready = || {
@@ -747,7 +747,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
             && registers.read32(operational + STATUS) & 1 << 11 == 0
     };
     if !settle(tsc_khz, 1000, ready) {
-        return Err("el controlador USB no termina de reiniciarse");
+        return Err("the USB controller does not finish resetting");
     }
 
     let contexts = page(platform)?;

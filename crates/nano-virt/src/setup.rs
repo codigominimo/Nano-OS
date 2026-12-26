@@ -5,6 +5,7 @@
 use crate::devices::Platform;
 use crate::{Serial, arch, println};
 use core::fmt::Write;
+use nano_abi::tr;
 use nano_driver::Block;
 use nano_kernel::fat;
 use nano_kernel::install::{self, Disk, DiskError};
@@ -91,7 +92,7 @@ pub fn install(platform: &mut Platform, source: &[u8]) {
         return;
     }
     let Some(volume) = clean(platform, source) else {
-        println!("NANO install=failed volumen de arranque incompleto");
+        println!("NANO install=failed incomplete boot volume");
         return;
     };
     let mut usable = false;
@@ -99,31 +100,53 @@ pub fn install(platform: &mut Platform, source: &[u8]) {
         let mib = block.sectors / 2048;
         match install::check(&mut External(block), volume.len()) {
             Ok(()) => {
-                println!("  disco {index}: {mib} MiB, vacío");
+                println!(
+                    "  {} {index}: {mib} MiB, {}",
+                    tr!("disk", "disco"),
+                    tr!("empty", "vacío")
+                );
                 usable = true;
             }
             Err(error) => println!("NANO install.skipped disk={index} {error:?}"),
         }
     }
     if !usable {
-        println!("NANO install=failed sin disco vacío");
+        println!("NANO install=failed no empty disk");
         return;
     }
     let mut buffer = [0; 16];
-    let chosen = ask(format_args!("Disco de destino (número):"), &mut buffer)
-        .parse::<usize>()
-        .ok();
+    let chosen = ask(
+        format_args!(
+            "{}",
+            tr!("Target disk (number):", "Disco de destino (número):")
+        ),
+        &mut buffer,
+    )
+    .parse::<usize>()
+    .ok();
     let Some((index, block)) = chosen.and_then(|i| Some((i, platform.disks.get(i)?))) else {
-        println!("No se ha escrito nada.");
+        println!(
+            "{}",
+            tr!("Nothing has been written.", "No se ha escrito nada.")
+        );
         return;
     };
     if let Err(error) = install::check(&mut External(block), volume.len()) {
-        println!("Ese disco no sirve ({error:?}). No se ha escrito nada.");
+        println!(
+            "{} ({error:?}). {}",
+            tr!("That disk cannot be used", "Ese disco no sirve"),
+            tr!("Nothing has been written.", "No se ha escrito nada.")
+        );
         return;
     }
-    let question = format_args!("Se escribirá en el disco {index}. Escribe SI para continuar:");
-    if !ask(question, &mut buffer).eq_ignore_ascii_case("si") {
-        println!("No se ha escrito nada.");
+    let writing = tr!("Writing to disk", "Se escribirá en el disco");
+    let how = tr!("Type YES to continue:", "Escribe SI para continuar:");
+    let answer = ask(format_args!("{writing} {index}. {how}"), &mut buffer);
+    if !answer.eq_ignore_ascii_case(tr!("yes", "si")) {
+        println!(
+            "{}",
+            tr!("Nothing has been written.", "No se ha escrito nada.")
+        );
         return;
     }
     match install::install(&mut External(block), volume) {

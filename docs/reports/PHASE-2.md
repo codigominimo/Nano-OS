@@ -1,61 +1,63 @@
-# Informe de la fase 2 (2026-12-25)
+# Phase 2 report (2026-12-25)
 
-## Entorno
+**English** · [Castellano](PHASE-2.es.md)
 
-El mismo que en la [fase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, sin red).
+## Environment
 
-## Entregado
+Same as [phase 1](PHASE-1.md): Windows 11, Rust 1.100.1, QEMU 11.1.0 (TCG, `q35`, 256 MiB, no network).
 
-- Asignador de marcos con liberación (un bit por marco) que rechaza dobles liberaciones.
-- Tablas de páginas propias en identidad: página nula y páginas de guarda sin mapear; código de solo lectura; datos sin ejecución.
-- Recuperación de la memoria de arranque del firmware.
-- Heap de 256 KiB (`alloc`).
-- TSS y pila aparte para el doble fallo.
-- Temporizador a 100 Hz (PIT y PIC 8259).
+## Delivered
 
-## Aceptación y regresión — `cargo xtask test`
+- Frame allocator with freeing (one bit per frame) that rejects double frees.
+- Own identity page tables: null page and guard pages unmapped; read-only code; non-executable data.
+- Reclaiming of the firmware's boot memory.
+- 256 KiB heap (`alloc`).
+- TSS and a separate stack for double faults.
+- 100 Hz timer (PIT and 8259 PIC).
 
-17 pruebas unitarias del kernel y 3 de la imagen, superadas. Imágenes en QEMU:
+## Acceptance and regression — `cargo xtask test`
 
-| Prueba | Comprueba | Resultado |
+17 kernel unit tests and 3 image tests passed. QEMU images:
+
+| Test | Checks | Result |
 |---|---|---|
-| `nano` | arranque completo, páginas, recuperación, marcos, heap, un tick, salida 33 | superada |
-| `nano-selftest-panic` | un pánico se informa (salida 35) | superada |
-| `nano-selftest-fault` | `ud2` llega como vector 6 | superada |
-| `nano-selftest-null` | leer la dirección 0 falla (vector 14, error 0x0) | superada |
-| `nano-selftest-write-code` | escribir sobre el código falla (error 0x3) | superada |
-| `nano-selftest-exec-data` | ejecutar datos falla (error 0x11) | superada |
-| `nano-selftest-overflow` | desbordar la pila se informa como doble fallo, sin reinicio | superada |
-| `nano-selftest-memory` | llena y libera todos los marcos libres, incluidos los recuperados; el heap rechaza una reserva imposible | superada |
-| `nano-selftest-timer` | 50 ticks coinciden con el TSC (±20 %) | superada |
+| `nano` | full boot, pages, reclaiming, frames, heap, one tick, exit 33 | passed |
+| `nano-selftest-panic` | a panic is reported (exit 35) | passed |
+| `nano-selftest-fault` | `ud2` arrives as vector 6 | passed |
+| `nano-selftest-null` | reading address 0 fails (vector 14, error 0x0) | passed |
+| `nano-selftest-write-code` | writing over code fails (error 0x3) | passed |
+| `nano-selftest-exec-data` | executing data fails (error 0x11) | passed |
+| `nano-selftest-overflow` | stack overflow is reported as a double fault, without reset | passed |
+| `nano-selftest-memory` | fills and frees every free frame, reclaimed ones included; the heap rejects an impossible allocation | passed |
+| `nano-selftest-timer` | 50 ticks match the TSC (±20 %) | passed |
 
-Clippy con `-D warnings` en los crates del host y en el arranque.
+Clippy with `-D warnings` on the host and boot crates.
 
-## Medidas — `cargo xtask measure` (5 arranques)
+## Measurements — `cargo xtask measure` (5 boots)
 
-| Métrica | Fase 1 | Fase 2 |
+| Metric | Phase 1 | Phase 2 |
 |---|---|---|
-| Ejecutable EFI (bytes) | 25 088 | 32 768 |
-| ISO (bytes) | 75 776 | 83 968 |
-| Imagen del kernel en RAM (KiB) | 140 | 176 |
-| Libre al terminar el arranque (KiB) | 215 320 ¹ | 254 616 |
-| `efi_main` a `READY`, mediana (ms) | 14,8 | 30,1 (29,6–32,3) |
-| QEMU a `READY`, mediana (ms) | 3 222 | 3 123 (2 890–3 222) |
+| EFI executable (bytes) | 25,088 | 32,768 |
+| ISO (bytes) | 75,776 | 83,968 |
+| Kernel image in RAM (KiB) | 140 | 176 |
+| Free when boot ends (KiB) | 215,320 ¹ | 254,616 |
+| `efi_main` to `READY`, median (ms) | 14.8 | 30.1 (29.6–32.3) |
+| QEMU to `READY`, median (ms) | 3,222 | 3,123 (2,890–3,222) |
 
-¹ Libre según el mapa del firmware; la fase 1 no reservaba nada más.
+¹ Free according to the firmware map; phase 1 reserved nothing else.
 
-Coste en RAM de la fase 2: heap 256 KiB, tablas de páginas 60 KiB, mapa de marcos 8 KiB. Memoria recuperada del firmware: 40 296 KiB.
+RAM cost of phase 2: 256 KiB heap, 60 KiB page tables, 8 KiB frame map. Memory reclaimed from firmware: 40,296 KiB.
 
-El arranque del kernel tarda unos 15 ms más. La causa principal prevista es la espera del primer par de ticks (10 a 20 ms); no se ha medido por separado.
+Kernel boot takes about 15 ms longer. The expected main cause is waiting for the first pair of ticks (10 to 20 ms); it was not measured separately.
 
-Reproducibilidad: dos construcciones separadas por `cargo clean` dieron la misma ISO (SHA-256).
+Reproducibility: two builds separated by `cargo clean` gave the same ISO (SHA-256).
 
-## Limitaciones
+## Limitations
 
-- No probado en hardware real ni con otro firmware.
-- El temporizador usa PIT y PIC; el APIC queda para cuando haya inventario de hardware. Las interrupciones solo se activan mientras el kernel espera ticks.
-- El heap es fijo (256 KiB) y no crece.
-- Las tablas solo saben mapear: aún no se puede desmapear ni cambiar permisos.
-- Los servicios de ejecución de UEFI no se pueden llamar: su código queda sin permiso de ejecución.
-- Una función con más de 4 KiB de variables locales no enlaza (falta `__chkstk`).
-- Una sola CPU.
+- Not tested on real hardware or other firmware.
+- The timer uses PIT and PIC; APIC waits until there is a hardware inventory. Interrupts are only enabled while the kernel waits for ticks.
+- The heap is fixed (256 KiB) and does not grow.
+- The tables can only map: no unmapping or permission changes yet.
+- UEFI runtime services cannot be called: their code is left without execute permission.
+- A function with more than 4 KiB of locals does not link (`__chkstk` missing).
+- A single CPU.

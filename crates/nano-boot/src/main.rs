@@ -144,7 +144,7 @@ pub unsafe extern "efiapi" fn efi_main(
         let tsc_khz = (cpu::rdtsc() - before) / 10;
 
         let Some((base, size)) = uefi::loaded_image(services, image) else {
-            fail("no se pudo consultar la imagen cargada");
+            fail("could not query the loaded image");
         };
 
         let rsdp = uefi::rsdp(system_table).unwrap_or(0);
@@ -172,7 +172,7 @@ pub unsafe extern "efiapi" fn efi_main(
             Ok(map) => map,
             Err(status) => {
                 let _ = writeln!(Serial, "NANO uefi.status={status:#x}");
-                fail("ExitBootServices falló");
+                fail("ExitBootServices failed");
             }
         };
         // A partir de aquí no existe ningún servicio de arranque.
@@ -180,7 +180,7 @@ pub unsafe extern "efiapi" fn efi_main(
 
         let regions = &mut *REGIONS.0.get();
         let Some(count) = uefi::convert_map(&map, regions) else {
-            fail("mapa de memoria demasiado grande");
+            fail("memory map too large");
         };
 
         *HANDOFF.0.get() = Handoff {
@@ -269,7 +269,7 @@ extern "efiapi" fn run() -> ! {
     timer::init();
     // SAFETY: IDT cargada y temporizador programado. Límite: un segundo.
     if unsafe { timer::wait_ticks(1, handoff.tsc_khz * 1000) }.is_none() {
-        fail("el temporizador no interrumpe");
+        fail("the timer does not interrupt");
     }
     let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
 
@@ -405,7 +405,7 @@ fn init_memory(
 ) -> (FrameAllocator<'static>, paging::Paging) {
     let words = FrameAllocator::bitmap_words(regions);
     let Some(home) = FrameAllocator::bitmap_home(regions) else {
-        fail("sin memoria para el mapa de marcos");
+        fail("out of memory for the frame map");
     };
     // SAFETY: memoria libre, alineada y mapeada en identidad; se aparta abajo.
     let bitmap = unsafe { core::slice::from_raw_parts_mut(home as *mut u64, words) };
@@ -420,12 +420,12 @@ fn init_memory(
         Ok(frames) => frames,
         Err(error) => {
             let _ = writeln!(Serial, "NANO kernel.error={error:?}");
-            fail("inicialización del kernel");
+            fail("kernel initialization");
         }
     };
     let bitmap_pages = (words * 8).div_ceil(4096);
     if !frames.reserve(home, bitmap_pages) {
-        fail("no se pudo apartar el mapa de marcos");
+        fail("could not reserve the frame map");
     }
 
     let [fault, trap] = cpu::stack_guards();
@@ -439,7 +439,7 @@ fn init_memory(
         }
         Err(error) => {
             let _ = writeln!(Serial, "NANO paging.error={error:?}");
-            fail("tablas de páginas");
+            fail("page tables");
         }
     };
     let _ = writeln!(Serial, "NANO paging=ok");
@@ -448,7 +448,7 @@ fn init_memory(
     let reclaimed = frames.reclaim_boot_memory();
     // SAFETY: una sola vez, con las tablas propias activas.
     if !unsafe { heap::init(&mut frames) } {
-        fail("sin memoria para el heap");
+        fail("out of memory for the heap");
     }
     let _ = writeln!(Serial, "NANO mem.reclaimed_kib={}", reclaimed / 1024);
     let _ = writeln!(Serial, "NANO mem.page_tables_kib={}", paging.bytes / 1024);
@@ -460,7 +460,7 @@ fn init_memory(
 /// Un marco conserva lo escrito y, una vez liberado, vuelve a entregarse.
 fn check_frames(frames: &mut FrameAllocator) {
     let Some(first) = frames.alloc() else {
-        fail("sin marcos libres");
+        fail("no free frames");
     };
     // SAFETY: marco libre y mapeado.
     let kept = unsafe {
@@ -473,7 +473,7 @@ fn check_frames(frames: &mut FrameAllocator) {
         && frames.alloc() == Some(first)
         && frames.free(first).is_ok();
     if !kept || !reused {
-        fail("el asignador de marcos no es coherente");
+        fail("the frame allocator is inconsistent");
     }
     let _ = writeln!(Serial, "NANO mem.frames=ok");
 }
@@ -487,14 +487,14 @@ fn check_heap() {
         // `black_box` impide que el compilador elimine las reservas.
         let (boxed, list) = (black_box(boxed), black_box(list));
         if heap::used_bytes() < before + 8008 {
-            fail("las reservas no pasan por el heap");
+            fail("allocations bypass the heap");
         }
         if *boxed != 0xA5 || list.iter().sum::<u64>() != 499_500 {
-            fail("el heap no conserva los datos");
+            fail("the heap does not keep data");
         }
     }
     if heap::used_bytes() != before {
-        fail("el heap pierde memoria");
+        fail("the heap leaks memory");
     }
     let _ = writeln!(Serial, "NANO heap=ok");
 }

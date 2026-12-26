@@ -1,59 +1,61 @@
-# Fase 9 — inferencia de IA
+# Phase 9 — AI inference
 
-## Entregado
+**English** · [Castellano](PHASE-9.es.md)
 
-- `nano-ai`: lector GGUF y modelos Llama en `f32`, en CPU. `no_std`, sin `unsafe`, sin reservas de memoria y sin dependencias; trae su propia exponencial, raíz, seno y coseno.
-- Tokenizador estilo SentencePiece y elección del token más probable (sin muestreo).
-- Llamada `MODEL_OPEN`: copia el modelo del medio de arranque a páginas de solo lectura de un único proceso (ABI versión 4).
-- Programa `storyteller` fuera del kernel y macromódulo `ai` (`logger` + `storyteller`). El instalador copia el modelo al disco.
+## Delivered
 
-## Modelo
+- `nano-ai`: GGUF reader and Llama models in `f32`, on CPU. `no_std`, without `unsafe`, memory allocations or dependencies; it brings its own exponential, square root, sine and cosine.
+- SentencePiece-style tokenizer and choice of the most likely token (no sampling).
+- `MODEL_OPEN` call: copies the model from the boot medium to read-only pages of a single process (ABI version 4).
+- `storyteller` program outside the kernel and `ai` macromodule (`logger` + `storyteller`). The installer copies the model to disk.
 
-No se distribuye con el código. Descarga [`stories260K.gguf`](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) (1 185 376 bytes) en `models/`. SHA-256: `270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d`. Su licencia no se ha comprobado.
+## Model
 
-Es un modelo diminuto que continúa cuentos en inglés. No responde preguntas.
+It is not distributed with the code. Download [`stories260K.gguf`](https://huggingface.co/ggml-org/models/tree/main/tinyllamas) (1,185,376 bytes) into `models/`. SHA-256: `270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d`. Its license has not been checked.
 
-## Uso
+It is a tiny model that continues stories in English. It does not answer questions.
+
+## Usage
 
 ```powershell
 cargo xtask ai
 ```
 
-## Pruebas ejecutadas (QEMU 11.1.0, q35, 256 MiB, TCG)
+## Tests run (QEMU 11.1.0, q35, 256 MiB, TCG)
 
-`cargo xtask test`: código de salida 0. `cargo clippy -- -D warnings` (host y UEFI): sin avisos.
+`cargo xtask test`: exit code 0. `cargo clippy -- -D warnings` (host and UEFI): no warnings.
 
-| Prueba | Comprueba |
+| Test | Checks |
 |---|---|
-| `nano-ai` (4) | GGUF mínimo, tokenizador, límites; archivos truncados o alterados sin pánico; el modelo real |
-| `ai::installs-with-its-model` | Instala el macromódulo y el modelo en un disco vacío |
-| `ai::same-story-as-the-host` | Desde ese disco, el texto es igual al que genera el host |
-| `ai::without-model` | Sin modelo, el programa lo dice y el arranque termina |
+| `nano-ai` (4) | Minimal GGUF, tokenizer, limits; truncated or altered files without panic; the real model |
+| `ai::installs-with-its-model` | Installs the macromodule and the model on an empty disk |
+| `ai::same-story-as-the-host` | From that disk, the text equals the one the host generates |
+| `ai::without-model` | Without a model, the program says so and the boot finishes |
 
-Sin el archivo del modelo, las pruebas que lo necesitan se omiten y lo indican. La salida no se ha comparado con otra implementación (llama.cpp).
+Without the model file, the tests that need it are skipped and say so. The output has not been compared with another implementation (llama.cpp).
 
-## Presupuesto medido
+## Measured budget
 
-| Concepto | Bytes |
+| Item | Bytes |
 |---|---|
-| Archivo del modelo | 1 185 376 |
-| Copias en RAM mientras genera (cargador y proceso) | 2 370 752 |
-| Memoria de trabajo usada, 80 posiciones | 107 856 |
-| Memoria de trabajo reservada en el programa | 196 608 |
-| Programa `storyteller` | 20 992 |
+| Model file | 1,185,376 |
+| Copies in RAM while generating (loader and process) | 2,370,752 |
+| Working memory used, 80 positions | 107,856 |
+| Working memory reserved in the program | 196,608 |
+| `storyteller` program | 20,992 |
 
-Las 80 posiciones tardan unos 0,7 s en TCG (`model.elapsed_ms` entre 700 y 740). No se ha medido en hardware ni con virtualización.
+The 80 positions take about 0.7 s on TCG (`model.elapsed_ms` between 700 and 740). Not measured on hardware or with virtualization.
 
-Sin IA: EFI 147 968 bytes (fase 8: 146 944), ISO 206 848, RAM libre 254 468 KiB (igual), `boot.kernel_us` mediana 56 795 (50 274–60 186). ISO idéntica tras `cargo clean` (SHA-256 `32ED638F…91C884`).
+Without AI: EFI 147,968 bytes (phase 8: 146,944), ISO 206,848, free RAM 254,468 KiB (same), `boot.kernel_us` median 56,795 (50,274–60,186). Identical ISO after `cargo clean` (SHA-256 `32ED638F…91C884`).
 
-## Cambios que afectan a todo
+## Changes that affect everything
 
-- La pila de cada proceso pasa de 16 a 32 KiB.
-- El proceso que abre el modelo puede usar 60 s de CPU en vez de 1 s.
+- Each process's stack goes from 16 to 32 KiB.
+- The process that opens the model may use 60 s of CPU instead of 1 s.
 
-## Límites
+## Limits
 
-- El principio del cuento es fijo: no hay entrada de texto.
-- Solo Llama en `f32`, hasta 8 capas; sin pesos cuantizados.
-- El cargador UEFI rechaza archivos de más de 4 MiB y el volumen FAT12 ronda los 2 MiB: un modelo mayor exige leerlo desde disco.
-- El modelo no va firmado, a diferencia de los paquetes.
+- The start of the story is fixed: there is no text input.
+- Llama in `f32` only, up to 8 layers; no quantized weights.
+- The UEFI loader rejects files over 4 MiB and the FAT12 volume is around 2 MiB: a larger model requires reading it from disk.
+- The model is not signed, unlike packages.
