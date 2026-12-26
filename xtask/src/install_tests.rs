@@ -13,14 +13,16 @@ pub fn blank_disk(name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// El disco tras un adaptador virtio, AHCI (el de q35) o NVMe.
-fn drive(disk: &Path, device: &str) -> [String; 4] {
-    [
+/// El disco tras AHCI (el de q35), NVMe o SDHCI; `devices` van separados por espacios.
+fn drive(disk: &Path, devices: &str) -> Vec<String> {
+    let mut args = vec![
         "-drive".into(),
         format!("file={},format=raw,if=none,id=d0", disk.display()),
-        "-device".into(),
-        device.into(),
-    ]
+    ];
+    for device in devices.split_whitespace() {
+        args.extend(["-device".into(), device.into()]);
+    }
+    args
 }
 
 /// Instala y arranca de cada tipo de disco con su controlador de paquete.
@@ -28,19 +30,42 @@ fn controllers(installer: &Path) -> Result<(), String> {
     for (name, module, device) in [
         ("ahci", "ahci", "ide-hd,drive=d0,bus=ide.0"),
         ("nvme", "nvme", "nvme,drive=d0,serial=nano"),
+        ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
+        ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
     ] {
         let disk = blank_disk(&format!("disk-{name}.img"))?;
         let args = drive(&disk, device);
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let loaded = format!("NANO module.{module}=active devices=1 source=package");
-        for (step, iso, wanted) in [
-            ("installs", Some(installer), "NANO install=ok disk=0"),
-            ("boots", None, "name=client eco correcto"),
-        ] {
-            let run = qemu::headless(iso, &extra, TIMEOUT)?;
-            expect(&run, QEMU_SUCCESS, &[&loaded, wanted, "NANO READY"])
-                .map_err(|e| format!("{name}: {e}"))?;
-            println!("ok install::{step}-on-{name}");
+        let installed = [&loaded, "NANO install=ok disk=0", "NANO READY"];
+        let run = qemu::headless(Some(installer), &extra, TIMEOUT)?;
+        expect(&run, QEMU_SUCCESS, &installed).map_err(|e| format!("{name}: {e}"))?;
+        println!("ok install::installs-on-{name}");
+        // El firmware de QEMU no arranca de SD ni eMMC: ahí se comprueba que el
+        // controlador relee la tabla, y lo escrito arrancando la imagen como virtio.
+        let (step, iso, args, wanted) = if module == "sdhci" {
+            let skipped = "NANO install.skipped disk=0 NotEmpty";
+            (
+                "rereads",
+                Some(installer),
+                args,
+                [&loaded, skipped, "NANO READY"],
+            )
+        } else {
+            let echoed = "name=client eco correcto";
+            ("boots", None, args, [&loaded, echoed, "NANO READY"])
+        };
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let run = qemu::headless(iso, &extra, TIMEOUT)?;
+        expect(&run, QEMU_SUCCESS, &wanted).map_err(|e| format!("{name}: {e}"))?;
+        println!("ok install::{step}-on-{name}");
+        if module == "sdhci" {
+            boot(
+                &format!("boots-what-{name}-wrote"),
+                None,
+                Some((&disk, "")),
+                &["name=client eco correcto"],
+            )?;
         }
     }
     Ok(())

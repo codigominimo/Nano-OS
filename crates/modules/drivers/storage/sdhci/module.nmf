@@ -1,0 +1,8 @@
+[module]
+name = sdhci
+version = 1.0.0
+kind = driver
+arch = x86_64
+abi = 2
+delivery = package
+class = 08.05.00 08.05.01

@@ -80,6 +80,7 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento
 | `virtio-blk` | discos de máquinas virtuales | QEMU |
 | `ahci` | discos SATA | QEMU |
 | `nvme` | SSD NVMe (primer espacio de nombres, bloques de 512 bytes) | QEMU |
+| `sdhci` | tarjetas SD y eMMC en controladores SDHCI (primera ranura; el arranque desde ellas depende del firmware) | QEMU |
 
 Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
 
@@ -105,7 +106,7 @@ Solo ve lo conectado al encender y **directamente a un puerto**: no hay concentr
 
 - **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- No hay Wi-Fi ni adaptadores de red USB. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe.
+- No hay Wi-Fi ni adaptadores de red USB. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI y no funcionan.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
