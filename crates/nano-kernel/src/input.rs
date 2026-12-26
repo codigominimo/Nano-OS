@@ -1,4 +1,4 @@
-//! Teclado y ratón PS/2: bytes a eventos, y la cola que los guarda.
+//! Teclado y ratón (PS/2 y USB): bytes a eventos, y la cola que los guarda.
 
 use alloc::collections::VecDeque;
 use nano_abi::input::Event;
@@ -57,6 +57,48 @@ impl Decoder {
     }
 }
 
+/// Signos de los usos HID `0x04..=0x38`, distribución estadounidense.
+const USAGES: &[u8; 53] = b"abcdefghijklmnopqrstuvwxyz1234567890\n\x1B\x08\t -=[]\\\0;'`,./";
+
+/// Informes del protocolo de arranque HID.
+#[derive(Default)]
+pub struct Hid {
+    /// Teclas del informe anterior: una tecla mantenida no se repite.
+    held: [u8; 6],
+}
+
+impl Hid {
+    /// Informe de teclado: modificadores, reservado y seis usos.
+    pub fn keyboard(&mut self, report: &[u8], mut event: impl FnMut(Event)) {
+        let Some(keys) = report.get(2..8) else {
+            return;
+        };
+        // Demasiadas teclas a la vez: el informe no dice cuáles.
+        if keys.contains(&1) {
+            return;
+        }
+        for &usage in keys.iter().filter(|u| !self.held.contains(u)) {
+            let key = usage
+                .checked_sub(4)
+                .and_then(|i| USAGES.get(usize::from(i)));
+            if let Some(&key) = key.filter(|&&k| k != 0) {
+                event(Event::Key(key));
+            }
+        }
+        self.held.copy_from_slice(keys);
+    }
+
+    /// Informe de ratón: botones y desplazamientos, con «y» hacia abajo.
+    pub fn mouse(report: &[u8]) -> Option<Event> {
+        let &[buttons, dx, dy] = report.first_chunk()?;
+        Some(Event::Mouse {
+            dx: i16::from(dx as i8),
+            dy: i16::from(dy as i8),
+            buttons: buttons & 0x07,
+        })
+    }
+}
+
 /// Cola acotada. Los movimientos seguidos se suman, pero nunca sobre el evento
 /// en que cambian los botones: la pulsación ocurre donde estaba el cursor.
 pub struct Queue {
@@ -111,6 +153,32 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hid_reports_become_events_once() {
+        let mut hid = Hid::default();
+        let mut keys = alloc::vec::Vec::new();
+        for report in [
+            [0, 0, 0x04, 0, 0, 0, 0, 0],
+            [0, 0, 0x04, 0x28, 0, 0, 0, 0],
+            [0, 0, 1, 1, 1, 1, 1, 1],
+            [0; 8],
+            [0, 0, 0x04, 0xE0, 0x32, 0, 0, 0],
+        ] {
+            hid.keyboard(&report, |e| keys.push(e));
+        }
+        let typed = (*b"a\na").map(Event::Key);
+        assert_eq!(keys, typed);
+        assert_eq!(
+            Hid::mouse(&[1, 0xFF, 2, 0]),
+            Some(Event::Mouse {
+                dx: -1,
+                dy: 2,
+                buttons: 1
+            })
+        );
+        assert_eq!(Hid::mouse(&[1]), None);
+    }
 
     #[test]
     fn decodes_keys() {

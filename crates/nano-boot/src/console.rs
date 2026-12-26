@@ -1,7 +1,8 @@
 //! Consola del instalador: escribe en el puerto serie y en la pantalla del
-//! firmware, y lee líneas del puerto serie o del teclado PS/2.
+//! firmware, y lee líneas del puerto serie o de un teclado PS/2 o USB.
 
 use crate::cpu::{inb, rdtsc};
+use crate::modules::usb_input;
 use crate::serial::{self, Serial};
 use crate::uefi::Display;
 use alloc::string::String;
@@ -112,7 +113,13 @@ impl Console {
         {
             return Some(key);
         }
-        None
+        let mut typed = None;
+        usb_input::poll(|event| {
+            if let Event::Key(key) = event {
+                typed.get_or_insert(key);
+            }
+        });
+        typed
     }
 
     /// Espera una línea, mostrando lo que se escribe.

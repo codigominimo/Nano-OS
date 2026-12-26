@@ -5,6 +5,7 @@
 //! proceso es sustituir el [`Frame`] de la interrupción y el CR3.
 
 use crate::cpu::Frame;
+use crate::modules::usb_input;
 use crate::paging::{Paging, Physical, Walk};
 use crate::serial::Serial;
 use crate::uefi::Display;
@@ -319,6 +320,7 @@ impl Runtime {
         }
         if let Some(pid) = self.viewer {
             ps2::poll(&mut self.decoder, &mut self.events);
+            usb_input::poll(|event| self.events.push(event));
             if !self.events.is_empty() {
                 self.scheduler.wake(pid);
             }

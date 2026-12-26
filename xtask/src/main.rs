@@ -480,7 +480,7 @@ fn inventory() -> Result<(), String> {
             &[],
             1,
             &Q35,
-            &["NANO modules installed=5 loaded=0 active=0"],
+            &["NANO modules installed=6 loaded=0 active=0"],
         ),
         (
             "q35-extra",
@@ -490,7 +490,7 @@ fn inventory() -> Result<(), String> {
             &[
                 "NANO module.virtio-pci=active",
                 "NANO module.virtio-rng=active devices=2",
-                "NANO modules installed=5 loaded=2 active=2",
+                "NANO modules installed=6 loaded=2 active=2",
             ],
         ),
         (
@@ -501,7 +501,7 @@ fn inventory() -> Result<(), String> {
             &[
                 "NANO module.virtio-rng=failed Start(\"sin interfaz virtio moderna\")",
                 "NANO hw.unclaimed 00:04.0 1af4:1005",
-                "NANO modules installed=5 loaded=2 active=1",
+                "NANO modules installed=6 loaded=2 active=1",
             ],
         ),
     ];

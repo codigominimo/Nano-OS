@@ -85,7 +85,7 @@ Ninguno se ha probado en hardware real. En un equipo con disco, el instalador es
 
 ## Qué incluye la ISO base
 
-Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red Intel y Realtek, consola (serie y pantalla), teclado PS/2, detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
+Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red Intel y Realtek, teclado y ratón USB (xHCI) y PS/2, consola (serie y pantalla), detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
 
 | Red en la ISO | Tarjetas | Probado en |
 | --- | --- | --- |
@@ -95,11 +95,17 @@ Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red
 
 Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han probado**: QEMU no las emula. Con varias tarjetas se usa la primera que consigue dirección; sin cable, cada una retrasa el arranque unos segundos.
 
+## Teclado y ratón USB
+
+`usb-input` maneja el controlador xHCI (USB 2 y 3) y los teclados y ratones con protocolo de arranque. Probado en QEMU, no en hardware real.
+
+Solo ve lo conectado al encender y **directamente a un puerto**: no hay concentradores (incluidos los de algunos monitores, teclados o cajas) ni conexión en caliente. La distribución del teclado es la estadounidense, sin mayúsculas.
+
 ## Lo que todavía no hace
 
 - **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- No hay Wi-Fi ni adaptadores de red USB, y el teclado y el ratón USB aún no funcionan. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe.
+- No hay Wi-Fi ni adaptadores de red USB. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.

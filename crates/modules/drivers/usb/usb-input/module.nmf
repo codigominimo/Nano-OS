@@ -1,0 +1,6 @@
+[module]
+name = usb-input
+version = 1.0.0
+kind = driver
+arch = x86_64
+class = 0c.03.30

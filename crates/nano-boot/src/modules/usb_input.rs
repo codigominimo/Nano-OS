@@ -1,0 +1,599 @@
+//! Teclados y ratones USB tras un controlador xHCI, por sondeo y con el
+//! protocolo de arranque HID. Solo los conectados al encender y directamente a
+//! un puerto: no hay concentradores ni conexión en caliente.
+
+use super::Platform;
+use super::card::{Registers, settle};
+use crate::Exclusive;
+use crate::serial::Serial;
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::fmt::Write;
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{Ordering, fence};
+use nano_abi::input::Event;
+use nano_kernel::input::Hid;
+use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
+use nano_kernel::pci;
+
+const INPUT: Capability = Capability {
+    name: "input",
+    version: 1,
+};
+
+pub static MANIFEST: Manifest = Manifest {
+    name: "usb-input",
+    version: Version(1, 0, 0),
+    archs: &[Arch::X86_64],
+    kind: Kind::Driver,
+    activation: Activation::OnHardware,
+    provides: &[INPUT],
+    requires: &[],
+    depends: &[],
+    conflicts: &[],
+    hardware: &[],
+    classes: &[(0x0C, 0x03, 0x30)],
+    ram_kib: 128,
+};
+
+// Registros operativos.
+const COMMAND: u64 = 0x00;
+const STATUS: u64 = 0x04;
+const COMMAND_RING: u64 = 0x18;
+const CONTEXTS: u64 = 0x30;
+const CONFIG: u64 = 0x38;
+const PORTS: u64 = 0x400;
+
+const CONNECTED: u32 = 1;
+const ENABLED: u32 = 1 << 1;
+const RESET: u32 = 1 << 4;
+const POWER: u32 = 1 << 9;
+const RESET_CHANGE: u32 = 1 << 21;
+/// Bits que actúan al escribir un uno: hay que escribirlos a cero.
+const ACTIONS: u32 = ENABLED | 0x7F << 17 | 1 << 16;
+
+// Tipos de TRB.
+const NORMAL: u32 = 1;
+const SETUP: u32 = 2;
+const DATA: u32 = 3;
+const STATUS_STAGE: u32 = 4;
+const LINK: u32 = 6;
+const ENABLE_SLOT: u32 = 9;
+const ADDRESS_DEVICE: u32 = 11;
+const CONFIGURE_ENDPOINT: u32 = 12;
+const EVALUATE_CONTEXT: u32 = 13;
+const TRANSFER_EVENT: u32 = 32;
+const COMMAND_EVENT: u32 = 33;
+
+const TRBS: usize = 256;
+const SUCCESS: u32 = 1;
+const SHORT_PACKET: u32 = 13;
+
+static CONTROLLERS: Exclusive<Vec<Controller>> = Exclusive(UnsafeCell::new(Vec::new()));
+
+/// Recoge lo que hayan enviado los teclados y ratones.
+pub fn poll(mut event: impl FnMut(Event)) {
+    // SAFETY: un solo procesador y el kernel no se interrumpe a sí mismo.
+    for controller in unsafe { &mut *CONTROLLERS.0.get() } {
+        controller.collect();
+        controller.pending.drain(..).for_each(&mut event);
+    }
+}
+
+fn page(platform: &mut Platform) -> Result<u64, &'static str> {
+    let frame = platform.frames.alloc().ok_or("sin memoria para USB")?;
+    // SAFETY: marco libre recién reservado y mapeado en identidad.
+    unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
+    Ok(frame)
+}
+
+fn set(at: u64, value: u32) {
+    // SAFETY: dentro de un marco propio del controlador USB.
+    unsafe { write_volatile(at as *mut u32, value) }
+}
+
+fn set64(at: u64, value: u64) {
+    set(at, value as u32);
+    set(at + 4, (value >> 32) as u32);
+}
+
+fn get(at: u64) -> u32 {
+    // SAFETY: como en `set`.
+    unsafe { read_volatile(at as *const u32) }
+}
+
+/// Anillo en el que produce el kernel; el último TRB enlaza con el primero.
+struct Ring {
+    base: u64,
+    next: usize,
+    cycle: u32,
+}
+
+impl Ring {
+    fn new(platform: &mut Platform) -> Result<Self, &'static str> {
+        let base = page(platform)?;
+        set64(base + (TRBS as u64 - 1) * 16, base);
+        Ok(Self {
+            base,
+            next: 0,
+            cycle: 1,
+        })
+    }
+
+    fn push(&mut self, parameter: u64, status: u32, control: u32) {
+        let at = self.base + self.next as u64 * 16;
+        set64(at, parameter);
+        set(at + 8, status);
+        fence(Ordering::SeqCst);
+        set(at + 12, control | self.cycle);
+        self.next += 1;
+        if self.next == TRBS - 1 {
+            // Enlace: volver al principio y cambiar de ciclo.
+            set(
+                self.base + self.next as u64 * 16 + 12,
+                LINK << 10 | 2 | self.cycle,
+            );
+            (self.next, self.cycle) = (0, self.cycle ^ 1);
+        }
+        fence(Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Protocol {
+    Keyboard,
+    Mouse,
+}
+
+/// El punto de acceso de interrupción de una interfaz HID.
+struct Endpoint {
+    slot: u32,
+    /// Índice de contexto del punto de acceso.
+    dci: u32,
+    ring: Ring,
+    buffer: u64,
+    packet: u16,
+    interval: u8,
+    interface: u8,
+    protocol: Protocol,
+    hid: Hid,
+}
+
+struct Controller {
+    registers: Registers,
+    operational: u64,
+    runtime: u64,
+    doorbells: u64,
+    /// Bytes de cada contexto.
+    context: u64,
+    contexts: u64,
+    command: Ring,
+    events: u64,
+    next_event: usize,
+    cycle: u32,
+    endpoints: Vec<Endpoint>,
+    pending: VecDeque<Event>,
+    tsc_khz: u64,
+}
+
+struct Completion {
+    kind: u32,
+    code: u32,
+    slot: u32,
+    dci: u32,
+}
+
+impl Controller {
+    fn read(&self, register: u64) -> u32 {
+        self.registers.read32(self.operational + register)
+    }
+
+    fn write(&self, register: u64, value: u32) {
+        self.registers.write32(self.operational + register, value);
+    }
+
+    fn event(&mut self) -> Option<Completion> {
+        let at = self.events + self.next_event as u64 * 16;
+        let control = get(at + 12);
+        if control & 1 != self.cycle {
+            return None;
+        }
+        fence(Ordering::SeqCst);
+        let completion = Completion {
+            kind: control >> 10 & 0x3F,
+            code: get(at + 8) >> 24,
+            slot: control >> 24,
+            dci: control >> 16 & 0x1F,
+        };
+        let residual = get(at + 8) & 0xFF_FFFF;
+        self.next_event += 1;
+        if self.next_event == TRBS {
+            (self.next_event, self.cycle) = (0, self.cycle ^ 1);
+        }
+        let dequeue = self.events + self.next_event as u64 * 16;
+        self.registers
+            .write64(self.runtime + 0x38, dequeue | 1 << 3);
+        if completion.kind == TRANSFER_EVENT {
+            self.report(&completion, residual);
+        }
+        Some(completion)
+    }
+
+    /// Si el evento es de un teclado o ratón, lo traduce y vuelve a pedir.
+    fn report(&mut self, completion: &Completion, residual: u32) {
+        let found = self
+            .endpoints
+            .iter_mut()
+            .find(|e| e.slot == completion.slot && e.dci == completion.dci);
+        let Some(endpoint) = found else {
+            return;
+        };
+        if completion.code != SUCCESS && completion.code != SHORT_PACKET {
+            return;
+        }
+        let length = u32::from(endpoint.packet).saturating_sub(residual) as usize;
+        // SAFETY: marco propio que el controlador acaba de devolver.
+        let report =
+            unsafe { core::slice::from_raw_parts(endpoint.buffer as *const u8, length.min(64)) };
+        let pending = &mut self.pending;
+        let mut push = |event| {
+            if pending.len() < 64 {
+                pending.push_back(event);
+            }
+        };
+        match endpoint.protocol {
+            Protocol::Keyboard => endpoint.hid.keyboard(report, push),
+            Protocol::Mouse => {
+                if let Some(event) = Hid::mouse(report) {
+                    push(event);
+                }
+            }
+        }
+        let packet = u32::from(endpoint.packet);
+        // Aviso al terminar, también si llega menos.
+        endpoint
+            .ring
+            .push(endpoint.buffer, packet, NORMAL << 10 | 1 << 5 | 1 << 2);
+        self.registers
+            .write32(self.doorbells + u64::from(endpoint.slot) * 4, endpoint.dci);
+    }
+
+    fn collect(&mut self) {
+        for _ in 0..TRBS {
+            if self.event().is_none() {
+                break;
+            }
+        }
+    }
+
+    fn wait(&mut self, kind: u32) -> Result<Completion, &'static str> {
+        let mut found = None;
+        let tsc_khz = self.tsc_khz;
+        settle(tsc_khz, 500, || {
+            found = self.event().filter(|e| e.kind == kind);
+            found.is_some()
+        });
+        found.ok_or("el controlador USB no responde")
+    }
+
+    fn order(&mut self, parameter: u64, control: u32) -> Result<u32, &'static str> {
+        self.command.push(parameter, 0, control);
+        self.registers.write32(self.doorbells, 0);
+        let done = self.wait(COMMAND_EVENT)?;
+        (done.code == SUCCESS)
+            .then_some(done.slot)
+            .ok_or("orden USB rechazada")
+    }
+
+    /// Transferencia de control por el punto de acceso 0; si `length` no es
+    /// cero, los datos llegan a `buffer`.
+    fn control(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        request: [u8; 4],
+        index: u16,
+        buffer: u64,
+        length: u16,
+    ) -> Result<(), &'static str> {
+        let [kind, code, low, high] = request;
+        let setup = u64::from(u32::from_le_bytes([kind, code, low, high]))
+            | u64::from(index) << 32
+            | u64::from(length) << 48;
+        let direction = if length == 0 { 0 } else { 3 };
+        ring.push(setup, 8, SETUP << 10 | 1 << 6 | direction << 16);
+        if length != 0 {
+            ring.push(buffer, u32::from(length), DATA << 10 | 1 << 16);
+        }
+        let back = u32::from(length == 0) << 16;
+        ring.push(0, 0, STATUS_STAGE << 10 | 1 << 5 | back);
+        self.registers
+            .write32(self.doorbells + u64::from(slot) * 4, 1);
+        loop {
+            let done = self.wait(TRANSFER_EVENT)?;
+            if done.slot == slot && done.dci == 1 {
+                return (done.code == SUCCESS || done.code == SHORT_PACKET)
+                    .then_some(())
+                    .ok_or("transferencia USB fallida");
+            }
+        }
+    }
+
+    /// Reinicia el puerto y devuelve la velocidad de lo que hay conectado.
+    fn reset(&self, port: u32) -> Option<u32> {
+        let register = PORTS + u64::from(port) * 0x10;
+        let state = self.read(register);
+        if state & CONNECTED == 0 {
+            return None;
+        }
+        self.write(register, state & !ACTIONS | RESET);
+        settle(self.tsc_khz, 500, || {
+            self.read(register) & RESET_CHANGE != 0
+        });
+        self.write(register, self.read(register) & !ACTIONS | RESET_CHANGE);
+        settle(self.tsc_khz, 100, || self.read(register) & ENABLED != 0);
+        let state = self.read(register);
+        (state & ENABLED != 0).then_some(state >> 10 & 0xF)
+    }
+
+    /// Da dirección al dispositivo de `port` y prepara sus teclados y ratones.
+    fn attach(
+        &mut self,
+        platform: &mut Platform,
+        port: u32,
+        speed: u32,
+    ) -> Result<(), &'static str> {
+        let slot = self.order(0, ENABLE_SLOT << 10)?;
+        let device = page(platform)?;
+        set64(self.contexts + u64::from(slot) * 8, device);
+        let input = page(platform)?;
+        let size = self.context;
+        let (slot_context, first) = (input + size, input + 2 * size);
+        let mut ring = Ring::new(platform)?;
+        // Velocidades: 1 completa, 2 baja, 3 alta, 4 o más super.
+        let mut packet = match speed {
+            1 | 2 => 8,
+            3 => 64,
+            _ => 512,
+        };
+        let entries = |last: u32| speed << 20 | last << 27;
+        let endpoint0 = |packet: u32| 3 << 1 | 4 << 3 | packet << 16;
+        set(input + 4, 0b11);
+        set(slot_context, entries(1));
+        set(slot_context + 4, (port + 1) << 16);
+        set(first + 4, endpoint0(packet));
+        set64(first + 8, ring.base | 1);
+        set(first + 16, 8);
+        self.order(input, ADDRESS_DEVICE << 10 | slot << 24)?;
+
+        let data = page(platform)?;
+        let byte = |at: u64| {
+            // SAFETY: `at < 4096`, dentro del marco de datos.
+            unsafe { read_volatile((data + at) as *const u8) }
+        };
+        let device_descriptor = [0x80, 6, 0, 1];
+        self.control(slot, &mut ring, device_descriptor, 0, data, 8)?;
+        // A velocidad completa, el tamaño real se sabe al leerlo.
+        if speed == 1 && u32::from(byte(7)) != packet {
+            packet = u32::from(byte(7));
+            set(input + 4, 0b10);
+            set(first + 4, endpoint0(packet));
+            self.order(input, EVALUATE_CONTEXT << 10 | slot << 24)?;
+        }
+        let configuration = [0x80, 6, 0, 2];
+        self.control(slot, &mut ring, configuration, 0, data, 9)?;
+        let total = u16::from_le_bytes([byte(2), byte(3)]).min(4096);
+        self.control(slot, &mut ring, configuration, 0, data, total)?;
+
+        // Interfaces HID de arranque y sus puntos de interrupción.
+        let mut found: Vec<Endpoint> = Vec::new();
+        let (mut at, mut interface) = (0, None);
+        while at + 2 <= u64::from(total) && byte(at) >= 2 {
+            match byte(at + 1) {
+                4 => {
+                    let protocol = match [byte(at + 5), byte(at + 6), byte(at + 7)] {
+                        [3, 1, 1] => Some(Protocol::Keyboard),
+                        [3, 1, 2] => Some(Protocol::Mouse),
+                        _ => None,
+                    };
+                    interface = protocol.map(|p| (byte(at + 2), p));
+                }
+                5 if byte(at + 2) & 0x80 != 0 && byte(at + 3) & 3 == 3 => {
+                    if let Some((number, protocol)) = interface.take() {
+                        found.push(Endpoint {
+                            slot,
+                            dci: u32::from(byte(at + 2) & 0xF) * 2 + 1,
+                            ring: Ring::new(platform)?,
+                            buffer: page(platform)?,
+                            packet: u16::from_le_bytes([byte(at + 4), byte(at + 5)]) & 0x7FF,
+                            interval: byte(at + 6),
+                            interface: number,
+                            protocol,
+                            hid: Hid::default(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+            at += u64::from(byte(at));
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+        self.control(slot, &mut ring, [0, 9, byte(5), 0], 0, 0, 0)?;
+
+        let mut flags = 1;
+        let mut last = 1;
+        for endpoint in &found {
+            flags |= 1 << endpoint.dci;
+            last = last.max(endpoint.dci);
+            let context = input + u64::from(endpoint.dci + 1) * size;
+            // El intervalo se expresa como potencia de dos de 125 µs.
+            let interval = if speed >= 3 {
+                u32::from(endpoint.interval.clamp(1, 16)) - 1
+            } else {
+                (u32::from(endpoint.interval.max(1)) * 8)
+                    .ilog2()
+                    .clamp(3, 10)
+            };
+            let packet = u32::from(endpoint.packet);
+            set(context, interval << 16);
+            set(context + 4, 3 << 1 | 7 << 3 | packet << 16);
+            set64(context + 8, endpoint.ring.base | 1);
+            set(context + 16, packet | packet << 16);
+        }
+        set(input + 4, flags);
+        set(slot_context, entries(last));
+        self.order(input, CONFIGURE_ENDPOINT << 10 | slot << 24)?;
+
+        for mut endpoint in found {
+            // Protocolo de arranque: informes de forma conocida.
+            let boot = [0x21, 0x0B, 0, 0];
+            let interface = u16::from(endpoint.interface);
+            self.control(slot, &mut ring, boot, interface, 0, 0)?;
+            let kind = match endpoint.protocol {
+                Protocol::Keyboard => "keyboard",
+                Protocol::Mouse => "mouse",
+            };
+            let _ = writeln!(Serial, "NANO usb.hid={kind} port={}", port + 1);
+            let packet = u32::from(endpoint.packet);
+            endpoint
+                .ring
+                .push(endpoint.buffer, packet, NORMAL << 10 | 1 << 5 | 1 << 2);
+            let dci = endpoint.dci;
+            self.endpoints.push(endpoint);
+            self.registers
+                .write32(self.doorbells + u64::from(slot) * 4, dci);
+        }
+        Ok(())
+    }
+}
+
+/// Pide el controlador al firmware, que puede estar usándolo.
+fn take_over(registers: Registers, mut at: u64, tsc_khz: u64) {
+    for _ in 0..64 {
+        if at == 0 || at >= 0x1_0000 {
+            return;
+        }
+        let header = registers.read32(at);
+        if header & 0xFF == 1 {
+            registers.write32(at, header | 1 << 24);
+            settle(tsc_khz, 1000, || registers.read32(at) & 1 << 16 == 0);
+            // Sin interrupciones de gestión del sistema.
+            let control = registers.read32(at + 4);
+            registers.write32(at + 4, control & 0x000E_1FEE | 0xE000_0000);
+            return;
+        }
+        let next = u64::from(header >> 8 & 0xFF) * 4;
+        at = if next == 0 { 0 } else { at + next };
+    }
+}
+
+fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'static str> {
+    let registers = Registers::open(platform, device, 0, 0x1_0000)?;
+    let tsc_khz = platform.tsc_khz;
+    let structure = registers.read32(0x04);
+    let scratch = registers.read32(0x08);
+    let capabilities = registers.read32(0x10);
+    take_over(registers, u64::from(capabilities >> 16) * 4, tsc_khz);
+
+    let operational = u64::from(registers.read8(0x00));
+    let slots = (structure & 0xFF).min(16);
+    let ports = structure >> 24;
+    let halted = || registers.read32(operational + STATUS) & 1 != 0;
+    registers.write32(operational + COMMAND, 0);
+    if !settle(tsc_khz, 100, halted) {
+        return Err("el controlador USB no se detiene");
+    }
+    registers.write32(operational + COMMAND, 2);
+    let ready = || {
+        registers.read32(operational + COMMAND) & 2 == 0
+            && registers.read32(operational + STATUS) & 1 << 11 == 0
+    };
+    if !settle(tsc_khz, 1000, ready) {
+        return Err("el controlador USB no termina de reiniciarse");
+    }
+
+    let contexts = page(platform)?;
+    let buffers = (scratch >> 21 & 0x1F) << 5 | scratch >> 27;
+    if buffers > 0 {
+        let array = page(platform)?;
+        for index in 0..u64::from(buffers.min(512)) {
+            set64(array + index * 8, page(platform)?);
+        }
+        set64(contexts, array);
+    }
+    let command = Ring::new(platform)?;
+    let events = page(platform)?;
+    let table = page(platform)?;
+    set64(table, events);
+    set(table + 8, TRBS as u32);
+
+    let mut controller = Controller {
+        registers,
+        operational,
+        runtime: u64::from(registers.read32(0x18) & !0x1F),
+        doorbells: u64::from(registers.read32(0x14) & !0x3),
+        context: if capabilities & 4 != 0 { 64 } else { 32 },
+        contexts,
+        command,
+        events,
+        next_event: 0,
+        cycle: 1,
+        endpoints: Vec::new(),
+        // Reservada ya: no debe crecer con procesos en marcha.
+        pending: VecDeque::with_capacity(64),
+        tsc_khz,
+    };
+    controller.write(CONFIG, slots);
+    registers.write64(operational + CONTEXTS, contexts);
+    registers.write64(operational + COMMAND_RING, controller.command.base | 1);
+    let interrupter = controller.runtime + 0x20;
+    registers.write32(interrupter + 0x08, 1);
+    registers.write64(interrupter + 0x18, events);
+    registers.write64(interrupter + 0x10, table);
+    controller.write(COMMAND, 1);
+
+    for port in 0..ports {
+        let register = PORTS + u64::from(port) * 0x10;
+        let state = controller.read(register);
+        if state & POWER == 0 {
+            controller.write(register, state & !ACTIONS | POWER);
+        }
+    }
+    // Tiempo para que los dispositivos aparezcan tras el reinicio.
+    settle(tsc_khz, 200, || false);
+    for port in 0..ports {
+        let Some(speed) = controller.reset(port) else {
+            continue;
+        };
+        // Un dispositivo que falle no impide usar los demás.
+        if let Err(reason) = controller.attach(platform, port, speed) {
+            let _ = writeln!(Serial, "NANO usb.failed port={} {reason}", port + 1);
+        }
+    }
+    Ok(controller)
+}
+
+struct Driver;
+
+pub fn load<'a>() -> Box<dyn Module<Platform<'a>>> {
+    Box::new(Driver)
+}
+
+impl<'a> Module<Platform<'a>> for Driver {
+    fn start(
+        &mut self,
+        platform: &mut Platform<'a>,
+        devices: &[pci::Device],
+    ) -> Result<(), &'static str> {
+        for &device in devices {
+            let controller = open(platform, device)?;
+            // SAFETY: un solo procesador y nadie sondea durante el arranque.
+            unsafe { &mut *CONTROLLERS.0.get() }.push(controller);
+        }
+        Ok(())
+    }
+}

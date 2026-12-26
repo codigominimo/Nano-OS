@@ -3,7 +3,8 @@
 
 use crate::install_tests::{blank_disk, disk_args};
 use crate::net_tests::free_port;
-use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, png, qemu, root};
+use crate::setup_tests::{NETWORK, host, medium};
+use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, png, qemu, repo, root};
 use nano_abi::input::Event;
 use nano_gui::{Desktop, ESCAPE, TITLE_HEIGHT, WINDOW_WIDTH};
 use std::fs;
@@ -217,31 +218,86 @@ pub fn run() -> Result<(), String> {
     expect(&run, QEMU_SUCCESS, &["NANO install=ok disk=0"])?;
     println!("ok gui::installs-the-desktop");
 
+    // Primero con el teclado y el ratón PS/2 y después con los USB.
+    let usb = [
+        "-device",
+        "qemu-xhci",
+        "-device",
+        "usb-kbd",
+        "-device",
+        "usb-mouse",
+    ];
+    for (name, devices, loaded) in [
+        ("window-keyboard-and-mouse", &[][..], "NANO modules"),
+        ("usb-keyboard-and-mouse", &usb[..], "NANO usb.hid=mouse"),
+    ] {
+        let port = free_port()?;
+        let monitor = [
+            "-chardev".into(),
+            format!("socket,id=mon0,host=127.0.0.1,port={port},server=on,wait=off"),
+            "-mon".into(),
+            "chardev=mon0".into(),
+        ];
+        let args = [&args[..], &monitor].concat();
+        let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        extra.extend(devices);
+        qemu::serve(
+            None,
+            &extra,
+            "escritorio listo",
+            &[
+                loaded,
+                "logger escritorio abierto",
+                "name=desktop texto hola",
+                "name=desktop ventana movida ",
+                "name=desktop ventana cerrada",
+                "name=desktop escritorio cerrado",
+                "NANO processes.leaked_bytes=0",
+                "NANO READY",
+            ],
+            TIMEOUT,
+            || drive(port),
+        )?;
+        println!("ok gui::{name}");
+    }
+    usb_installer()
+}
+
+/// El instalador se contesta desde un teclado USB, sin usar el puerto serie.
+fn usb_installer() -> Result<(), String> {
+    let log = repo::Log::default();
+    let repository = repo::serve(repo::generate()?, 0, log)?;
+    let iso = medium("nano-setup-test", host(repository), None)?;
+    let disk = blank_disk("disk-usb.img")?;
     let port = free_port()?;
-    let monitor = [
+    let mut args: Vec<String> = disk_args(&disk, "").into();
+    args.extend([
         "-chardev".into(),
         format!("socket,id=mon0,host=127.0.0.1,port={port},server=on,wait=off"),
         "-mon".into(),
         "chardev=mon0".into(),
-    ];
-    let args = [&args[..], &monitor].concat();
-    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    ]);
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(NETWORK);
+    extra.extend(["-device", "qemu-xhci", "-device", "usb-kbd"]);
+    // La pregunta no acaba en salto de línea: se espera la línea anterior.
     qemu::serve(
-        None,
+        Some(&iso),
         &extra,
-        "escritorio listo",
-        &[
-            "logger escritorio abierto",
-            "name=desktop texto hola",
-            "name=desktop ventana movida ",
-            "name=desktop ventana cerrada",
-            "name=desktop escritorio cerrado",
-            "NANO processes.leaked_bytes=0",
-            "NANO READY",
-        ],
+        "NANO usb.hid=keyboard",
+        &["Disco de destino"],
         TIMEOUT,
-        || drive(port),
+        || {
+            let mut monitor = Monitor::connect(port)?;
+            thread::sleep(Duration::from_secs(5));
+            for key in ["s", "e", "r", "v", "e", "r", "ret"] {
+                monitor.command(&format!("sendkey {key}"))?;
+            }
+            // La pregunta siguiente solo se ve al completar la línea.
+            monitor.command("sendkey ret")?;
+            Ok(())
+        },
     )?;
-    println!("ok gui::window-keyboard-and-mouse");
+    println!("ok gui::installer-answers-from-usb");
     Ok(())
 }
