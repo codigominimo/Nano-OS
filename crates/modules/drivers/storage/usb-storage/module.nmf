@@ -1,0 +1,8 @@
+[module]
+name = usb-storage
+version = 1.0.0
+kind = driver
+arch = x86_64
+abi = 3
+delivery = package
+class = 08.06.50

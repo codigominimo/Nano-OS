@@ -35,6 +35,21 @@ pub struct Loader {
 
 struct External(Block);
 
+/// Un disco USB visto como dispositivo, en un bus PCI que no se usa: su clase
+/// es la de la interfaz USB y `device`, su número para las transferencias.
+pub fn usb_storage(handle: u8) -> pci::Device {
+    pci::Device {
+        bus: nano_driver::USB_BUS,
+        device: handle,
+        function: 0,
+        vendor: 0,
+        id: 0,
+        class: 0x08,
+        subclass: 0x06,
+        interface: 0x50,
+    }
+}
+
 impl Disk for External {
     fn sectors(&self) -> u64 {
         self.0.sectors
@@ -200,6 +215,7 @@ impl Loader {
                 map_mmio,
                 page,
                 disk,
+                usb_bulk: crate::modules::usb_input::bulk,
             };
             // SAFETY: punteros válidos durante la llamada.
             match unsafe { entry(&host, &found) } {

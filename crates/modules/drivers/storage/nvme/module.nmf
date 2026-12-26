@@ -3,6 +3,6 @@ name = nvme
 version = 1.0.0
 kind = driver
 arch = x86_64
-abi = 2
+abi = 3
 delivery = package
 class = 01.08.02

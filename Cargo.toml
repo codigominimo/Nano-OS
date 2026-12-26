@@ -11,6 +11,7 @@ members = [
     "crates/modules/drivers/storage/ahci",
     "crates/modules/drivers/storage/nvme",
     "crates/modules/drivers/storage/sdhci",
+    "crates/modules/drivers/storage/usb-storage",
     "crates/modules/drivers/storage/virtio-blk",
     "crates/nano-virt",
     "xtask",

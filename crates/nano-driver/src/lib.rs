@@ -11,7 +11,10 @@ pub mod virtio;
 use core::ffi::c_void;
 
 /// Cambia cuando [`Host`], [`PciDevice`] o [`Block`] dejan de ser compatibles.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+
+/// `bus` de un [`PciDevice`] que en realidad es un disco USB.
+pub const USB_BUS: u8 = 0xFF;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -40,6 +43,9 @@ pub struct Host {
     pub page: extern "C" fn(*mut c_void) -> u64,
     /// Entrega un disco; un dispositivo puede tener varios.
     pub disk: extern "C" fn(*mut c_void, *const Block),
+    /// Transferencia masiva del disco USB `device`, de o hacia una dirección
+    /// física dentro de una página. Sigue siendo válida tras la entrada.
+    pub usb_bulk: extern "C" fn(u8, bool, u64, u32) -> bool,
 }
 
 /// Un disco por sectores de 512 bytes.

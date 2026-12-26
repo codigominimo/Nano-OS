@@ -1,6 +1,7 @@
-//! Teclados y ratones USB tras un controlador xHCI, por sondeo y con el
-//! protocolo de arranque HID. Solo los conectados al encender y directamente a
-//! un puerto: no hay concentradores ni conexión en caliente.
+//! Controlador xHCI, por sondeo: teclados y ratones con el protocolo de arranque
+//! HID, y las transferencias de los discos USB, cuyo controlador viene del
+//! repositorio. Solo lo conectado al encender y directamente a un puerto: no hay
+//! concentradores ni conexión en caliente.
 
 use super::Platform;
 use super::card::{Registers, settle};
@@ -72,6 +73,27 @@ const SUCCESS: u32 = 1;
 const SHORT_PACKET: u32 = 13;
 
 static CONTROLLERS: Exclusive<Vec<Controller>> = Exclusive(UnsafeCell::new(Vec::new()));
+
+/// Interfaces de almacenamiento (solo datos masivos) encontradas.
+pub fn storage() -> usize {
+    // SAFETY: como en `poll`.
+    let controllers = unsafe { &*CONTROLLERS.0.get() };
+    controllers.iter().map(|c| c.disks.len()).sum()
+}
+
+/// Mueve `length` bytes del disco `handle`; `address` es física, dentro de una
+/// sola página.
+pub extern "C" fn bulk(handle: u8, input: bool, address: u64, length: u32) -> bool {
+    let mut index = usize::from(handle);
+    // SAFETY: como en `poll`.
+    for controller in unsafe { &mut *CONTROLLERS.0.get() } {
+        if index < controller.disks.len() {
+            return controller.bulk(index, input, address, length).is_some();
+        }
+        index -= controller.disks.len();
+    }
+    false
+}
 
 /// Recoge lo que hayan enviado los teclados y ratones.
 pub fn poll(mut event: impl FnMut(Event)) {
@@ -161,7 +183,16 @@ struct Endpoint {
     hid: Hid,
 }
 
+/// Los dos puntos de transferencia masiva de un disco.
+struct Storage {
+    slot: u32,
+    /// Índice de contexto y anillo de entrada y de salida.
+    input: (u32, Ring),
+    output: (u32, Ring),
+}
+
 struct Controller {
+    disks: Vec<Storage>,
     registers: Registers,
     operational: u64,
     runtime: u64,
@@ -268,10 +299,35 @@ impl Controller {
         }
     }
 
+    fn bulk(&mut self, index: usize, input: bool, address: u64, length: u32) -> Option<()> {
+        let disk = &mut self.disks[index];
+        let slot = disk.slot;
+        let (dci, ring) = if input {
+            &mut disk.input
+        } else {
+            &mut disk.output
+        };
+        let dci = *dci;
+        ring.push(address, length, NORMAL << 10 | 1 << 5 | 1 << 2);
+        self.registers
+            .write32(self.doorbells + u64::from(slot) * 4, dci);
+        loop {
+            // Un disco que arranca puede tardar segundos.
+            let done = self.wait_for(TRANSFER_EVENT, 10_000).ok()?;
+            if done.slot == slot && done.dci == dci {
+                return (done.code == SUCCESS).then_some(());
+            }
+        }
+    }
+
     fn wait(&mut self, kind: u32) -> Result<Completion, &'static str> {
+        self.wait_for(kind, 500)
+    }
+
+    fn wait_for(&mut self, kind: u32, ms: u64) -> Result<Completion, &'static str> {
         let mut found = None;
         let tsc_khz = self.tsc_khz;
-        settle(tsc_khz, 500, || {
+        settle(tsc_khz, ms, || {
             found = self.event().filter(|e| e.kind == kind);
             found.is_some()
         });
@@ -390,6 +446,9 @@ impl Controller {
         // Interfaces HID de arranque y sus puntos de interrupción.
         let mut found: Vec<Endpoint> = Vec::new();
         let (mut at, mut interface) = (0, None);
+        // Disco: puntos masivos (contexto, paquete, ráfaga) de entrada y salida.
+        let mut bulk: [Option<(u32, u32, u32)>; 2] = [None, None];
+        let (mut in_storage, mut last_bulk) = (false, None);
         while at + 2 <= u64::from(total) && byte(at) >= 2 {
             match byte(at + 1) {
                 4 => {
@@ -399,6 +458,23 @@ impl Controller {
                         _ => None,
                     };
                     interface = protocol.map(|p| (byte(at + 2), p));
+                    // SCSI sobre transporte de solo datos masivos.
+                    in_storage = [byte(at + 5), byte(at + 6), byte(at + 7)] == [8, 6, 0x50]
+                        && bulk.iter().any(Option::is_none);
+                    last_bulk = None;
+                }
+                5 if in_storage && byte(at + 3) & 3 == 2 => {
+                    let out = usize::from(byte(at + 2) & 0x80 == 0);
+                    let dci = u32::from(byte(at + 2) & 0xF) * 2 + 1 - out as u32;
+                    let packet = u16::from_le_bytes([byte(at + 4), byte(at + 5)]) & 0x7FF;
+                    bulk[out] = Some((dci, u32::from(packet), 0));
+                    last_bulk = Some(out);
+                }
+                // Acompañante de SuperSpeed: tamaño de ráfaga.
+                0x30 => {
+                    if let Some(Some(end)) = last_bulk.take().map(|i: usize| &mut bulk[i]) {
+                        end.2 = u32::from(byte(at + 2));
+                    }
                 }
                 5 if byte(at + 2) & 0x80 != 0 && byte(at + 3) & 3 == 3 => {
                     if let Some((number, protocol)) = interface.take() {
@@ -419,7 +495,11 @@ impl Controller {
             }
             at += u64::from(byte(at));
         }
-        if found.is_empty() {
+        let disk = match bulk {
+            [Some(input), Some(output)] => Some((input, output)),
+            _ => None,
+        };
+        if found.is_empty() && disk.is_none() {
             return Ok(());
         }
         self.control(slot, &mut ring, [0, 9, byte(5), 0], 0, 0, 0)?;
@@ -444,6 +524,25 @@ impl Controller {
             set64(context + 8, endpoint.ring.base | 1);
             set(context + 16, packet | packet << 16);
         }
+        let mut storage = None;
+        if let Some((receive, send)) = disk {
+            // Tipos de punto de acceso: 6 masivo de entrada, 2 de salida.
+            let mut endpoint = |(dci, packet, burst): (u32, u32, u32), kind: u32| {
+                let ring = Ring::new(platform)?;
+                flags |= 1 << dci;
+                last = last.max(dci);
+                let context = input + u64::from(dci + 1) * size;
+                set(context + 4, 3 << 1 | kind << 3 | burst << 8 | packet << 16);
+                set64(context + 8, ring.base | 1);
+                set(context + 16, 3072);
+                Ok::<_, &'static str>((dci, ring))
+            };
+            storage = Some(Storage {
+                slot,
+                input: endpoint(receive, 6)?,
+                output: endpoint(send, 2)?,
+            });
+        }
         set(input + 4, flags);
         set(slot_context, entries(last));
         self.order(input, CONFIGURE_ENDPOINT << 10 | slot << 24)?;
@@ -466,6 +565,10 @@ impl Controller {
             self.endpoints.push(endpoint);
             self.registers
                 .write32(self.doorbells + u64::from(slot) * 4, dci);
+        }
+        if let Some(storage) = storage {
+            let _ = writeln!(Serial, "NANO usb.storage port={}", port + 1);
+            self.disks.push(storage);
         }
         Ok(())
     }
@@ -543,6 +646,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
         next_event: 0,
         cycle: 1,
         endpoints: Vec::new(),
+        disks: Vec::new(),
         // Reservada ya: no debe crecer con procesos en marcha.
         pending: VecDeque::with_capacity(64),
         tsc_khz,

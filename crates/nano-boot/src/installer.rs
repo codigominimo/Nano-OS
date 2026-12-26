@@ -125,7 +125,14 @@ impl Installer<'_> {
     fn describe(&mut self) {
         say!(self.console, "\n== Instalador de Nano OS ==");
         say!(self.console, "Arquitectura: x86_64");
-        say!(self.console, "Dispositivos PCI: {}", self.devices.len());
+        say!(
+            self.console,
+            "Dispositivos PCI: {}",
+            self.devices
+                .iter()
+                .filter(|d| d.bus != nano_driver::USB_BUS)
+                .count()
+        );
         match &self.nic {
             Some(nic) => {
                 let [a, b, c, d, e, f] = nic.mac();

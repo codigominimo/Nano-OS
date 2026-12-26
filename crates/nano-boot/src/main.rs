@@ -224,7 +224,7 @@ extern "efiapi" fn run() -> ! {
     let (mut frames, mut paging) = init_memory(&handoff, regions);
     check_frames(&mut frames);
     check_heap();
-    let devices = hardware::report(handoff.rsdp, regions);
+    let mut devices = hardware::report(handoff.rsdp, regions);
     let (mut disks, mut nics) = (Vec::new(), Vec::new());
     let mut platform = modules::Platform {
         disks: &mut disks,
@@ -235,6 +235,10 @@ extern "efiapi" fn run() -> ! {
         tsc_khz: handoff.tsc_khz,
     };
     let summary = modules::start(&mut platform, &devices);
+    // Los discos USB se ofrecen a los controladores como un dispositivo más.
+    for handle in 0..modules::usb_input::storage().min(8) {
+        devices.push(loader::usb_storage(handle as u8));
+    }
     let mut loader = loader::Loader::new();
     loader.claimed = summary.claimed.clone();
     if let Some(bundle) = handoff.drivers {

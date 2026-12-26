@@ -3,7 +3,7 @@ name = virtio-blk
 version = 1.0.0
 kind = driver
 arch = x86_64
-abi = 2
+abi = 3
 delivery = package
 depends = virtio-pci>=1.0.0
 hardware = 1af4:1001 1af4:1042
