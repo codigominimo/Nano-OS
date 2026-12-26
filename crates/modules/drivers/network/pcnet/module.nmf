@@ -1,0 +1,6 @@
+[module]
+name = pcnet
+version = 1.0.0
+kind = driver
+arch = x86_64
+hardware = 1022:2000

@@ -303,18 +303,25 @@ pub fn run() -> Result<(), String> {
     contains(&run.serial, &["NANO package name=beacon"])?;
     println!("ok setup::installs-from-the-medium");
 
-    // Las tarjetas Intel y Realtek que sabe emular QEMU.
+    // Las tarjetas cableadas que sabe emular QEMU, y la de USB.
     for (model, module) in [
         ("e1000", "intel-net"),
         ("e1000e", "intel-net"),
         ("igb", "intel-net"),
         ("rtl8139", "realtek-net"),
+        ("pcnet", "pcnet"),
+        ("vmxnet3", "vmxnet3"),
+        ("usb-net", "usb-input"),
     ] {
         let disk = blank_disk("disk-nic.img")?;
         let args = disk_args(&disk, "");
         let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let device = format!("{model},netdev=n0");
-        extra.extend([NETWORK[0], NETWORK[1], NETWORK[2], &device]);
+        extra.extend([NETWORK[0], NETWORK[1]]);
+        if model == "usb-net" {
+            extra.extend(["-device", "qemu-xhci"]);
+        }
+        extra.extend([NETWORK[2], &device]);
         let run = qemu::converse(&online, &extra, &answers("server"), true, TIMEOUT)?;
         let active = format!("NANO module.{module}=active devices=1");
         contains(

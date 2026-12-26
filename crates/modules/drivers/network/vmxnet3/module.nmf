@@ -1,0 +1,6 @@
+[module]
+name = vmxnet3
+version = 1.0.0
+kind = driver
+arch = x86_64
+hardware = 15ad:07b0

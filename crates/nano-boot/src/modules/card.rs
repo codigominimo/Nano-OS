@@ -125,6 +125,15 @@ impl<const N: usize> Ring<N> {
         fence(Ordering::SeqCst);
     }
 
+    /// Cambia una sola palabra: la que entrega el descriptor, si no es la 0.
+    pub fn publish(&mut self, index: usize, word: usize, value: u32) {
+        let at = (self.base as usize + index * 16 + word * 4) as *mut u32;
+        fence(Ordering::SeqCst);
+        // SAFETY: como en `get`; `word < 4`.
+        unsafe { write_volatile(at, value) }
+        fence(Ordering::SeqCst);
+    }
+
     /// Los primeros `length` bytes del búfer `index`.
     pub fn buffer(&mut self, index: usize, length: usize) -> &mut [u8] {
         // SAFETY: marco propio que el dispositivo no está usando.

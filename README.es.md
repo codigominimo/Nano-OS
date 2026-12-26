@@ -12,7 +12,7 @@ Sistema operativo propio, minimalista y modular, escrito en Rust. No es una dist
 | Instalación en disco vacío | sí, con confirmación | sí, con confirmación por puerto serie |
 | Controladores del repositorio firmado | disco | disco |
 | Discos | virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID | virtio, SATA, NVMe, SD/eMMC, SCSI/SAS/RAID |
-| Red | virtio, Intel, Realtek | virtio |
+| Red | virtio, Intel, Realtek, PCnet, vmxnet3, USB (CDC-ECM) | virtio |
 | Teclado, ratón y pantalla | PS/2 y USB (con concentradores) | no |
 | Procesos, servidor HTTP, escritorio, IA | sí | no |
 

@@ -12,7 +12,7 @@ A minimal, modular operating system of its own, written in Rust. It is not a Lin
 | Installation on an empty disk | yes, with confirmation | yes, with confirmation over the serial port |
 | Drivers from the signed repository | disk | disk |
 | Disks | virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID | virtio, SATA, NVMe, SD/eMMC, SCSI/SAS/RAID |
-| Network | virtio, Intel, Realtek | virtio |
+| Network | virtio, Intel, Realtek, PCnet, vmxnet3, USB (CDC-ECM) | virtio |
 | Keyboard, mouse and screen | PS/2 and USB (with hubs) | no |
 | Processes, HTTP server, desktop, AI | yes | no |
 

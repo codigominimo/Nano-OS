@@ -19,6 +19,14 @@ use nano_kernel::input::Hid;
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::pci;
 
+#[path = "usb_net.rs"]
+mod net;
+
+const NETWORK: Capability = Capability {
+    name: "network",
+    version: 1,
+};
+
 const INPUT: Capability = Capability {
     name: "input",
     version: 1,
@@ -30,7 +38,7 @@ pub static MANIFEST: Manifest = Manifest {
     archs: &[Arch::X86_64],
     kind: Kind::Driver,
     activation: Activation::OnHardware,
-    provides: &[INPUT],
+    provides: &[INPUT, NETWORK],
     requires: &[],
     depends: &[],
     conflicts: &[],
@@ -193,6 +201,7 @@ struct Storage {
 
 struct Controller {
     disks: Vec<Storage>,
+    adapters: Vec<net::Adapter>,
     registers: Registers,
     operational: u64,
     runtime: u64,
@@ -269,6 +278,7 @@ impl Controller {
             .write64(self.runtime + 0x38, dequeue | 1 << 3);
         if completion.kind == TRANSFER_EVENT {
             self.report(&completion, residual);
+            self.arrived(completion.slot, completion.dci, completion.code, residual);
         }
         Some(completion)
     }
@@ -557,6 +567,23 @@ impl Controller {
             set(first + 4, endpoint0(packet));
             self.order(input, EVALUATE_CONTEXT << 10 | slot << 24)?;
         }
+        // Los adaptadores de red pueden tener la suya en otra configuración.
+        if class != 9 {
+            self.control(slot, &mut ring, device_descriptor, 0, data, 18)?;
+            let configurations = byte(17);
+            let slot_entries = (slot_context, place.route | speed << 20);
+            let shared = (input, data);
+            if self.ethernet(
+                platform,
+                slot,
+                &mut ring,
+                shared,
+                slot_entries,
+                configurations,
+            )? {
+                return Ok(());
+            }
+        }
         let configuration = [0x80, 6, 0, 2];
         self.control(slot, &mut ring, configuration, 0, data, 9)?;
         let total = u16::from_le_bytes([byte(2), byte(3)]).min(4096);
@@ -778,6 +805,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
         cycle: 1,
         endpoints: Vec::new(),
         disks: Vec::new(),
+        adapters: Vec::new(),
         // Reservada ya: no debe crecer con procesos en marcha.
         pending: VecDeque::with_capacity(64),
         tsc_khz,
@@ -835,6 +863,9 @@ impl<'a> Module<Platform<'a>> for Driver {
             let controller = open(platform, device)?;
             // SAFETY: un solo procesador y nadie sondea durante el arranque.
             unsafe { &mut *CONTROLLERS.0.get() }.push(controller);
+        }
+        for card in net::cards() {
+            platform.nics.push(Box::new(card));
         }
         Ok(())
     }
