@@ -6,7 +6,7 @@ use crate::{compile_driver, compile_elf_driver, compile_program, root, sign};
 use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
 use nano_kernel::module::{Arch, Kind, Version};
-use nano_kernel::package::{ARCH_AARCH64_DRIVER, ARCH_RISCV64_DRIVER};
+use nano_kernel::package::{ARCH_AARCH64_DRIVER, ARCH_RISCV64_DRIVER, ARCH_X86_64};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -63,16 +63,6 @@ pub fn catalog() -> Result<Vec<u8>, String> {
     signed_catalog(&sign::key()?)
 }
 
-/// Nombres de los módulos que se distribuyen como paquete.
-pub fn packaged() -> Result<Vec<&'static str>, String> {
-    Ok(parsed()?
-        .items
-        .iter()
-        .filter(|i| i.manifest.kind != Kind::Driver)
-        .map(|i| i.manifest.name)
-        .collect())
-}
-
 /// Controladores que se distribuyen como paquete, con su versión.
 pub fn packaged_drivers() -> Result<Vec<(&'static str, Version)>, String> {
     Ok(parsed()?
@@ -92,8 +82,14 @@ pub fn generate() -> Result<PathBuf, String> {
         fs::write(out.join(name), data).map_err(|e| format!("{name}: {e}"))
     };
     write("catalog", &signed_catalog(&key)?)?;
-    for name in packaged()? {
-        let package = sign::package(&key, name, &compile_program(name)?);
+    for item in parsed()?.items {
+        let manifest = item.manifest;
+        if manifest.kind == Kind::Driver {
+            continue;
+        }
+        let name = manifest.name;
+        let program = compile_program(name)?;
+        let package = sign::driver_for(&key, name, manifest.version, ARCH_X86_64, &program);
         write(&format!("{name}.npk"), &package)?;
     }
     for (name, version) in packaged_drivers()? {
@@ -120,6 +116,28 @@ pub fn generate() -> Result<PathBuf, String> {
         }
     }
     Ok(out)
+}
+
+/// Publica en `directory` una versión posterior de un módulo, para probar la
+/// actualización.
+pub fn publish_newer(directory: &Path, name: &str, version: Version) -> Result<(), String> {
+    let key = sign::key()?;
+    let old = format!("name = {name}\nversion = 0.1.0");
+    let new = format!(
+        "name = {name}\nversion = {}.{}.{}",
+        version.0, version.1, version.2
+    );
+    let text = text()?;
+    if !text.contains(&old) {
+        return Err(format!("no está el manifiesto de {name}"));
+    }
+    let mut data = text.replace(&old, &new).into_bytes();
+    let signature = key.sign(&data).to_bytes();
+    data.extend(signature);
+    fs::write(directory.join("catalog"), data).map_err(|e| e.to_string())?;
+    let program = compile_program(name)?;
+    let package = sign::driver_for(&key, name, version, ARCH_X86_64, &program);
+    fs::write(directory.join(format!("{name}.npk")), package).map_err(|e| e.to_string())
 }
 
 /// Rutas pedidas, en orden.

@@ -77,6 +77,15 @@ Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure B
 
 El sistema no escribe registro en el disco: si algo falla, haz una foto de la pantalla. Los mensajes del arranque (también pánicos y excepciones) salen en ella, y el instalador lista los identificadores PCI de discos, red y USB. Lo que ocurra antes de saltar al kernel, o entre activar sus páginas y mapear la pantalla, no se ve. En los sistemas instalados, los programas toman después la pantalla.
 
+## Actualizar un sistema instalado
+
+Arranca el medio de instalación con red y repositorio y, donde pregunta qué instalar, escribe `actualizar`. Descarga las versiones del catálogo firmado para los controladores y módulos ya elegidos, y pide `SI` antes de escribir. Si no hay cambios no escribe, y rechaza versiones anteriores a las instaladas (`Downgrade`).
+
+- **Conserva el kernel** instalado.
+- **No es atómico:** un corte mientras escribe puede dejar el disco sin arrancar.
+- Los discos instalados antes de esta función no tienen holgura en la partición: si la versión nueva ocupa más, falla con `TooSmall` y hay que reinstalar.
+- Solo x86-64.
+
 ## Módulos y macromódulos
 
 Cada módulo declara sus datos en `crates/modules/<nombre>/module.nmf`; los controladores, en `crates/modules/drivers/<área>/<nombre>/`:

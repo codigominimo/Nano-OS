@@ -13,6 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_kernel::catalog::{Catalog, Item};
+use nano_kernel::fat;
 use nano_kernel::install::{Disk, SECTOR};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
 use nano_kernel::module::Kind;
@@ -243,6 +244,125 @@ impl Installer<'_> {
         say!(self.console, "Módulos: {}", single.join(" "));
     }
 
+    /// Copia en `bundle` los paquetes pedidos, del medio o del repositorio, y
+    /// devuelve lo que ocupan.
+    fn gather(
+        &mut self,
+        wanted: &[&Item],
+        bundle: &mut [u8],
+        response: &mut [u8],
+    ) -> Result<usize, Failure> {
+        let local = match self.bundle {
+            Some(data) => packages::all_signed(data)?,
+            None => Vec::new(),
+        };
+        let mut length = 0;
+        for item in wanted {
+            let (name, version) = (item.manifest.name, item.manifest.version);
+            let fits = |p: &&Package| p.name == name && p.version == version;
+            let raw = match local.iter().find(fits) {
+                Some(package) => package.raw,
+                None => {
+                    let size = self.download(&format!("/{name}.npk"), response)?;
+                    // Exactamente el paquete pedido y con firma válida.
+                    let found = packages::all_signed(&response[..size])?;
+                    match &found[..] {
+                        [one] if fits(&one) => &response[..size],
+                        _ => return Err(Failure::WrongPackage),
+                    }
+                }
+            };
+            bundle
+                .get_mut(length..length + raw.len())
+                .ok_or(Failure::TooBig)?
+                .copy_from_slice(raw);
+            length += raw.len();
+            say!(self.console, "NANO install.package name={name}");
+        }
+        Ok(length)
+    }
+
+    /// Lleva un disco instalado a las versiones del repositorio. Conserva su
+    /// kernel y lo que se eligió. `Ok(false)` si no había nada que hacer.
+    fn update(&mut self, catalog: &[u8], parsed: &Catalog) -> Result<bool, Failure> {
+        let (disk, sectors) = packages::find_installed(self.disks)?;
+        let question = format!(
+            "Se actualizará el disco {disk}; no apagues mientras escribe. Escribe SI para continuar:"
+        );
+        if !self.ask(&question).eq_ignore_ascii_case("si") {
+            say!(self.console, "No se ha escrito nada.");
+            return Ok(false);
+        }
+        let frames = self.frames.take().ok_or(Failure::NoMemory)?;
+        // Fuera de la lista mientras se descarga con el resto del instalador.
+        let mut target = self.disks.remove(disk);
+        let result =
+            packages::with_partition(frames, target.as_mut(), sectors, |frames, to, old| {
+                packages::with_memory(frames, BUNDLE_BYTES + RESPONSE_BYTES, |frames, arena| {
+                    let (bundle, response) = arena.split_at_mut(BUNDLE_BYTES);
+                    let file = |name| fat::read(old, name).unwrap_or_default();
+                    let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
+                    let chosen = core::str::from_utf8(file(packages::PROFILES))
+                        .map_err(|_| Failure::UnknownProfile)?;
+                    let selection: Vec<&str> = chosen.split_whitespace().collect();
+                    if selection.is_empty() {
+                        return Err(Failure::UnknownProfile);
+                    }
+                    let wanted: Vec<&Item> = packages::plan(parsed, &selection, self.devices)?
+                        .into_iter()
+                        .filter(|i| !i.builtin && i.manifest.kind != Kind::Driver)
+                        .collect();
+                    let length = self.gather(&wanted, bundle, response)?;
+                    let bundle = &bundle[..length];
+
+                    let mut new = packages::all_signed(bundle)?;
+                    new.extend(packages::all_signed(&self.drivers)?);
+                    for set in [packages::PACKAGES, packages::DRIVERS] {
+                        for had in packages::all_signed(file(set))? {
+                            let older = new.iter().any(|p| {
+                                p.name == had.name
+                                    && p.driver == had.driver
+                                    && p.version < had.version
+                            });
+                            if older {
+                                return Err(Failure::Downgrade);
+                            }
+                        }
+                    }
+                    if bundle == file(packages::PACKAGES)
+                        && self.drivers == file(packages::DRIVERS)
+                        && catalog == file(packages::CATALOG)
+                    {
+                        return Ok(0);
+                    }
+                    let needs_model = wanted.iter().any(|i| i.manifest.name == MODEL_MODULE);
+                    let model = match fat::read(old, packages::MODEL) {
+                        _ if !needs_model => &[][..],
+                        Some(model) => model,
+                        None => packages::model().ok_or(Failure::MissingModel)?,
+                    };
+                    let contents = Contents {
+                        bundle,
+                        catalog,
+                        profiles: selection.join(" ").into_bytes(),
+                        model,
+                        drivers: &self.drivers,
+                    };
+                    packages::rewrite_disk(frames, to, efi, &contents)?;
+                    Ok(1)
+                })
+            });
+        self.disks.insert(disk, target);
+        self.frames = Some(frames);
+        if result? == 0 {
+            say!(self.console, "Nada que actualizar.");
+            say!(self.console, "NANO update=unchanged disk={disk}");
+            return Ok(false);
+        }
+        say!(self.console, "NANO update=ok disk={disk}");
+        Ok(true)
+    }
+
     /// Reúne los paquetes del plan (del medio o descargados) y los instala.
     fn install(
         &mut self,
@@ -265,33 +385,7 @@ impl Installer<'_> {
         let result =
             packages::with_memory(frames, BUNDLE_BYTES + RESPONSE_BYTES, |frames, arena| {
                 let (bundle, response) = arena.split_at_mut(BUNDLE_BYTES);
-                let local = match self.bundle {
-                    Some(data) => packages::all_signed(data)?,
-                    None => Vec::new(),
-                };
-                let mut length = 0;
-                for item in &wanted {
-                    let (name, version) = (item.manifest.name, item.manifest.version);
-                    let fits = |p: &&Package| p.name == name && p.version == version;
-                    let raw = match local.iter().find(fits) {
-                        Some(package) => package.raw,
-                        None => {
-                            let size = self.download(&format!("/{name}.npk"), response)?;
-                            // Exactamente el paquete pedido y con firma válida.
-                            let found = packages::all_signed(&response[..size])?;
-                            match &found[..] {
-                                [one] if fits(&one) => &response[..size],
-                                _ => return Err(Failure::WrongPackage),
-                            }
-                        }
-                    };
-                    bundle
-                        .get_mut(length..length + raw.len())
-                        .ok_or(Failure::TooBig)?
-                        .copy_from_slice(raw);
-                    length += raw.len();
-                    say!(self.console, "NANO install.package name={name}");
-                }
+                let length = self.gather(&wanted, bundle, response)?;
                 let contents = Contents {
                     bundle: &bundle[..length],
                     catalog,
@@ -313,7 +407,10 @@ impl Installer<'_> {
         self.drivers(&catalog)?;
         self.list_disks();
         self.offer(&catalog);
-        let line = self.ask("\nQué instalar (nombres separados por espacios):");
+        let line = self.ask("\nQué instalar (nombres separados por espacios, o actualizar):");
+        if line.eq_ignore_ascii_case("actualizar") {
+            return self.update(&data, &catalog);
+        }
         let selection: Vec<&str> = line.split_whitespace().collect();
         if selection.is_empty() {
             return Ok(false);

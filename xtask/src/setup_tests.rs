@@ -3,6 +3,7 @@
 
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, net_tests, qemu, repo};
+use nano_kernel::module::Version;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -145,6 +146,49 @@ pub fn run() -> Result<(), String> {
         ],
     )?;
     println!("ok setup::boots-from-disk-offline");
+
+    let update = [
+        ("Qué instalar", "actualizar"),
+        ("para continuar:", "SI"),
+        ("Qué instalar", ""),
+    ];
+    let before = read(&disk)?;
+    let serial = converse(&online, &disk, true, &update, false)?;
+    contains(&serial, &["NANO update=unchanged disk=0"])?;
+    if read(&disk)? != before {
+        return Err("se reescribió un disco al día".into());
+    }
+    println!("ok setup::update-does-nothing-when-current");
+
+    repo::publish_newer(&directory, "httpd", Version(0, 1, 1))?;
+    let newer = [
+        ("Qué instalar", "actualizar"),
+        ("para continuar:", "SI"),
+        ("pulsa Enter para reiniciar", ""),
+    ];
+    let serial = converse(&online, &disk, true, &newer, true)?;
+    contains(&serial, &["NANO update=ok disk=0"])?;
+    let serial = net_tests::serve(&disk, &["logger http 200"])?;
+    contains(
+        &serial,
+        &["NANO package name=httpd version=0.1.1 signature=ok"],
+    )?;
+    println!("ok setup::updates-an-installed-disk");
+
+    // Un catálogo antiguo, aunque esté firmado, no deshace la actualización.
+    repo::generate()?;
+    let before = read(&disk)?;
+    let old = [
+        ("Qué instalar", "actualizar"),
+        ("para continuar:", "SI"),
+        ("volver a intentarlo", ""),
+    ];
+    let serial = converse(&online, &disk, true, &old, false)?;
+    contains(&serial, &["NANO install=failed Downgrade"])?;
+    if read(&disk)? != before {
+        return Err("se instaló una versión anterior".into());
+    }
+    println!("ok setup::update-refuses-to-downgrade");
 
     // Un paquete alterado en el repositorio no llega al disco.
     let package = directory.join("httpd.npk");

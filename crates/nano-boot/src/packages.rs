@@ -20,11 +20,11 @@ use nano_kernel::{fat, pci};
 /// 64 cifras hexadecimales; la pone `xtask`. Sin ella no se acepta ningún paquete.
 const PUBLIC_KEY: Option<&str> = option_env!("NANO_PUBLIC_KEY");
 
-const PACKAGES: &[u8; 11] = b"PACKAGES   ";
-const PROFILES: &[u8; 11] = b"PROFILES   ";
-const CATALOG: &[u8; 11] = b"CATALOG    ";
-const DRIVERS: &[u8; 11] = b"DRIVERS    ";
-const MODEL: &[u8; 11] = b"MODEL      ";
+pub const PACKAGES: &[u8; 11] = b"PACKAGES   ";
+pub const PROFILES: &[u8; 11] = b"PROFILES   ";
+pub const CATALOG: &[u8; 11] = b"CATALOG    ";
+pub const DRIVERS: &[u8; 11] = b"DRIVERS    ";
+pub const MODEL: &[u8; 11] = b"MODEL      ";
 /// Módulo que necesita el modelo.
 pub const MODEL_MODULE: &str = "storyteller";
 
@@ -107,6 +107,8 @@ pub enum Failure {
     MissingPackage,
     MissingModel,
     NotInstalled,
+    /// El repositorio ofrece algo más antiguo que lo instalado.
+    Downgrade,
     /// El detalle solo se lee al imprimirlo.
     Disk(#[allow(dead_code)] InstallError),
 }
@@ -231,6 +233,47 @@ fn with_volume(
     })
 }
 
+/// El primer disco instalado por nosotros y los sectores de su partición.
+pub fn find_installed(disks: &mut [Box<dyn Disk>]) -> Result<(usize, u64), Failure> {
+    disks
+        .iter_mut()
+        .enumerate()
+        .find_map(|(i, disk)| Some((i, install::installed(disk.as_mut()).ok()?)))
+        .ok_or(Failure::NotInstalled)
+}
+
+/// Lee la partición entera y la presta a `use_it`.
+pub fn with_partition(
+    frames: &mut FrameAllocator,
+    disk: &mut dyn Disk,
+    sectors: u64,
+    use_it: impl FnOnce(&mut FrameAllocator, &mut dyn Disk, &[u8]) -> Result<usize, Failure>,
+) -> Result<usize, Failure> {
+    let bytes = usize::try_from(sectors)
+        .ok()
+        .and_then(|s| s.checked_mul(install::SECTOR))
+        .ok_or(Failure::TooBig)?;
+    with_memory(frames, bytes, |frames, old| {
+        disk.read(install::PARTITION_START, old)
+            .map_err(|e| Failure::Disk(e.into()))?;
+        use_it(frames, disk, old)
+    })
+}
+
+/// Sustituye el volumen de un disco instalado.
+pub fn rewrite_disk(
+    frames: &mut FrameAllocator,
+    disk: &mut dyn Disk,
+    efi: &[u8],
+    contents: &Contents,
+) -> Result<(), Failure> {
+    with_volume(frames, efi, contents, |volume| {
+        install::rewrite(disk, volume).map_err(Failure::Disk)?;
+        Ok(0)
+    })
+    .map(drop)
+}
+
 /// Instala en un disco vacío.
 pub fn write_disk(
     frames: &mut FrameAllocator,
@@ -306,46 +349,38 @@ fn try_remove(
     disks: &mut [Box<dyn Disk>],
     name: &[u8],
 ) -> Result<usize, Failure> {
-    let (index, sectors) = disks
-        .iter_mut()
-        .enumerate()
-        .find_map(|(i, disk)| Some((i, install::installed(disk.as_mut()).ok()?)))
-        .ok_or(Failure::NotInstalled)?;
-    let disk = disks[index].as_mut();
-    let bytes = usize::try_from(sectors)
-        .ok()
-        .and_then(|s| s.checked_mul(install::SECTOR))
-        .ok_or(Failure::TooBig)?;
-    with_memory(frames, bytes, |frames, old| {
-        disk.read(install::PARTITION_START, old)
-            .map_err(|e| Failure::Disk(e.into()))?;
-        let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
-        let mut selection = names(fat::read(old, PROFILES).ok_or(Failure::UnknownProfile)?)?;
-        let before = selection.len();
-        selection.retain(|p| p.as_bytes() != name.trim_ascii());
-        if selection.len() == before {
-            return Err(Failure::UnknownProfile);
-        }
-        let published = fat::read(old, CATALOG).ok_or(Failure::BadCatalog)?;
-        let bundle = fat::read(old, PACKAGES).ok_or(Failure::NoPackages)?;
-        let (selected, needs_model) =
-            select(&all_signed(bundle)?, &catalog(published)?, &selection)?;
-        let contents = Contents {
-            bundle: &selected,
-            catalog: published,
-            profiles: selection.join(" ").into_bytes(),
-            model: if needs_model {
-                fat::read(old, MODEL).ok_or(Failure::MissingModel)?
-            } else {
-                &[]
-            },
-            drivers: fat::read(old, DRIVERS).unwrap_or_default(),
-        };
-        with_volume(frames, efi, &contents, |volume| {
-            install::rewrite(disk, volume).map_err(Failure::Disk)?;
+    let (index, sectors) = find_installed(disks)?;
+    with_partition(
+        frames,
+        disks[index].as_mut(),
+        sectors,
+        |frames, disk, old| {
+            let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
+            let mut selection = names(fat::read(old, PROFILES).ok_or(Failure::UnknownProfile)?)?;
+            let before = selection.len();
+            selection.retain(|p| p.as_bytes() != name.trim_ascii());
+            if selection.len() == before {
+                return Err(Failure::UnknownProfile);
+            }
+            let published = fat::read(old, CATALOG).ok_or(Failure::BadCatalog)?;
+            let bundle = fat::read(old, PACKAGES).ok_or(Failure::NoPackages)?;
+            let (selected, needs_model) =
+                select(&all_signed(bundle)?, &catalog(published)?, &selection)?;
+            let contents = Contents {
+                bundle: &selected,
+                catalog: published,
+                profiles: selection.join(" ").into_bytes(),
+                model: if needs_model {
+                    fat::read(old, MODEL).ok_or(Failure::MissingModel)?
+                } else {
+                    &[]
+                },
+                drivers: fat::read(old, DRIVERS).unwrap_or_default(),
+            };
+            rewrite_disk(frames, disk, efi, &contents)?;
             Ok(index)
-        })
-    })
+        },
+    )
 }
 
 pub fn install(

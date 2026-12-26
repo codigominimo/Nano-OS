@@ -146,10 +146,12 @@ pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
     check(disk, volume.len())?;
     let total = disk.sectors();
     let sectors = volume.len().div_ceil(SECTOR) as u64;
+    // La partición deja sitio para que una actualización pueda crecer.
+    let room = (2 * sectors).min(total - PARTITION_START - GUARD);
 
     // Las tablas van al final: un corte antes deja el disco «vacío».
     write_checked(disk, PARTITION_START, volume)?;
-    let table = entries(sectors);
+    let table = entries(room);
     let crc = crc32(&table);
     let backup_entries = total - 1 - ENTRIES;
     write_checked(disk, backup_entries, &table)?;
@@ -263,11 +265,12 @@ mod tests {
         assert_eq!(installed(&mut disk), Err(InstallError::NotInstalled));
         assert_eq!(rewrite(&mut disk, &VOLUME), Err(InstallError::NotInstalled));
         install(&mut disk, &VOLUME).unwrap();
-        assert_eq!(installed(&mut disk), Ok(4));
+        // El doble de lo que ocupa el volumen.
+        assert_eq!(installed(&mut disk), Ok(8));
         rewrite(&mut disk, &[9; SECTOR]).unwrap();
         assert_eq!(disk.data[2048 * SECTOR], 9);
         assert_eq!(
-            rewrite(&mut disk, &[1; 5 * SECTOR]),
+            rewrite(&mut disk, &[1; 9 * SECTOR]),
             Err(InstallError::TooSmall)
         );
     }
