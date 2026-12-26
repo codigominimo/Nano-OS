@@ -11,3 +11,6 @@ nano-ai = { path = "../crates/nano-ai" }
 nano-gui = { path = "../crates/nano-gui" }
 nano-kernel = { path = "../crates/nano-kernel" }
 ed25519-dalek = { version = "3.0.0", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "sha256", "std"] }

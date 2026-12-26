@@ -19,7 +19,33 @@ use nano_kernel::install::{Disk, SECTOR};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
 use nano_kernel::module::Kind;
 use nano_kernel::net::Nic;
-use nano_kernel::net_client::{self, Endpoint};
+use nano_kernel::net_client::Endpoint;
+use nano_kernel::{entropy, https};
+
+/// Clave TLS del repositorio, fijada al compilar.
+const REPO_KEY: Option<&str> = option_env!("NANO_REPO_KEY");
+
+#[target_feature(enable = "rdrand")]
+fn rdrand() -> Option<u64> {
+    let mut value = 0;
+    (core::arch::x86_64::_rdrand64_step(&mut value) == 1).then_some(value)
+}
+
+/// Mezcla RDRAND en la aleatoriedad, si el procesador lo tiene.
+fn seed_from_cpu() {
+    if core::arch::x86_64::__cpuid(1).ecx & (1 << 30) == 0 {
+        return;
+    }
+    let mut data = [0; 32];
+    for chunk in data.as_chunks_mut::<8>().0 {
+        // SAFETY: CPUID dice que la instrucción existe.
+        let Some(value) = (unsafe { rdrand() }) else {
+            return;
+        };
+        *chunk = value.to_le_bytes();
+    }
+    entropy::add(&data);
+}
 use nano_kernel::netcfg::{self, Config};
 use nano_kernel::package::Package;
 use nano_kernel::pci;
@@ -110,7 +136,9 @@ impl Installer<'_> {
             "{} {path}...",
             tr!("Downloading", "Descargando")
         );
-        let body = net_client::get(nic.as_mut(), &to, local_port, path, out, &mut clock)
+        seed_from_cpu();
+        let pin = REPO_KEY.and_then(https::pin).ok_or(Failure::NoRepository)?;
+        let body = https::get(nic.as_mut(), &to, local_port, path, out, &mut clock, &pin)
             .map_err(Failure::Network)?;
         let length = body.len();
         out.copy_within(body, 0);

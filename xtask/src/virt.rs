@@ -157,6 +157,9 @@ fn installs(machine: &Machine) -> Result<(), String> {
         "user,id=n0",
         "-device",
         "virtio-net-pci,netdev=n0",
+        // Sin aleatoriedad no hay TLS.
+        "-device",
+        "virtio-rng-pci",
     ];
     let used = root().join(format!("build/used-{}.img", machine.name));
     let mut data = vec![0; 16 << 20];
@@ -357,6 +360,7 @@ fn other_disks(machine: &Machine) -> Result<(), String> {
         }
         args.extend(["-netdev", "user,id=n0"]);
         args.extend(["-device", "virtio-net-pci,netdev=n0"]);
+        args.extend(["-device", "virtio-rng-pci"]);
         args.extend(["-append", &repository]);
         let kernel = build(machine, Some("selftest-disk-write"))?;
         let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;

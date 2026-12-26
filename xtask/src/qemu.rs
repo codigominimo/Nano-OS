@@ -103,6 +103,8 @@ fn command(iso: Option<&Path>, window: bool) -> Result<Command, String> {
     let mut command = Command::new(qemu);
     command
         .args(["-machine", "q35", "-m", "256"])
+        // RDRAND: sin aleatoriedad no hay TLS.
+        .args(["-cpu", "qemu64,+rdrand"])
         .args(["-nic", "none", "-no-reboot", "-serial", "stdio"])
         .args(["-monitor", "none"])
         .arg("-drive")

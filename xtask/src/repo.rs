@@ -2,7 +2,7 @@
 //! de los manifiestos y un paquete por módulo. El servidor es una herramienta
 //! del equipo anfitrión; el sistema no lleva servidor.
 
-use crate::{compile, compile_driver, compile_elf_driver, compile_program, root, sign};
+use crate::{compile, compile_driver, compile_elf_driver, compile_program, root, sign, tls};
 use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
 use nano_kernel::module::{Arch, Kind, Version};
@@ -160,9 +160,16 @@ pub fn publish_kernel(directory: &Path, version: Version, efi: &[u8]) -> Result<
 /// Rutas pedidas, en orden.
 pub type Log = Arc<Mutex<Vec<String>>>;
 
-fn answer(mut stream: TcpStream, directory: &Path, log: &Log) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+fn answer(
+    socket: TcpStream,
+    directory: &Path,
+    log: &Log,
+    config: Arc<rustls::ServerConfig>,
+) -> std::io::Result<()> {
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let connection = rustls::ServerConnection::new(config).map_err(std::io::Error::other)?;
+    let mut stream = rustls::StreamOwned::new(connection, socket);
+    let mut reader = BufReader::new(&mut stream);
     let mut request = String::new();
     reader.read_line(&mut request)?;
     let mut line = String::new();
@@ -188,18 +195,31 @@ fn answer(mut stream: TcpStream, directory: &Path, log: &Log) -> std::io::Result
         "HTTP/1.0 {status}\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )?;
-    stream.write_all(&body)
+    stream.write_all(&body)?;
+    stream.conn.send_close_notify();
+    stream.flush()
 }
 
 /// Sirve `directory` en `address` mientras viva el proceso. Con puerto 0 elige
 /// uno libre. Devuelve el puerto.
 pub fn serve(directory: PathBuf, address: Ipv4Addr, port: u16, log: Log) -> Result<u16, String> {
+    serve_with(directory, address, port, log, tls::server()?)
+}
+
+/// Como `serve`, con otra configuración TLS.
+pub fn serve_with(
+    directory: PathBuf,
+    address: Ipv4Addr,
+    port: u16,
+    log: Log,
+    config: Arc<rustls::ServerConfig>,
+) -> Result<u16, String> {
     let listener = TcpListener::bind((address, port)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             // Un cliente que se corta no detiene el servidor.
-            let _ = answer(stream, &directory, &log);
+            let _ = answer(stream, &directory, &log, config.clone());
         }
     });
     Ok(port)

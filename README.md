@@ -24,7 +24,7 @@ The system speaks English and uses a US keyboard. `NANO_LANG=es` builds the inst
 
 - Stable Rust (tested with 1.100.1) with the `x86_64-pc-windows-msvc` target. It ships `rust-lld`; Visual Studio is not needed to build the image.
 - QEMU with its `edk2-*` UEFI firmware (tested with 11.1.0).
-- One Cargo dependency (`ed25519-dalek`, for signatures); no ISO tools.
+- Cargo dependencies for cryptography only (`ed25519-dalek` for signatures; `embedded-tls`, `p256` and `sha2` for HTTPS, plus `rustls` in the development server); no ISO tools.
 - For ARM64 and RISC-V, also needed by `cargo xtask test`, `run` and `repo`:
 
 ```powershell

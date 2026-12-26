@@ -11,6 +11,7 @@ mod qemu;
 mod repo;
 mod setup_tests;
 mod sign;
+mod tls;
 mod virt;
 
 use std::env;
@@ -42,6 +43,7 @@ fn cargo_env(args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Result<(), St
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args(args)
         .env("NANO_PUBLIC_KEY", sign::public_hex(&sign::key()?))
+        .env("NANO_REPO_KEY", tls::public_hex()?)
         .envs(extra.iter().copied())
         .current_dir(root())
         .status()

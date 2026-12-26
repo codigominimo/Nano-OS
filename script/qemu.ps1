@@ -42,7 +42,7 @@ if (-not (Test-Path $disk)) {
 }
 
 $arguments = @(
-    '-machine', 'q35', '-m', '256', '-no-reboot', '-serial', 'stdio', '-monitor', 'none',
+    '-machine', 'q35', '-m', '256', '-cpu', 'qemu64,+rdrand', '-no-reboot', '-serial', 'stdio', '-monitor', 'none',
     '-drive', "if=pflash,format=raw,unit=0,readonly=on,file=$firmware",
     '-drive', "file=$disk,format=$format,if=none,id=d0",
     '-device', 'virtio-blk-pci,drive=d0'

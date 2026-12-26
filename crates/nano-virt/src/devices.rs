@@ -152,6 +152,7 @@ fn random(platform: &mut Platform, device: pci::Device) -> Result<(), &'static s
     if written == 0 || transport.buffer()[..16] == [0; 16] {
         return Err("no random data");
     }
+    nano_kernel::entropy::add(&transport.buffer()[..16]);
     println!("NANO module.virtio-rng=active bytes={written}");
     Ok(())
 }

@@ -11,9 +11,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use nano_driver::virtio::Bus;
 use nano_driver::{Block, Entry, Host, OK, PciDevice, VERSION};
 use nano_kernel::catalog::{self, Item};
+use nano_kernel::https;
 use nano_kernel::module::{Kind, Version};
 use nano_kernel::net::Nic;
-use nano_kernel::net_client::{self, Endpoint};
+use nano_kernel::net_client::{Endpoint, FetchError};
 use nano_kernel::netcfg::Config;
 use nano_kernel::paging39::{self, PAGE};
 use nano_kernel::pci::ConfigSpace;
@@ -74,8 +75,23 @@ impl Client<'_> {
         self.port = self.port.wrapping_add(1);
         let khz = self.khz;
         let mut clock = || arch::counter() / khz;
-        let body = net_client::get(self.nic, &self.to, self.port, path, self.buffer, &mut clock)
-            .map_err(|_| "could not download")?;
+        let pin = option_env!("NANO_REPO_KEY")
+            .and_then(https::pin)
+            .ok_or("no repository key")?;
+        let body = https::get(
+            self.nic,
+            &self.to,
+            self.port,
+            path,
+            self.buffer,
+            &mut clock,
+            &pin,
+        )
+        .map_err(|error| match error {
+            FetchError::NoEntropy => "no randomness source",
+            FetchError::Tls => "TLS handshake failed",
+            _ => "could not download",
+        })?;
         Ok(&self.buffer[body])
     }
 }

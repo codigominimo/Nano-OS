@@ -5,7 +5,7 @@ mod rollback;
 
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, compile, expect};
-use crate::{net_tests, qemu, repo};
+use crate::{net_tests, qemu, repo, tls};
 use nano_kernel::module::Version;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -257,6 +257,23 @@ pub fn run() -> Result<(), String> {
         return Err("un paquete alterado llegó al disco".into());
     }
     println!("ok setup::rejects-an-altered-download");
+
+    // Un servidor con otra clave: no se le llega a pedir nada.
+    let asked = repo::Log::default();
+    let other = repo::serve_with(
+        directory.clone(),
+        Ipv4Addr::LOCALHOST,
+        0,
+        asked.clone(),
+        tls::impostor()?,
+    )?;
+    let impostor = medium("nano-setup-impostor", host(other), None)?;
+    let serial = converse(&impostor, &blank, true, &[("try again", "")], false)?;
+    contains(&serial, &["NANO install=failed Network(Tls)"])?;
+    if !asked.lock().map_err(|e| e.to_string())?.is_empty() {
+        return Err("se pidió algo a un servidor con otra clave".into());
+    }
+    println!("ok setup::rejects-another-server-key");
 
     let without = [("try again", "")];
     let serial = converse(&online, &blank, false, &without, false)?;

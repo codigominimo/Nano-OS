@@ -63,11 +63,17 @@ pub fn run() -> Result<(), String> {
         "name=storyteller context=80",
         "name=storyteller code=0",
         "NANO model.elapsed_ms=",
-        "name=logger story finished",
         "NANO processes.leaked_bytes=0",
         "NANO READY",
     ];
     expect(&run, QEMU_SUCCESS, &markers)?;
+    // El logger es otro proceso: su línea no tiene un orden fijo frente a estas.
+    if !run.serial.contains("name=logger story finished") {
+        return Err(format!(
+            "ai: el logger no recibió el aviso:\n{}",
+            run.serial
+        ));
+    }
     if told(&run.serial) != wanted {
         return Err(format!("ai: se esperaba {wanted:#?}:\n{}", run.serial));
     }

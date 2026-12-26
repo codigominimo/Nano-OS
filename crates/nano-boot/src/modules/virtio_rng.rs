@@ -69,6 +69,8 @@ impl<'a> Module<Platform<'a>> for Rng {
             if first == second {
                 return Err("the entropy repeats");
             }
+            nano_kernel::entropy::add(&first);
+            nano_kernel::entropy::add(&second);
             self.devices.push(transport);
         }
         Ok(())

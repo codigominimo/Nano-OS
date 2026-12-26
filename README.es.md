@@ -24,7 +24,7 @@ Licencia [MIT](LICENSE).
 
 - Rust estable (probado con 1.100.1) con el destino `x86_64-pc-windows-msvc`. Incluye `rust-lld`; no hace falta Visual Studio para la imagen.
 - QEMU con su firmware UEFI `edk2-*` (probado con 11.1.0).
-- Una dependencia de Cargo (`ed25519-dalek`, para las firmas); sin herramientas de ISO.
+- Dependencias de Cargo solo para criptografía (`ed25519-dalek` para las firmas; `embedded-tls`, `p256` y `sha2` para HTTPS, más `rustls` en el servidor de desarrollo); sin herramientas de ISO.
 - Para ARM64 y RISC-V, también para `cargo xtask test`, `run` y `repo`:
 
 ```powershell

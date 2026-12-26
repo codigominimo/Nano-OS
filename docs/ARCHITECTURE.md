@@ -69,11 +69,11 @@ A package carries name, version, architecture, content and an Ed25519 signature 
 
 **Exception to "no dependencies":** `ed25519-dalek` to verify signatures, because cryptography is not written by hand (details in the [phase 6 report](reports/PHASE-6.md)).
 
-A medium with `EFI/NANO/SETUP` opens the interactive installer, which can download the catalog and packages from an external HTTP repository.
+A medium with `EFI/NANO/SETUP` opens the interactive installer, which can download the catalog and packages from an external repository over HTTPS.
 
 The network is configured by DHCP (`nano-kernel::netcfg`), which also resolves the repository's name.
 
-**(Pending)** HTTPS. Updates with rollback are described in [their document](KERNEL-UPDATE.md).
+Downloads use TLS 1.3 with the server's key fixed at build time (`nano-kernel::https`, with `embedded-tls`, `p256` and `sha2` as dependencies; see [HTTPS](INSTALL.md#https)). Updates with rollback are described in [their document](KERNEL-UPDATE.md).
 
 ## Portability
 

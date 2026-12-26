@@ -69,11 +69,11 @@ Un paquete lleva nombre, versión, arquitectura, contenido y firma Ed25519 sobre
 
 **Excepción a «sin dependencias»:** `ed25519-dalek` para verificar firmas, porque la criptografía no se escribe a mano (detalle en el [informe de la fase 6](reports/PHASE-6.es.md)).
 
-Un medio con `EFI/NANO/SETUP` abre el instalador interactivo, que puede descargar el catálogo y los paquetes de un repositorio HTTP externo.
+Un medio con `EFI/NANO/SETUP` abre el instalador interactivo, que puede descargar el catálogo y los paquetes de un repositorio externo por HTTPS.
 
 La red se configura por DHCP (`nano-kernel::netcfg`), que también resuelve el nombre del repositorio.
 
-**(Pendiente)** HTTPS. La actualización con vuelta atrás está en [su documento](KERNEL-UPDATE.es.md).
+La descarga usa TLS 1.3 con la clave del servidor fijada al compilar (`nano-kernel::https`, con las dependencias `embedded-tls`, `p256` y `sha2`; ver [HTTPS](INSTALL.es.md#https)). La actualización con vuelta atrás está en [su documento](KERNEL-UPDATE.es.md).
 
 ## Portabilidad
 

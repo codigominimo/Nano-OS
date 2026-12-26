@@ -40,6 +40,14 @@ cargo xtask build repo.example:8000
 
 La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; `cargo xtask test` solo comprueba el caso de un nombre que no existe, para no depender de Internet. `cargo xtask repo` solo escucha en este equipo; con `--lan`, en toda la red local.
 
+## HTTPS
+
+Al repositorio solo se llega por TLS 1.3 (`TLS_AES_128_GCM_SHA256`, intercambio de claves en P-256). No hay HTTP sin cifrar. El kernel no lee certificados: exige que el servidor demuestre tener la clave privada cuya parte pública se fijó al compilar (`NANO_TLS_KEY`, un archivo de 32 bytes con una clave P-256; sin él, una clave de desarrollo pública). Cambiar la clave obliga a generar medios nuevos.
+
+`cargo xtask repo` es el servidor de desarrollo; su proveedor TLS (`rustls-rustcrypto`) se declara no apto para producción. En un despliegue real, pon delante un servidor como Caddy o nginx con tu clave, que ofrezca TLS 1.3 y ECDSA P-256.
+
+TLS necesita aleatoriedad de verdad: RDRAND del procesador o un dispositivo `virtio-rng`. Sin ninguno, la descarga falla con `NoEntropy` (`no randomness source` en ARM64 y RISC-V). `cargo xtask` arranca QEMU con RDRAND en x86-64; en ARM64 y RISC-V añade `-device virtio-rng-pci`.
+
 ## ARM64 y RISC-V
 
 Genera un disco que arranca por UEFI y abre un instalador **por el puerto serie**: enseña los discos vacíos, pide el número y después `YES`. Los discos con datos no se tocan, y sin respuesta el arranque se queda esperando. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
@@ -155,12 +163,12 @@ Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinc
 
 ## Lo que todavía no hace
 
-- **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
+- **Se confía en el repositorio por su clave, no por certificados.** La descarga usa TLS 1.3 contra la clave P-256 fijada al compilar, así que no se puede usar directamente un servidor público como GitHub. Ver [HTTPS](#https).
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
 - No hay Wi-Fi ni adaptadores de red USB. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
 - No hay SSH: `server` es solo el servidor HTTP estático.
-- La firma usa la clave de desarrollo pública salvo que se defina `NANO_SIGNING_KEY`.
+- La firma y TLS usan claves de desarrollo públicas salvo que se definan `NANO_SIGNING_KEY` y `NANO_TLS_KEY`.
 - No se ha probado en hardware real.
