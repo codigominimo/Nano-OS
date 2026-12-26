@@ -345,6 +345,22 @@ fn other_disks(machine: &Machine) -> Result<(), String> {
     for (name, module, devices) in [
         ("sata", "ahci", "ahci,id=sata ide-hd,drive=d0,bus=sata.0"),
         ("nvme", "nvme", "nvme,drive=d0,serial=nano"),
+        (
+            "virtio-scsi",
+            "virtio-scsi",
+            "virtio-scsi-pci,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        ("pvscsi", "pvscsi", "pvscsi,id=s scsi-hd,drive=d0,bus=s.0"),
+        (
+            "megaraid",
+            "megaraid",
+            "megasas,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        (
+            "mptsas",
+            "mptsas",
+            "mptsas1068,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
         ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
         ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
     ] {

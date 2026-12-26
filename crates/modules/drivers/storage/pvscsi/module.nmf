@@ -1,0 +1,8 @@
+[module]
+name = pvscsi
+version = 1.0.0
+kind = driver
+arch = x86_64 aarch64 riscv64
+abi = 3
+delivery = package
+hardware = 15ad:07c0

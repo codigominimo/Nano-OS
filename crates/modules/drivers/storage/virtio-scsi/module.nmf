@@ -1,0 +1,9 @@
+[module]
+name = virtio-scsi
+version = 1.0.0
+kind = driver
+arch = x86_64 aarch64 riscv64
+abi = 3
+delivery = package
+depends = virtio-pci>=1.0.0
+hardware = 1af4:1004 1af4:1048

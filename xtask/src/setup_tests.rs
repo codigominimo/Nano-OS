@@ -269,7 +269,7 @@ pub fn run() -> Result<(), String> {
     )?;
     let impostor = medium("nano-setup-impostor", host(other), None)?;
     let serial = converse(&impostor, &blank, true, &[("try again", "")], false)?;
-    contains(&serial, &["NANO install=failed Network(Tls)"])?;
+    contains(&serial, &["NANO install=failed Network(Tls("])?;
     if !asked.lock().map_err(|e| e.to_string())?.is_empty() {
         return Err("se pidió algo a un servidor con otra clave".into());
     }

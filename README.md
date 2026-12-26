@@ -11,7 +11,7 @@ A minimal, modular operating system of its own, written in Rust. It is not a Lin
 | UEFI boot | ISO or USB stick | FAT disk, no ACPI |
 | Installation on an empty disk | yes, with confirmation | yes, with confirmation over the serial port |
 | Drivers from the signed repository | disk | disk |
-| Disks | virtio, SATA, NVMe, SD/eMMC, USB | virtio, SATA, NVMe, SD/eMMC |
+| Disks | virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID | virtio, SATA, NVMe, SD/eMMC, SCSI/SAS/RAID |
 | Network | virtio, Intel, Realtek | virtio |
 | Keyboard, mouse and screen | PS/2 and USB (with hubs) | no |
 | Processes, HTTP server, desktop, AI | yes | no |

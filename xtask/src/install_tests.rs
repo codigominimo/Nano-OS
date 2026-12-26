@@ -30,6 +30,28 @@ fn controllers(installer: &Path) -> Result<(), String> {
     for (name, module, device) in [
         ("ahci", "ahci", "ide-hd,drive=d0,bus=ide.0"),
         ("nvme", "nvme", "nvme,drive=d0,serial=nano"),
+        ("ide", "ide", "piix3-ide,id=p ide-hd,drive=d0,bus=p.0"),
+        (
+            "virtio-scsi",
+            "virtio-scsi",
+            "virtio-scsi-pci,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        ("pvscsi", "pvscsi", "pvscsi,id=s scsi-hd,drive=d0,bus=s.0"),
+        (
+            "megaraid",
+            "megaraid",
+            "megasas,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        (
+            "megaraid-gen2",
+            "megaraid",
+            "megasas-gen2,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        (
+            "mptsas",
+            "mptsas",
+            "mptsas1068,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
         ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
         ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
         ("usb", "usb-storage", "qemu-xhci usb-storage,drive=d0"),
@@ -47,9 +69,10 @@ fn controllers(installer: &Path) -> Result<(), String> {
         let run = qemu::headless(Some(installer), &extra, TIMEOUT)?;
         expect(&run, QEMU_SUCCESS, &installed).map_err(|e| format!("{name}: {e}"))?;
         println!("ok install::installs-on-{name}");
-        // El firmware de QEMU no arranca de SD ni eMMC: ahí se comprueba que el
+        // El firmware de QEMU no arranca de estos discos: ahí se comprueba que el
         // controlador relee la tabla, y lo escrito arrancando la imagen como virtio.
-        let (step, iso, args, wanted) = if module == "sdhci" {
+        let unbootable = ["sdhci", "pvscsi", "megaraid", "mptsas"].contains(&module);
+        let (step, iso, args, wanted) = if unbootable {
             let skipped = "NANO install.skipped disk=0 NotEmpty";
             (
                 "rereads",
@@ -65,7 +88,7 @@ fn controllers(installer: &Path) -> Result<(), String> {
         let run = qemu::headless(iso, &extra, TIMEOUT)?;
         expect(&run, QEMU_SUCCESS, &wanted).map_err(|e| format!("{name}: {e}"))?;
         println!("ok install::{step}-on-{name}");
-        if module == "sdhci" {
+        if unbootable {
             boot(
                 &format!("boots-what-{name}-wrote"),
                 None,

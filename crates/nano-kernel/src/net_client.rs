@@ -25,6 +25,18 @@ const RST: u8 = 0x04;
 const PSH: u8 = 0x08;
 const ACK: u8 = 0x10;
 
+/// El error de la biblioteca TLS. No cuenta al comparar.
+#[derive(Debug)]
+pub struct Cause(pub embedded_tls::TlsError);
+
+impl PartialEq for Cause {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Cause {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FetchError {
     /// Nadie contesta.
@@ -36,7 +48,7 @@ pub enum FetchError {
     Response,
     Status(u16),
     /// El saludo TLS falló o el servidor no tiene la clave fijada.
-    Tls,
+    Tls(Cause),
     /// No hay ninguna fuente de aleatoriedad.
     NoEntropy,
 }

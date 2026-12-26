@@ -1,0 +1,14 @@
+[package]
+name = "nano-drv-mptsas"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "mptsas"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nano-driver = { path = "../../../../nano-driver" }
+nano-kernel = { path = "../../../../nano-kernel" }

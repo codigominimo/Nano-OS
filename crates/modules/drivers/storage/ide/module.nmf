@@ -1,0 +1,8 @@
+[module]
+name = ide
+version = 1.0.0
+kind = driver
+arch = x86_64
+abi = 3
+delivery = package
+class = 01.01.00 01.01.05 01.01.0a 01.01.0f 01.01.80 01.01.85 01.01.8a 01.01.8f

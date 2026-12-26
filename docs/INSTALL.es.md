@@ -140,6 +140,11 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento
 | `nvme` | SSD NVMe (primer espacio de nombres, bloques de 512 bytes) | QEMU |
 | `sdhci` | tarjetas SD y eMMC en controladores SDHCI (primera ranura; el arranque desde ellas depende del firmware) | QEMU |
 | `usb-storage` | discos y memorias USB (conectados al encender a un puerto xHCI o a un concentrador; sectores de 512 bytes, hasta 2 TiB) | QEMU |
+| `virtio-scsi` | discos de máquinas virtuales y nubes | QEMU |
+| `ide` | discos IDE/PATA y SATA en modo compatible, por PIO (lento; solo x86-64) | QEMU |
+| `pvscsi` | discos paravirtuales de VMware | QEMU (su firmware no arranca de ellos) |
+| `megaraid` | discos lógicos de LSI MegaRAID SAS 1078 y 2108 | QEMU (su firmware no arranca de ellos) |
+| `mptsas` | LSI SAS 1064 y 1068 | QEMU (su firmware no arranca de ellos) |
 
 Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
 
@@ -165,7 +170,7 @@ Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinc
 
 - **Se confía en el repositorio por su clave, no por certificados.** La descarga usa TLS 1.3 contra la clave P-256 fijada al compilar, así que no se puede usar directamente un servidor público como GitHub. Ver [HTTPS](#https).
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- No hay Wi-Fi ni adaptadores de red USB. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
+- No hay Wi-Fi ni adaptadores de red USB. De RAID por hardware solo MegaRAID 1078 y 2108; no hay discos tras Intel VMD. De las controladoras SCSI se ven los ocho primeros destinos (LUN 0); en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.

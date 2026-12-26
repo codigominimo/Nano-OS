@@ -89,7 +89,7 @@ impl Client<'_> {
         )
         .map_err(|error| match error {
             FetchError::NoEntropy => "no randomness source",
-            FetchError::Tls => "TLS handshake failed",
+            FetchError::Tls(_) => "TLS handshake failed",
             _ => "could not download",
         })?;
         Ok(&self.buffer[body])

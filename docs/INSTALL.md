@@ -140,6 +140,11 @@ They run with full privileges: a fault in one stops the system. For now they can
 | `nvme` | NVMe SSDs (first namespace, 512-byte blocks) | QEMU |
 | `sdhci` | SD and eMMC cards on SDHCI controllers (first slot; booting from them depends on the firmware) | QEMU |
 | `usb-storage` | USB disks and sticks (plugged in at power-on into an xHCI port or a hub; 512-byte sectors, up to 2 TiB) | QEMU |
+| `virtio-scsi` | virtual machine and cloud disks | QEMU |
+| `ide` | IDE/PATA disks and SATA in legacy mode, by PIO (slow; x86-64 only) | QEMU |
+| `pvscsi` | VMware paravirtual disks | QEMU (its firmware cannot boot from them) |
+| `megaraid` | LSI MegaRAID SAS 1078 and 2108 logical disks | QEMU (its firmware cannot boot from them) |
+| `mptsas` | LSI SAS 1064 and 1068 | QEMU (its firmware cannot boot from them) |
 
 None has been tested on real hardware. On a machine with disks, the installer writes to the one you choose among the empty ones.
 
@@ -165,7 +170,7 @@ It only sees what is plugged in at power-on, directly or behind hubs (up to five
 
 - **The repository is trusted by its key, not by certificates.** Downloads use TLS 1.3 against the P-256 key fixed at build time, so a public server such as GitHub cannot be used directly. See [HTTPS](#https).
 - The DHCP lease is not renewed. Only the first DNS server and IPv4 addresses are used. Neither is authenticated.
-- No Wi-Fi or USB network adapters. No hardware RAID or disks behind Intel VMD; storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
+- No Wi-Fi or USB network adapters. Of hardware RAID only MegaRAID 1078 and 2108; no disks behind Intel VMD. SCSI controllers expose the first eight targets (LUN 0); storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
 - Drivers cannot be loaded from USB.
 - Packages are not read from USB; "local packages" means included in the ISO itself.
 - The `ai` macromodule needs the model on the medium: the base ISO cannot install it.

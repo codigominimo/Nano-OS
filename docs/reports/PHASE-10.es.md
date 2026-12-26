@@ -53,6 +53,7 @@ El tiempo de arranque no se ha medido. El ELF de ARM64 salió idéntico al recon
 | Bus PCIe (ECAM del árbol de dispositivos, bus 0, reparto de BAR) | sí | sí | QEMU |
 | Disco `virtio-blk` (paquete firmado del repositorio) | sí | sí | QEMU: lectura y escritura |
 | Discos `ahci` (SATA), `nvme` y `sdhci` (SD y eMMC), del repositorio | sí | sí | QEMU: lectura y escritura |
+| Discos SCSI `virtio-scsi`, `pvscsi`, `megaraid` y `mptsas`, del repositorio | sí | sí | QEMU: lectura y escritura |
 | Aleatoriedad `virtio-rng` | sí | sí | QEMU |
 | Red `virtio-net` (mismo código que x86-64) | sí | sí | QEMU: dirección por DHCP |
 

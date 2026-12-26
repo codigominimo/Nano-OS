@@ -3,7 +3,7 @@
 
 use crate::entropy;
 use crate::net::Nic;
-use crate::net_client::{self, Endpoint, FetchError};
+use crate::net_client::{self, Cause, Endpoint, FetchError};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -106,7 +106,7 @@ pub fn get(
         },
     };
     tls.open(TlsContext::new(&config, provider))
-        .map_err(|_| FetchError::Tls)?;
+        .map_err(|error| FetchError::Tls(Cause(error)))?;
     let result = net_client::request(&mut tls, path, out);
     // El cierre ordenado es cortesía: la longitud ya se ha comprobado.
     if let Ok(stream) = tls.close() {

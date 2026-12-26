@@ -53,6 +53,7 @@ Boot time was not measured. The ARM64 ELF came out identical on rebuild; the RIS
 | PCIe bus (ECAM from the device tree, bus 0, BAR assignment) | yes | yes | QEMU |
 | `virtio-blk` disk (signed package from the repository) | yes | yes | QEMU: read and write |
 | `ahci` (SATA), `nvme` and `sdhci` (SD and eMMC) disks, from the repository | yes | yes | QEMU: read and write |
+| `virtio-scsi`, `pvscsi`, `megaraid` and `mptsas` SCSI disks, from the repository | yes | yes | QEMU: read and write |
 | `virtio-rng` randomness | yes | yes | QEMU |
 | `virtio-net` network (same code as x86-64) | yes | yes | QEMU: address over DHCP |
 
