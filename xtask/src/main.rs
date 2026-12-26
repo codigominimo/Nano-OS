@@ -723,7 +723,13 @@ fn main() -> ExitCode {
         "serve" => serve(),
         "desktop" => desktop(),
         "ai" => ai(),
-        "virt" => virt::run(&env::args().nth(2).unwrap_or_default()),
+        "virt" => {
+            let arg = |n| env::args().nth(n).unwrap_or_default();
+            match arg(3).as_str() {
+                "media" => virt::media(&arg(2), &arg(4)),
+                _ => virt::run(&arg(2)),
+            }
+        }
         _ => {
             Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt>".into())
         }

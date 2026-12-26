@@ -38,6 +38,20 @@ cargo xtask build repo.example:8000
 
 La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; `cargo xtask test` solo comprueba el caso de un nombre que no existe, para no depender de Internet. `cargo xtask repo` solo escucha en este equipo; con `--lan`, en toda la red local.
 
+## ARM64 y RISC-V
+
+Genera un disco que arranca por UEFI e instala **sin preguntar** en el primer disco vacío; los discos con datos no se tocan. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
+
+```powershell
+cargo xtask virt arm64 media 10.0.2.2:8000
+```
+
+```powershell
+cargo xtask repo
+```
+
+El disco queda en `build/nano-setup-arm64.img` (con `riscv64`, en `build/nano-setup-riscv64.img`). El repositorio hace falta para instalar y en cada arranque posterior. Solo probado en las máquinas `virt` de QEMU con `acpi=off`, con disco y red virtio para el instalador.
+
 ## Probar en un PC real
 
 Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.

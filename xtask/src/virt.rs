@@ -4,7 +4,7 @@ use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, cargo_env, expect, pe, q
 use nano_kernel::{elf, fat};
 use std::env;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
 pub struct Machine {
@@ -94,6 +94,30 @@ fn uefi_disk(machine: &Machine, files: &[fat::File]) -> Result<PathBuf, String> 
     Ok(disk)
 }
 
+/// El disco de instalación de `machine`: arranca por UEFI e instala en el primer
+/// disco vacío usando el repositorio de `repository` (dirección:puerto).
+fn setup_disk(machine: &Machine, repository: &str) -> Result<PathBuf, String> {
+    let address = format!("{repository}\n");
+    let disk = uefi_disk(
+        machine,
+        &[(b"REPO       ", address.as_bytes()), (b"INSTALL    ", b"1")],
+    )?;
+    let out = root().join(format!("build/nano-setup-{}.img", machine.name));
+    fs::copy(&disk, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(out)
+}
+
+/// `cargo xtask virt <arm64|riscv64> media a.b.c.d:puerto`.
+pub fn media(name: &str, repository: &str) -> Result<(), String> {
+    let machine = find(name)?;
+    // El kernel solo entiende una dirección IPv4 con su puerto.
+    repository
+        .parse::<SocketAddrV4>()
+        .map_err(|_| "uso: cargo xtask virt <arm64|riscv64> media a.b.c.d:puerto")?;
+    println!("{}", setup_disk(machine, repository)?.display());
+    Ok(())
+}
+
 /// QEMU con su firmware UEFI, arrancando de `disk`.
 fn uefi_run(machine: &Machine, disk: &Path, extra: &[&str]) -> Result<qemu::Run, String> {
     let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
@@ -119,11 +143,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
         0,
         repo::Log::default(),
     )?;
-    let address = format!("10.0.2.2:{port}\n");
-    let source = uefi_disk(
-        machine,
-        &[(b"REPO       ", address.as_bytes()), (b"INSTALL    ", b"1")],
-    )?;
+    let source = setup_disk(machine, &format!("10.0.2.2:{port}"))?;
     let target = root().join(format!("build/installed-{}.img", machine.name));
     fs::write(&target, vec![0; 16 << 20]).map_err(|e| e.to_string())?;
     let drive = format!("file={},format=raw,if=none,id=d0", target.display());
@@ -209,12 +229,16 @@ fn boot(machine: &Machine, feature: Option<&str>) -> Result<qemu::Run, String> {
     qemu::kernel(machine.qemu, machine.args, &kernel, TIMEOUT)
 }
 
-/// Arranca y muestra la consola.
-pub fn run(name: &str) -> Result<(), String> {
-    let machine = MACHINES
+fn find(name: &str) -> Result<&'static Machine, String> {
+    MACHINES
         .iter()
         .find(|m| m.name == name)
-        .ok_or("uso: cargo xtask virt <arm64|riscv64>")?;
+        .ok_or_else(|| "uso: cargo xtask virt <arm64|riscv64>".into())
+}
+
+/// Arranca y muestra la consola.
+pub fn run(name: &str) -> Result<(), String> {
+    let machine = find(name)?;
     let run = boot(machine, None)?;
     print!("{}", run.serial);
     expect(&run, QEMU_SUCCESS, &["NANO READY"])
