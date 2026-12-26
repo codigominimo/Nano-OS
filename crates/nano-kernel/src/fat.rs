@@ -54,6 +54,37 @@ pub fn volume_bytes(efi: &[u8], files: &[File]) -> Option<usize> {
     Some((geometry(efi, files)?.total * SECTOR).next_multiple_of(ALIGN))
 }
 
+/// Entradas de nombre largo en `offset`, de la última parte a la primera.
+/// Devuelve cuánto ocupan.
+fn long_name(image: &mut [u8], offset: usize, long: &str, short: &[u8; 11]) -> Option<usize> {
+    const PLACES: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+    if !long.is_ascii() || long.is_empty() || long.len() > 2 * PLACES.len() {
+        return None;
+    }
+    let sum = short
+        .iter()
+        .fold(0_u8, |sum, &b| sum.rotate_right(1).wrapping_add(b));
+    let parts = long.len().div_ceil(PLACES.len());
+    for part in 0..parts {
+        let number = parts - part;
+        let entry = image.get_mut(offset + 32 * part..)?.get_mut(..32)?;
+        entry.fill(0);
+        entry[0] = number as u8 | if part == 0 { 0x40 } else { 0 };
+        entry[11] = 0x0F;
+        entry[13] = sum;
+        for (index, &place) in PLACES.iter().enumerate() {
+            let at = (number - 1) * PLACES.len() + index;
+            let value = match long.as_bytes().get(at) {
+                Some(&letter) => u16::from(letter),
+                None if at == long.len() => 0,
+                None => 0xFFFF,
+            };
+            entry[place..place + 2].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Some(32 * parts)
+}
+
 fn set_fat(image: &mut [u8], fat_sectors: usize, cluster: usize, value: u16) {
     for copy in 0..2 {
         let offset = (1 + copy * fat_sectors) * SECTOR + cluster * 3 / 2;
@@ -83,6 +114,18 @@ fn entry(
 
 /// Escribe el volumen en `image`, que debe medir [`volume_bytes`].
 pub fn write_volume(image: &mut [u8], efi: &[u8], files: &[File]) -> Option<()> {
+    write_volume_as(image, b"BOOTX64 EFI", None, efi, files)
+}
+
+/// Como `write_volume`, con el nombre de arranque de otra arquitectura; `long`
+/// es su nombre largo (hasta 26 signos ASCII) si no cabe en 8+3.
+pub fn write_volume_as(
+    image: &mut [u8],
+    name: &[u8; 11],
+    long: Option<&str>,
+    efi: &[u8],
+    files: &[File],
+) -> Option<()> {
     let g = geometry(efi, files)?;
     if Some(image.len()) != volume_bytes(efi, files) {
         return None;
@@ -137,12 +180,16 @@ pub fn write_volume(image: &mut [u8], efi: &[u8], files: &[File]) -> Option<()> 
     entry(image, at(2) + 96, b"NANO       ", DIRECTORY, 4, 0);
 
     let mut cluster = FIRST_FILE_CLUSTER;
-    let boot = [(3, b"BOOTX64 EFI", efi)];
+    let boot = [(3, name, efi)];
     let nano = files.iter().map(|f| (4, f.0, f.1));
     for (index, (directory, name, data)) in boot.into_iter().chain(nano).enumerate() {
         // BOOTX64 es la primera entrada de BOOT; el resto siguen en NANO.
         let slot = if directory == 3 { 0 } else { index - 1 };
-        let offset = at(directory) + 64 + 32 * slot;
+        let mut offset = at(directory) + 64 + 32 * slot;
+        // El nombre largo precede a la entrada corta del ejecutable.
+        if let Some(long) = long.filter(|_| directory == 3) {
+            offset += long_name(image, offset, long, name)?;
+        }
         entry(image, offset, name, 0x20, cluster, data.len());
         put(image, at(cluster), data);
         let last = cluster + clusters_of(data) - 1;

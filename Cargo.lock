@@ -180,6 +180,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano-efi"
+version = "0.1.0"
+
+[[package]]
 name = "nano-gui"
 version = "0.1.0"
 dependencies = [

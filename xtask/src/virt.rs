@@ -1,6 +1,7 @@
 //! ARM64 y RISC-V en las máquinas `virt`: la misma batería básica en ambas.
 
-use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, expect, qemu, repo, root};
+use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, cargo_env, expect, pe, qemu, repo, root};
+use nano_kernel::{elf, fat};
 use std::env;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -54,6 +55,67 @@ fn build(machine: &Machine, feature: Option<&str>) -> Result<PathBuf, String> {
     Ok(target.join(machine.target).join("release/nano-virt"))
 }
 
+/// El disco de arranque UEFI: un volumen FAT con el kernel dentro de su
+/// cargador.
+fn uefi_disk(machine: &Machine) -> Result<PathBuf, String> {
+    let kernel = fs::read(build(machine, None)?).map_err(|e| e.to_string())?;
+    let (elf_machine, pe_machine, name, long) = match machine.name {
+        "arm64" => (elf::AARCH64, 0xAA64, b"BOOTAA64EFI", None),
+        _ => (elf::RISCV, 0x5064, b"BOOTRI~1EFI", Some("BOOTRISCV64.EFI")),
+    };
+    let (_, flat) = elf::flatten(&kernel, elf_machine).ok_or("kernel ELF no válido")?;
+    let path = root().join(format!("build/kernel-{}.bin", machine.name));
+    fs::write(&path, flat).map_err(|e| e.to_string())?;
+    cargo_env(
+        &[
+            "rustc",
+            "--package",
+            "nano-efi",
+            "--release",
+            "--target",
+            machine.target,
+            "--",
+            "-Crelocation-model=pie",
+        ],
+        &[("NANO_KERNEL", path.as_os_str())],
+    )?;
+    let directory = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"));
+    let loader = directory.join(machine.target).join("release/nano-efi");
+    let loader = fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
+    let efi = pe::efi(&loader, elf_machine, pe_machine)?;
+    let size = fat::volume_bytes(&efi, &[]).ok_or("el cargador no cabe en FAT12")?;
+    let mut volume = vec![0; size];
+    fat::write_volume_as(&mut volume, name, long, &efi, &[])
+        .ok_or("no se pudo crear el volumen")?;
+    let disk = root().join(format!("build/uefi-{}.img", machine.name));
+    fs::write(&disk, volume).map_err(|e| e.to_string())?;
+    Ok(disk)
+}
+
+/// Arranca desde el firmware UEFI de QEMU, sin `-kernel`.
+fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
+    let disk = uefi_disk(machine)?;
+    let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
+    let mut args = machine.args.to_vec();
+    // Sin ACPI, el firmware publica el árbol de dispositivos.
+    args[1] = "virt,acpi=off";
+    args.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=boot"]);
+    let code = match machine.name {
+        "arm64" => ["edk2-aarch64-code.fd", "edk2-arm-vars.fd"],
+        _ => ["edk2-riscv-code.fd", "edk2-riscv-vars.fd"],
+    };
+    let run = qemu::firmware(machine.qemu, &args, code, TIMEOUT)?;
+    expect(
+        &run,
+        QEMU_SUCCESS,
+        &["NANO efi", "NANO paging=ok", "NANO READY"],
+    )
+    .map_err(|e| format!("{} uefi: {e}", machine.name))?;
+    println!("ok {}::boots-from-uefi", machine.name);
+    Ok(())
+}
 fn boot(machine: &Machine, feature: Option<&str>) -> Result<qemu::Run, String> {
     let kernel = build(machine, feature)?;
     qemu::kernel(machine.qemu, machine.args, &kernel, TIMEOUT)
@@ -234,6 +296,7 @@ pub fn test() -> Result<(), String> {
             expect(&run, code, markers).map_err(|e| format!("{} {name}: {e}", machine.name))?;
             println!("ok {}::{name}", machine.name);
         }
+        boots_from_uefi(machine)?;
         disk(machine)?;
         other_disks(machine)?;
     }

@@ -59,6 +59,6 @@ La red y la aleatoriedad van enlazadas en el kernel. Los de disco se descargan: 
 ## Límites
 
 - Sin procesos, llamadas al sistema, programas del repositorio, instalación, servidor, teclado, pantalla, escritorio ni IA: siguen siendo solo de x86-64. Sin puentes PCI ni USB.
-- Sin UEFI ni ISO, y sin probar en placas reales.
+- Arrancan por UEFI desde un disco FAT (`nano-efi` lleva el kernel dentro y toma del firmware el árbol de dispositivos y el mapa de memoria), probado solo con el EDK II de QEMU con `acpi=off`. Sin ACPI, sin EL2 (lo habitual en placas ARM64), sin ISO, sin instalación en disco y sin probar en placas reales.
 - Las direcciones de la UART, el GIC y el dispositivo de salida son las de `virt`, no se leen del árbol.
 - Una sola CPU. No hay ARM de 32 bits ni ESP32.

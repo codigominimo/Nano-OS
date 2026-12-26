@@ -49,6 +49,34 @@ pub fn kernel(qemu: &str, args: &[&str], kernel: &Path, timeout: Duration) -> Re
     collect(command, timeout)
 }
 
+/// Una máquina `virt` que arranca con su firmware UEFI: código y variables,
+/// que se copian porque el firmware escribe en ellas.
+pub fn firmware(
+    qemu: &str,
+    args: &[&str],
+    [code, vars]: [&str; 2],
+    timeout: Duration,
+) -> Result<Run, String> {
+    let program = sibling(qemu)?;
+    let share = program.parent().unwrap_or(Path::new(".")).join("share");
+    let copy = crate::root().join("build").join(vars);
+    std::fs::copy(share.join(vars), &copy).map_err(|e| format!("{vars}: {e}"))?;
+    let pflash = |unit: u8, path: &Path, extra: &str| {
+        format!(
+            "if=pflash,format=raw,unit={unit},file={}{extra}",
+            path.display()
+        )
+    };
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .args(["-m", "256", "-display", "none", "-monitor", "none"])
+        .args(["-nic", "none", "-no-reboot", "-serial", "stdio"])
+        .args(["-drive", &pflash(0, &share.join(code), ",readonly=on")])
+        .args(["-drive", &pflash(1, &copy, "")]);
+    collect(command, timeout)
+}
+
 fn find_firmware(qemu: &Path) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("NANO_OVMF") {
         return Ok(path.into());

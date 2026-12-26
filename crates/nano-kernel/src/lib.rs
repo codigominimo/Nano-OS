@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod elf;
 pub mod fat;
 pub mod fdt;
+pub mod fdt_reserve;
 pub mod heap;
 pub mod initrd;
 pub mod input;

@@ -191,6 +191,10 @@ fn arm(interval: u64) {
 pub fn timer_start(interval: u64) {
     INTERVAL.store(interval, Ordering::Relaxed);
     write32(GICD, 1);
+    // El firmware puede haber dejado otras habilitadas.
+    for bank in 0..4 {
+        write32(GICD + 0x180 + bank * 4, u32::MAX);
+    }
     write32(GICD + 0x100, 1 << TIMER_IRQ);
     write32(GICC + 4, 0xFF);
     write32(GICC, 1);

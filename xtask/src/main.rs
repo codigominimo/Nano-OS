@@ -5,6 +5,7 @@ mod gui_tests;
 mod image;
 mod install_tests;
 mod net_tests;
+mod pe;
 mod png;
 mod qemu;
 mod repo;
@@ -33,9 +34,15 @@ fn root() -> PathBuf {
 }
 
 fn cargo(args: &[&str]) -> Result<(), String> {
+    cargo_env(args, &[])
+}
+
+/// Como `cargo`, con más variables de entorno.
+fn cargo_env(args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Result<(), String> {
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args(args)
         .env("NANO_PUBLIC_KEY", sign::public_hex(&sign::key()?))
+        .envs(extra.iter().copied())
         .current_dir(root())
         .status()
         .map_err(|e| format!("cargo: {e}"))?;

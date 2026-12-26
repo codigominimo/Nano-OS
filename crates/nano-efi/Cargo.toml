@@ -1,0 +1,12 @@
+[package]
+name = "nano-efi"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nano-efi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]

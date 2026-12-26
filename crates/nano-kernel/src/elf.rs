@@ -5,6 +5,9 @@
 pub const AARCH64: u16 = 183;
 pub const RISCV: u16 = 243;
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 const LOAD: u32 = 1;
 const DYNAMIC: u32 = 2;
 const PHDR_BYTES: usize = 56;
@@ -40,10 +43,37 @@ fn long(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(*data.get(at..)?.first_chunk()?))
 }
 
+/// Un ejecutable de dirección fija (`ET_EXEC`) como imagen de memoria, desde su
+/// primer segmento: su base y sus bytes, ceros incluidos.
+pub fn flatten(file: &[u8], machine: u16) -> Option<(u64, Vec<u8>)> {
+    let image = parse_type(file, machine, 2)?;
+    let base = image.segments().map(|s| s.address).min()?;
+    let size = usize::try_from(image.size()?.checked_sub(base)?).ok()?;
+    if size > 16 << 20 {
+        return None;
+    }
+    let mut memory = vec![0; size];
+    for segment in image.segments() {
+        let source = image.content(segment)?;
+        let to = usize::try_from(segment.address - base).ok()?;
+        memory
+            .get_mut(to..to.checked_add(source.len())?)?
+            .copy_from_slice(source);
+    }
+    Some((base, memory))
+}
+
 /// `None` si no es un ELF64 reubicable de `machine`.
 pub fn parse(file: &[u8], machine: u16) -> Option<Image<'_>> {
-    // ELF64, little endian, de tipo `ET_DYN`.
-    if !file.starts_with(b"\x7FELF\x02\x01") || half(file, 16)? != 3 || half(file, 18)? != machine {
+    parse_type(file, machine, 3)
+}
+
+fn parse_type(file: &[u8], machine: u16, kind: u16) -> Option<Image<'_>> {
+    // ELF64, little endian.
+    if !file.starts_with(b"\x7FELF\x02\x01")
+        || half(file, 16)? != kind
+        || half(file, 18)? != machine
+    {
         return None;
     }
     let table = usize::try_from(long(file, 32)?).ok()?;
@@ -95,8 +125,8 @@ impl Image<'_> {
     }
 
     /// Copia los segmentos en `memory` (a ceros, de `size` bytes) y la prepara
-    /// para ejecutarse en `base`.
-    pub fn load(&self, memory: &mut [u8], base: u64) -> Option<()> {
+    /// para ejecutarse en `base`. Devuelve dónde quedaron punteros reubicados.
+    pub fn load(&self, memory: &mut [u8], base: u64) -> Option<Vec<u64>> {
         for segment in self.segments() {
             let source = self.content(segment)?;
             let to = usize::try_from(segment.address).ok()?;
@@ -107,9 +137,10 @@ impl Image<'_> {
         self.relocate(memory, base)
     }
 
-    fn relocate(&self, memory: &mut [u8], base: u64) -> Option<()> {
+    fn relocate(&self, memory: &mut [u8], base: u64) -> Option<Vec<u64>> {
+        let mut pointers = Vec::new();
         let Some(dynamic) = self.of_type(DYNAMIC).next() else {
-            return Some(());
+            return Some(pointers);
         };
         let (mut table, mut bytes) = (0, 0);
         for entry in self.content(dynamic)?.as_chunks::<16>().0 {
@@ -141,8 +172,9 @@ impl Image<'_> {
             memory
                 .get_mut(at..at.checked_add(8)?)?
                 .copy_from_slice(&value.to_le_bytes());
+            pointers.push(at as u64);
         }
-        Some(())
+        Some(pointers)
     }
 }
 
