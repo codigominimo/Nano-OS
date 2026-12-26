@@ -61,7 +61,7 @@ Llamadas al sistema, IPC, dispositivos y módulos llevarán versión propia y ti
 
 ## Instalación
 
-La ISO incluye pantalla, teclado y red. Los demás controladores, incluido el del disco, se descargan según el hardware detectado y se guardan en `EFI/NANO/DRIVERS`, que lee el firmware antes de que arranque el kernel (ver [instalación modular](INSTALL.md)). Un medio con `EFI/NANO/INSTALL` verifica el lote de paquetes, crea en el primer disco vacío una GPT con una partición EFI y copia en ella el kernel y los paquetes. Un solo paquete dudoso aborta antes de escribir.
+La ISO incluye pantalla, teclado y red. Los demás controladores, incluido el del disco, se descargan según el hardware detectado y se guardan en `EFI/NANO/DRIVERS`, que lee el firmware antes de que arranque el kernel (ver [instalación modular](INSTALL.md)). Un medio con `EFI/NANO/INSTALL` verifica el lote de paquetes, crea en el primer disco vacío una GPT con tres particiones: el cargador (`nano-loader`), un sistema con el kernel y los paquetes, y un hueco para el segundo sistema (ver [actualización del kernel](KERNEL-UPDATE.md)). Un solo paquete dudoso aborta antes de escribir.
 
 Un paquete lleva nombre, versión, arquitectura, contenido y firma Ed25519 sobre todo ello. La clave pública se fija al compilar el kernel.
 

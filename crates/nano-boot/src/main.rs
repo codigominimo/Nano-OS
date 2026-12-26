@@ -93,6 +93,7 @@ static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
     catalog: None,
     setup: None,
     drivers: None,
+    loader: None,
 }));
 
 #[derive(Clone, Copy)]
@@ -118,6 +119,7 @@ struct Handoff {
     setup: Option<&'static [u8]>,
     /// Controladores del disco instalado o del medio.
     drivers: Option<&'static [u8]>,
+    loader: Option<&'static [u8]>,
 }
 
 /// Punto de entrada que invoca el firmware.
@@ -157,6 +159,7 @@ pub unsafe extern "efiapi" fn efi_main(
             .and_then(|_| file("\\EFI\\BOOT\\BOOTX64.EFI"));
         let catalog = file("\\EFI\\NANO\\CATALOG");
         let drivers = file("\\EFI\\NANO\\DRIVERS");
+        let loader = file("\\EFI\\NANO\\LOADER");
         let removal = file("\\EFI\\NANO\\REMOVE");
         let display = uefi::display(services);
         let model = file("\\EFI\\NANO\\MODEL");
@@ -193,6 +196,7 @@ pub unsafe extern "efiapi" fn efi_main(
             catalog,
             setup,
             drivers,
+            loader,
         };
 
         // Pila propia: la del firmware vive en memoria recuperable.
@@ -291,6 +295,7 @@ extern "efiapi" fn run() -> ! {
             network,
             devices: &devices,
             efi,
+            boot: handoff.loader,
             bundle: handoff.packages,
             catalog: handoff.catalog,
             repository,
@@ -311,7 +316,7 @@ extern "efiapi" fn run() -> ! {
         packages::install(
             &mut frames,
             &mut disks,
-            efi,
+            (efi, handoff.loader),
             bundle,
             catalog,
             handoff.drivers,

@@ -1,0 +1,10 @@
+[package]
+name = "nano-loader"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nano-loader"
+path = "src/main.rs"
+test = false
+bench = false

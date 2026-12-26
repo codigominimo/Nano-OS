@@ -107,6 +107,8 @@ pub enum Failure {
     MissingPackage,
     MissingModel,
     NotInstalled,
+    /// El medio no trae el cargador.
+    NoLoader,
     /// El repositorio ofrece algo más antiguo que lo instalado.
     Downgrade,
     /// El detalle solo se lee al imprimirlo.
@@ -233,8 +235,8 @@ fn with_volume(
     })
 }
 
-/// El primer disco instalado por nosotros y los sectores de su partición.
-pub fn find_installed(disks: &mut [Box<dyn Disk>]) -> Result<(usize, u64), Failure> {
+/// El primer disco instalado por nosotros y dónde está su sistema.
+pub fn find_installed(disks: &mut [Box<dyn Disk>]) -> Result<(usize, (u64, u64)), Failure> {
     disks
         .iter_mut()
         .enumerate()
@@ -242,11 +244,11 @@ pub fn find_installed(disks: &mut [Box<dyn Disk>]) -> Result<(usize, u64), Failu
         .ok_or(Failure::NotInstalled)
 }
 
-/// Lee la partición entera y la presta a `use_it`.
+/// Lee el sistema entero y la presta a `use_it`.
 pub fn with_partition(
     frames: &mut FrameAllocator,
     disk: &mut dyn Disk,
-    sectors: u64,
+    (first, sectors): (u64, u64),
     use_it: impl FnOnce(&mut FrameAllocator, &mut dyn Disk, &[u8]) -> Result<usize, Failure>,
 ) -> Result<usize, Failure> {
     let bytes = usize::try_from(sectors)
@@ -254,8 +256,7 @@ pub fn with_partition(
         .and_then(|s| s.checked_mul(install::SECTOR))
         .ok_or(Failure::TooBig)?;
     with_memory(frames, bytes, |frames, old| {
-        disk.read(install::PARTITION_START, old)
-            .map_err(|e| Failure::Disk(e.into()))?;
+        disk.read(first, old).map_err(|e| Failure::Disk(e.into()))?;
         use_it(frames, disk, old)
     })
 }
@@ -279,10 +280,16 @@ pub fn write_disk(
     frames: &mut FrameAllocator,
     disk: &mut dyn Disk,
     efi: &[u8],
+    loader: Option<&[u8]>,
     contents: &Contents,
 ) -> Result<(), Failure> {
-    with_volume(frames, efi, contents, |volume| {
-        install::install(disk, volume).map_err(Failure::Disk)?;
+    let loader = loader.ok_or(Failure::NoLoader)?;
+    let bytes = fat::volume_bytes(loader, &[]).ok_or(Failure::TooBig)?;
+    with_volume(frames, efi, contents, |system| {
+        // El cargador, en su propio volumen.
+        let mut boot = alloc::vec![0; bytes];
+        fat::write_volume(&mut boot, loader, &[]).ok_or(Failure::TooBig)?;
+        install::install_slots(disk, &boot, system).map_err(Failure::Disk)?;
         Ok(0)
     })
     .map(drop)
@@ -290,10 +297,13 @@ pub fn write_disk(
 
 /// Instalación sin preguntas. `selection` son macromódulos o módulos, o `*`
 /// para todo el lote.
+/// El kernel que se instala y el cargador que lo arranca.
+pub type Images<'a> = (&'a [u8], Option<&'a [u8]>);
+
 fn try_install(
     frames: &mut FrameAllocator,
     disks: &mut [Box<dyn Disk>],
-    efi: &[u8],
+    (efi, loader): Images,
     bundle: Option<&[u8]>,
     published: Option<&[u8]>,
     drivers: &[u8],
@@ -330,7 +340,7 @@ fn try_install(
     // El primer disco vacío.
     let mut last = Failure::NoDisk;
     for (index, disk) in disks.iter_mut().enumerate() {
-        match write_disk(frames, disk.as_mut(), efi, &contents) {
+        match write_disk(frames, disk.as_mut(), efi, loader, &contents) {
             Ok(()) => return Ok(index),
             Err(Failure::Disk(error)) => {
                 let _ = writeln!(Serial, "NANO install.skipped disk={index} {error:?}");
@@ -349,11 +359,11 @@ fn try_remove(
     disks: &mut [Box<dyn Disk>],
     name: &[u8],
 ) -> Result<usize, Failure> {
-    let (index, sectors) = find_installed(disks)?;
+    let (index, system) = find_installed(disks)?;
     with_partition(
         frames,
         disks[index].as_mut(),
-        sectors,
+        system,
         |frames, disk, old| {
             let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
             let mut selection = names(fat::read(old, PROFILES).ok_or(Failure::UnknownProfile)?)?;
@@ -386,14 +396,14 @@ fn try_remove(
 pub fn install(
     frames: &mut FrameAllocator,
     disks: &mut [Box<dyn Disk>],
-    efi: &[u8],
+    images: Images,
     bundle: Option<&[u8]>,
     catalog: Option<&[u8]>,
     drivers: Option<&[u8]>,
     selection: &[u8],
 ) {
     let drivers = drivers.unwrap_or_default();
-    let _ = match try_install(frames, disks, efi, bundle, catalog, drivers, selection) {
+    let _ = match try_install(frames, disks, images, bundle, catalog, drivers, selection) {
         Ok(index) => writeln!(Serial, "NANO install=ok disk={index}"),
         Err(failure) => writeln!(Serial, "NANO install=failed {failure:?}"),
     };

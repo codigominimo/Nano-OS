@@ -47,6 +47,8 @@ pub struct Installer<'a> {
     pub network: Option<Config>,
     pub devices: &'a [pci::Device],
     pub efi: &'a [u8],
+    /// Cargador que arranca el sistema instalado.
+    pub boot: Option<&'a [u8]>,
     /// Paquetes y catálogo que trae el medio, si los trae.
     pub bundle: Option<&'a [u8]>,
     pub catalog: Option<&'a [u8]>,
@@ -285,7 +287,7 @@ impl Installer<'_> {
     /// Lleva un disco instalado a las versiones del repositorio. Conserva su
     /// kernel y lo que se eligió. `Ok(false)` si no había nada que hacer.
     fn update(&mut self, catalog: &[u8], parsed: &Catalog) -> Result<bool, Failure> {
-        let (disk, sectors) = packages::find_installed(self.disks)?;
+        let (disk, system) = packages::find_installed(self.disks)?;
         let question = format!(
             "Se actualizará el disco {disk}; no apagues mientras escribe. Escribe SI para continuar:"
         );
@@ -297,7 +299,7 @@ impl Installer<'_> {
         // Fuera de la lista mientras se descarga con el resto del instalador.
         let mut target = self.disks.remove(disk);
         let result =
-            packages::with_partition(frames, target.as_mut(), sectors, |frames, to, old| {
+            packages::with_partition(frames, target.as_mut(), system, |frames, to, old| {
                 packages::with_memory(frames, BUNDLE_BYTES + RESPONSE_BYTES, |frames, arena| {
                     let (bundle, response) = arena.split_at_mut(BUNDLE_BYTES);
                     let file = |name| fat::read(old, name).unwrap_or_default();
@@ -394,7 +396,7 @@ impl Installer<'_> {
                     drivers: &self.drivers,
                 };
                 let disk = self.disks.get_mut(disk).ok_or(Failure::NoDisk)?;
-                packages::write_disk(frames, disk.as_mut(), self.efi, &contents)?;
+                packages::write_disk(frames, disk.as_mut(), self.efi, self.boot, &contents)?;
                 Ok(0)
             });
         self.frames = Some(frames);

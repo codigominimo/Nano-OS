@@ -1,5 +1,6 @@
-//! Instalación en un disco vacío: GPT con una partición EFI. Nunca escribe en
-//! un disco que tenga datos en sus extremos.
+//! Instalación en un disco vacío: GPT con una partición EFI o, con cargador,
+//! tres: el cargador y dos sistemas. Nunca escribe en un disco que tenga datos
+//! en sus extremos.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -14,6 +15,14 @@ const ENTRIES: u64 = 32; // sectores: 128 entradas de 128 bytes
 const ESP_TYPE: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
 ];
+/// Tipo propio de las particiones de sistema: el firmware no las arranca solo.
+const SYSTEM_TYPE: [u8; 16] = *b"NanoOS-system-01";
+/// La partición del cargador mide 1 MiB.
+const LOADER_SECTORS: u64 = 2048;
+/// Primer sector del sistema A.
+const SYSTEM_START: u64 = PARTITION_START + LOADER_SECTORS;
+const SYSTEM_A: [u8; 16] = *b"NanoOS-system-0A";
+const SYSTEM_B: [u8; 16] = *b"NanoOS-system-0B";
 // Identificadores fijos: la instalación es reproducible.
 const DISK_GUID: [u8; 16] = *b"NanoOS-disk-0001";
 const PARTITION_GUID: [u8; 16] = *b"NanoOS-part-0001";
@@ -77,18 +86,19 @@ fn header(total: u64, current: u64, entries_at: u64, entries_crc: u32) -> [u8; S
     h
 }
 
-fn entries(sectors: u64) -> Vec<u8> {
+type Partition = ([u8; 16], [u8; 16], u64, u64);
+
+/// Tabla con una entrada por partición: tipo, identificador, inicio y tamaño.
+fn entries(partitions: &[Partition]) -> Vec<u8> {
     let mut table = vec![0; ENTRIES as usize * SECTOR];
-    put(&mut table, 0, &ESP_TYPE);
-    put(&mut table, 16, &PARTITION_GUID);
-    put(&mut table, 32, &PARTITION_START.to_le_bytes());
-    put(
-        &mut table,
-        40,
-        &(PARTITION_START + sectors - 1).to_le_bytes(),
-    );
-    for (i, byte) in b"NANO".iter().enumerate() {
-        table[56 + 2 * i] = *byte;
+    for (entry, (kind, id, start, sectors)) in table.chunks_mut(128).zip(partitions) {
+        put(entry, 0, kind);
+        put(entry, 16, id);
+        put(entry, 32, &start.to_le_bytes());
+        put(entry, 40, &(start + sectors - 1).to_le_bytes());
+        for (i, byte) in b"NANO".iter().enumerate() {
+            entry[56 + 2 * i] = *byte;
+        }
     }
     table
 }
@@ -151,7 +161,12 @@ pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
 
     // Las tablas van al final: un corte antes deja el disco «vacío».
     write_checked(disk, PARTITION_START, volume)?;
-    let table = entries(room);
+    write_tables(disk, &[(ESP_TYPE, PARTITION_GUID, PARTITION_START, room)])
+}
+
+fn write_tables(disk: &mut dyn Disk, partitions: &[Partition]) -> Result<(), InstallError> {
+    let total = disk.sectors();
+    let table = entries(partitions);
     let crc = crc32(&table);
     let backup_entries = total - 1 - ENTRIES;
     write_checked(disk, backup_entries, &table)?;
@@ -165,34 +180,68 @@ pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
     write_checked(disk, 0, &protective_mbr(total))
 }
 
-/// Sectores de la partición, si el disco lo instaló [`install`].
-pub fn installed(disk: &mut dyn Disk) -> Result<u64, InstallError> {
+/// Instala el cargador y `system` en el primero de dos huecos de sistema.
+pub fn install_slots(
+    disk: &mut dyn Disk,
+    loader: &[u8],
+    system: &[u8],
+) -> Result<(), InstallError> {
+    let total = disk.sectors();
+    let sectors = system.len().div_ceil(SECTOR) as u64;
+    if loader.len() as u64 > LOADER_SECTORS * SECTOR as u64 {
+        return Err(InstallError::TooSmall);
+    }
+    check(disk, (LOADER_SECTORS + 2 * sectors) as usize * SECTOR)?;
+    let room = (2 * sectors).min((total - SYSTEM_START - GUARD) / 2);
+    // El segundo hueco queda sin sistema: que no arranque restos anteriores.
+    write_checked(disk, SYSTEM_START + room, &[0; SECTOR])?;
+    write_checked(disk, SYSTEM_START, system)?;
+    write_checked(disk, PARTITION_START, loader)?;
+    write_tables(
+        disk,
+        &[
+            (ESP_TYPE, PARTITION_GUID, PARTITION_START, LOADER_SECTORS),
+            (SYSTEM_TYPE, SYSTEM_A, SYSTEM_START, room),
+            (SYSTEM_TYPE, SYSTEM_B, SYSTEM_START + room, room),
+        ],
+    )
+}
+
+/// Inicio y sectores del sistema en uso, si el disco lo instaló [`install`] o
+/// [`install_slots`].
+pub fn installed(disk: &mut dyn Disk) -> Result<(u64, u64), InstallError> {
     if disk.sectors() < PARTITION_START {
         return Err(InstallError::NotInstalled);
     }
     let mut header = [0; SECTOR];
     disk.read(1, &mut header)?;
-    let mut entry = [0; SECTOR];
-    disk.read(2, &mut entry)?;
-    let field = |at: usize| u64::from_le_bytes(*entry[at..].first_chunk().unwrap_or(&[0; 8]));
-    let (first, last) = (field(32), field(40));
+    // Las tres primeras entradas caben en un sector.
+    let mut table = [0; SECTOR];
+    disk.read(2, &mut table)?;
     let ours = header.starts_with(b"EFI PART")
         && header[56..72] == DISK_GUID
-        && entry[16..32] == PARTITION_GUID
-        && first == PARTITION_START
-        && last >= first
-        && last < disk.sectors();
-    ours.then(|| last - first + 1)
+        && table[16..32] == PARTITION_GUID;
+    // Los discos con una sola partición son el sistema.
+    let entry = if table[128 + 16..128 + 32] == SYSTEM_A {
+        &table[128..]
+    } else {
+        &table[..]
+    };
+    let field = |at: usize| u64::from_le_bytes(*entry[at..].first_chunk().unwrap_or(&[0; 8]));
+    let (first, last) = (field(32), field(40));
+    (ours && first >= PARTITION_START && last >= first && last < disk.sectors())
+        .then(|| (first, last - first + 1))
         .ok_or(InstallError::NotInstalled)
 }
 
-/// Sustituye el volumen de un disco instalado. No es atómico: un corte a
-/// medias puede dejarlo sin arrancar.
+/// Sustituye el volumen del sistema en uso. No es atómico: un corte a medias
+/// puede dejarlo sin arrancar.
 pub fn rewrite(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
-    if volume.len().div_ceil(SECTOR) as u64 > installed(disk)? {
+    let (first, sectors) = installed(disk)?;
+    if volume.len().div_ceil(SECTOR) as u64 > sectors {
         return Err(InstallError::TooSmall);
     }
-    write_checked(disk, PARTITION_START, volume)
+    write_checked(disk, first, volume)
 }
 
 #[cfg(test)]
@@ -266,13 +315,27 @@ mod tests {
         assert_eq!(rewrite(&mut disk, &VOLUME), Err(InstallError::NotInstalled));
         install(&mut disk, &VOLUME).unwrap();
         // El doble de lo que ocupa el volumen.
-        assert_eq!(installed(&mut disk), Ok(8));
+        assert_eq!(installed(&mut disk), Ok((2048, 8)));
         rewrite(&mut disk, &[9; SECTOR]).unwrap();
         assert_eq!(disk.data[2048 * SECTOR], 9);
         assert_eq!(
             rewrite(&mut disk, &[1; 9 * SECTOR]),
             Err(InstallError::TooSmall)
         );
+    }
+
+    #[test]
+    fn installs_a_loader_and_two_systems() {
+        let mut disk = Memory::new(16384);
+        // Restos en el segundo hueco.
+        disk.data[(4096 + 8) * SECTOR] = 7;
+        install_slots(&mut disk, &[5; SECTOR], &VOLUME).unwrap();
+        assert_eq!(installed(&mut disk), Ok((4096, 8)));
+        assert_eq!(disk.data[2048 * SECTOR], 5);
+        assert_eq!(disk.data[(4096 + 8) * SECTOR], 0);
+        rewrite(&mut disk, &[9; SECTOR]).unwrap();
+        assert_eq!(disk.data[4096 * SECTOR], 9);
+        assert_eq!(disk.data[2048 * SECTOR], 5);
     }
 
     #[test]

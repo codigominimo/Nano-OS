@@ -198,6 +198,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano-loader"
+version = "0.1.0"
+
+[[package]]
 name = "nano-user"
 version = "0.1.0"
 dependencies = [

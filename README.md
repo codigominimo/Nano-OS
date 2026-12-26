@@ -98,6 +98,7 @@ Continúa un cuento en inglés dentro de QEMU. Detalles y límites en el [inform
 | `crates/nano-boot` | Arranque UEFI y código x86-64 |
 | `crates/nano-virt` | Kernel de ARM64 y RISC-V |
 | `crates/nano-efi` | Cargador UEFI de ARM64 y RISC-V |
+| `crates/nano-loader` | Cargador de los discos instalados en x86-64 |
 | `crates/nano-driver` | Contrato y código común de los controladores |
 | `crates/nano-abi` | Contrato entre el kernel y los programas |
 | `crates/nano-gui` | Ventanas y letra del escritorio |

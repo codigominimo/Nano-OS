@@ -211,6 +211,14 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
     if let Some(catalog) = &catalog {
         files.push((b"CATALOG    ", catalog));
     }
+    // Lo que arranca los discos que instale este medio.
+    let loader = match media.setup.is_some() || media.install.is_some() {
+        true => Some(compile("nano-loader", &[], "nano-loader")?),
+        false => None,
+    };
+    if let Some(loader) = &loader {
+        files.push((b"LOADER     ", loader));
+    }
     if let Some(repository) = &media.setup {
         files.push((b"SETUP      ", repository.as_bytes()));
     }
