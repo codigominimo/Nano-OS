@@ -133,6 +133,54 @@ fn disk(machine: &Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// Los demás controladores de disco del repositorio, cada uno con su hardware.
+fn other_disks(machine: &Machine) -> Result<(), String> {
+    let port = repo::serve(
+        repo::generate()?,
+        Ipv4Addr::LOCALHOST,
+        0,
+        repo::Log::default(),
+    )?;
+    let repository = format!("nano.repo=10.0.2.2:{port}");
+    for (name, module, devices) in [
+        ("sata", "ahci", "ahci,id=sata ide-hd,drive=d0,bus=sata.0"),
+        ("nvme", "nvme", "nvme,drive=d0,serial=nano"),
+        ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
+        ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
+    ] {
+        let path = root().join(format!("build/virt-{}-{name}.img", machine.name));
+        let mut image = vec![0; 16 << 20];
+        image[..9].copy_from_slice(b"NANO-READ");
+        fs::write(&path, image).map_err(|e| e.to_string())?;
+        let drive = format!("file={},format=raw,if=none,id=d0", path.display());
+        let mut args = machine.args.to_vec();
+        args.extend(["-drive", &drive]);
+        for device in devices.split_whitespace() {
+            args.extend(["-device", device]);
+        }
+        args.extend(["-netdev", "user,id=n0"]);
+        args.extend(["-device", "virtio-net-pci,netdev=n0"]);
+        args.extend(["-append", &repository]);
+        let kernel = build(machine, Some("selftest-disk-write"))?;
+        let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
+        let loaded = format!("NANO module.{module}=active devices=1 source=repository");
+        for wanted in [
+            loaded.as_str(),
+            "NANO disk sectors=32768 first=\"NANO-READ\"",
+            "NANO disk.write=ok",
+        ] {
+            expect(&run, QEMU_SUCCESS, &[wanted, "NANO READY"])
+                .map_err(|e| format!("{} {name}: {e}", machine.name))?;
+        }
+        let written = fs::read(&path).map_err(|e| e.to_string())?;
+        if written[512..522] != *b"NANO-WRITE" {
+            return Err(format!("{} {name}: la escritura no llegó", machine.name));
+        }
+        println!("ok {}::disk-{name}", machine.name);
+    }
+    Ok(())
+}
+
 pub fn test() -> Result<(), String> {
     let cases: [(Option<&str>, i32, &[&str]); 6] = [
         (
@@ -187,6 +235,7 @@ pub fn test() -> Result<(), String> {
             println!("ok {}::{name}", machine.name);
         }
         disk(machine)?;
+        other_disks(machine)?;
     }
     Ok(())
 }
