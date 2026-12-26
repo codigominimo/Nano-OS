@@ -59,7 +59,7 @@ La red y la aleatoriedad van enlazadas en el kernel. Los de disco se descargan: 
 ## Límites
 
 - Sin procesos, llamadas al sistema, programas del repositorio, servidor, teclado, pantalla, escritorio ni IA: siguen siendo solo de x86-64. Sin puentes PCI ni USB.
-- Arrancan por UEFI desde un disco FAT (`nano-efi` lleva el kernel dentro y toma del firmware el árbol de dispositivos y el mapa de memoria), probado solo con el EDK II de QEMU con `acpi=off`. Sin ACPI, sin EL2 (lo habitual en placas ARM64), sin ISO y sin probar en placas reales.
+- Arrancan por UEFI desde un disco FAT (`nano-efi` lleva el kernel dentro y toma del firmware el árbol de dispositivos y el mapa de memoria), probado solo con el EDK II de QEMU con `acpi=off`. En ARM64 acepta que el firmware entregue el control en EL1 o en EL2 (en ese caso baja a EL1; el kernel no usa EL2). Sin ACPI, sin ISO y sin probar en placas reales.
 - Instalación: si el volumen de arranque lleva `EFI/NANO/INSTALL`, el kernel escribe una GPT con la partición de arranque en el primer disco vacío (de 3 MiB o más). La dirección del repositorio va en `EFI/NANO/REPO` y se conserva; sin repositorio no hay controlador de disco y no se instala. Probado en QEMU con `virtio-blk`. No hay actualización ni eliminación de módulos en lo instalado.
 - Las direcciones de la UART, el GIC y el dispositivo de salida son las de `virt`, no se leen del árbol.
 - Una sola CPU. No hay ARM de 32 bits ni ESP32.

@@ -212,9 +212,21 @@ mod boot {
                 }
             }
             asm!(
+                // El propio tramo final también a memoria.
+                "adr x9, 1f",
+                "add x10, x9, #512",
+                "1:",
+                "dc civac, x9",
+                "add x9, x9, #16",
+                "cmp x9, x10",
+                "b.lo 1b",
                 "dsb sy",
+                "mrs x9, CurrentEL",
+                "cmp x9, #8",
+                "b.eq 2f",
+                // En EL1: fuera MMU, alineación, caché de datos, alineación
+                // de pila y WXN.
                 "mrs x9, sctlr_el1",
-                // MMU, alineación, caché de datos, alineación de pila y WXN.
                 "bic x9, x9, #0xf",
                 "bic x9, x9, #0x80000",
                 "msr sctlr_el1, x9",
@@ -224,13 +236,47 @@ mod boot {
                 "dsb sy",
                 "isb",
                 "br x1",
+                // En EL2: lo mismo, y se baja a EL1 en AArch64, con el
+                // temporizador y los identificadores a su alcance y sin trampas.
+                "2:",
+                "mrs x9, sctlr_el2",
+                "bic x9, x9, #0xf",
+                "bic x9, x9, #0x80000",
+                "msr sctlr_el2, x9",
+                "isb",
+                "mov x9, #0x80000000",
+                "msr hcr_el2, x9",
+                "isb",
+                "mov x9, #3",
+                "msr cnthctl_el2, x9",
+                "msr cntvoff_el2, xzr",
+                "mov x9, #0x33ff",
+                "msr cptr_el2, x9",
+                "msr hstr_el2, xzr",
+                "msr vttbr_el2, xzr",
+                "mrs x9, midr_el1",
+                "msr vpidr_el2, x9",
+                "mrs x9, mpidr_el1",
+                "msr vmpidr_el2, x9",
+                // SCTLR_EL1 con solo sus bits obligatorios.
+                "movz x9, #0x0800",
+                "movk x9, #0x30d0, lsl #16",
+                "msr sctlr_el1, x9",
+                "tlbi vmalle1",
+                "ic iallu",
+                "dsb sy",
+                "isb",
+                // EL1h con las interrupciones enmascaradas.
+                "mov x9, #0x3c5",
+                "msr spsr_el2, x9",
+                "msr elr_el2, x1",
+                "eret",
                 in("x0") tree,
                 in("x1") BASE,
                 options(noreturn),
             )
         }
     }
-
     #[cfg(target_arch = "riscv64")]
     fn jump(tree: u64, _length: u64, _volume: (u64, u64)) -> ! {
         // SAFETY: el firmware deja todo en identidad.
@@ -259,9 +305,13 @@ mod boot {
             let level: u64;
             // SAFETY: lectura del nivel de excepción.
             unsafe { asm!("mrs {}, CurrentEL", out(reg) level) };
-            if level >> 2 & 3 != 1 {
-                say(system, "NANO efi.failed solo arranca en EL1\r\n");
-                return 1;
+            match level >> 2 & 3 {
+                1 => say(system, "NANO efi level=1\r\n"),
+                2 => say(system, "NANO efi level=2\r\n"),
+                _ => {
+                    say(system, "NANO efi.failed nivel de excepcion no admitido\r\n");
+                    return 1;
+                }
             }
         }
         if let Err(reason) = start(image, system) {

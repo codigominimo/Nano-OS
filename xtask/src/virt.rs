@@ -191,6 +191,17 @@ fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
     )
     .map_err(|e| format!("{} uefi: {e}", machine.name))?;
     println!("ok {}::boots-from-uefi", machine.name);
+    // Las placas ARM64 suelen entregar el control en EL2.
+    if machine.name == "arm64" {
+        let run = uefi_run(machine, &disk, &["-machine", "virtualization=on"])?;
+        expect(
+            &run,
+            QEMU_SUCCESS,
+            &["NANO efi level=2", "NANO timer=ok", "NANO READY"],
+        )
+        .map_err(|e| format!("{} uefi en EL2: {e}", machine.name))?;
+        println!("ok {}::boots-from-uefi-at-el2", machine.name);
+    }
     Ok(())
 }
 fn boot(machine: &Machine, feature: Option<&str>) -> Result<qemu::Run, String> {
