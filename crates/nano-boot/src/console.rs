@@ -6,6 +6,7 @@ use crate::modules::usb_input;
 use crate::serial::{self, Serial};
 use crate::uefi::Display;
 use alloc::string::String;
+use core::cell::UnsafeCell;
 use core::fmt;
 use nano_abi::input::Event;
 use nano_gui::font;
@@ -32,6 +33,37 @@ fn plain(character: char) -> u8 {
     }
 }
 
+struct Mirror(UnsafeCell<Option<Console>>);
+// SAFETY: un solo procesador; `take` impide usarla dos veces a la vez.
+unsafe impl Sync for Mirror {}
+
+/// Copia en pantalla de lo que sale por el puerto serie: en un PC real suele
+/// ser lo único que se puede ver.
+static MIRROR: Mirror = Mirror(UnsafeCell::new(None));
+
+/// # Safety
+/// `screen` debe seguir mapeada hasta `unmirror`.
+pub unsafe fn mirror(screen: Display) {
+    // SAFETY: la promesa de quien llama y el acceso único de `Mirror`.
+    unsafe { *MIRROR.0.get() = Some(Console::blank(Some(screen))) };
+}
+
+pub fn unmirror() {
+    // SAFETY: acceso único, ver `Mirror`.
+    unsafe { *MIRROR.0.get() = None };
+}
+
+/// Fuera de `MIRROR` mientras dibuja: un fallo al dibujar no vuelve a entrar.
+pub fn echo(text: &str) {
+    // SAFETY: acceso único, ver `Mirror`.
+    let taken = unsafe { (*MIRROR.0.get()).take() };
+    if let Some(mut console) = taken {
+        console.show(text);
+        // SAFETY: ídem.
+        unsafe { *MIRROR.0.get() = Some(console) };
+    }
+}
+
 pub struct Console {
     /// Ya mapeada por quien la entrega.
     screen: Option<Display>,
@@ -44,6 +76,17 @@ impl Console {
     /// # Safety
     /// El búfer de `screen`, si lo hay, debe estar mapeado.
     pub unsafe fn new(screen: Option<Display>) -> Self {
+        // Esta consola pasa a ser la dueña de la pantalla. Si ya copiaba el
+        // puerto serie, sigue debajo de lo escrito.
+        // SAFETY: acceso único, ver `Mirror`.
+        let copying = unsafe { (*MIRROR.0.get()).take() };
+        match copying {
+            Some(console) if screen.is_some() => console,
+            _ => Self::blank(screen),
+        }
+    }
+
+    fn blank(screen: Option<Display>) -> Self {
         let mut console = Self {
             screen,
             column: 0,
@@ -53,7 +96,6 @@ impl Console {
         console.clear();
         console
     }
-
     fn fill(&self, x: u32, y: u32, width: u32, height: u32, color: u32) {
         let Some(screen) = self.screen else {
             return;
@@ -100,6 +142,12 @@ impl Console {
             }
         }
         self.column += 1;
+    }
+
+    fn show(&mut self, text: &str) {
+        for character in text.chars() {
+            self.draw(plain(character));
+        }
     }
 
     fn key(&mut self) -> Option<u8> {
@@ -168,9 +216,7 @@ impl Console {
 impl fmt::Write for Console {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         Serial.write_str(text)?;
-        for character in text.chars() {
-            self.draw(plain(character));
-        }
+        self.show(text);
         Ok(())
     }
 }

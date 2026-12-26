@@ -215,6 +215,10 @@ extern "efiapi" fn run() -> ! {
         (handoff, regions)
     };
 
+    if let Some(screen) = handoff.display {
+        // SAFETY: las tablas del firmware, aún activas, mapean la pantalla.
+        unsafe { console::mirror(screen) };
+    }
     // SAFETY: se ejecuta una sola vez, sin interrupciones externas activas.
     unsafe { cpu::init_tables() };
     cpu::breakpoint();
@@ -222,6 +226,15 @@ extern "efiapi" fn run() -> ! {
 
     packages::set_model(handoff.model);
     let (mut frames, mut paging) = init_memory(&handoff, regions);
+    // Las tablas propias no traen la pantalla: se mapea antes de volver a usarla.
+    let screen = handoff.display.filter(|d| {
+        let bytes = u64::from(d.stride) * u64::from(d.height) * 4;
+        paging.map_mmio(&mut frames, regions, d.base, bytes).is_ok()
+    });
+    if let Some(screen) = screen {
+        // SAFETY: recién mapeada.
+        unsafe { console::mirror(screen) };
+    }
     check_frames(&mut frames);
     check_heap();
     let mut devices = hardware::report(handoff.rsdp, regions);
@@ -264,10 +277,6 @@ extern "efiapi" fn run() -> ! {
     }
     // El medio de instalación abre el instalador y nada más.
     if let (Some(repository), Some(efi)) = (handoff.setup, handoff.installer) {
-        let screen = handoff.display.filter(|d| {
-            let bytes = u64::from(d.stride) * u64::from(d.height) * 4;
-            paging.map_mmio(&mut frames, regions, d.base, bytes).is_ok()
-        });
         installer::Installer {
             // SAFETY: la pantalla acaba de mapearse.
             console: unsafe { console::Console::new(screen) },
@@ -313,6 +322,8 @@ extern "efiapi" fn run() -> ! {
     } else {
         let programs = programs(&handoff);
         if !programs.is_empty() {
+            // La pantalla pasa a los programas.
+            console::unmirror();
             // SAFETY: tablas propias activas, temporizador listo e IDT cargada.
             unsafe {
                 process::run(
@@ -408,7 +419,10 @@ fn init_memory(
     guards.sort_unstable();
     // SAFETY: mapa del firmware, esta imagen y guardas que nadie usa.
     let paging = match unsafe { paging::activate(&mut frames, regions, handoff.image, &guards) } {
-        Ok(paging) => paging,
+        Ok(paging) => {
+            console::unmirror();
+            paging
+        }
         Err(error) => {
             let _ = writeln!(Serial, "NANO paging.error={error:?}");
             fail("tablas de páginas");

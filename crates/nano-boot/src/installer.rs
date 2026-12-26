@@ -133,6 +133,20 @@ impl Installer<'_> {
                 .filter(|d| d.bus != nano_driver::USB_BUS)
                 .count()
         );
+        // Con estos números se sabe qué controlador falta.
+        for device in self.devices {
+            if device.bus != nano_driver::USB_BUS && matches!(device.class, 0x01 | 0x02 | 0x0C) {
+                say!(
+                    self.console,
+                    "  {:04x}:{:04x} clase {:02x}.{:02x}.{:02x}",
+                    device.vendor,
+                    device.id,
+                    device.class,
+                    device.subclass,
+                    device.interface
+                );
+            }
+        }
         match &self.nic {
             Some(nic) => {
                 let [a, b, c, d, e, f] = nic.mac();

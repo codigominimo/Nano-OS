@@ -75,7 +75,7 @@ Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure B
 
 **Instalar:** el instalador solo escribe en un disco vacío (principio y final a cero). Usa otra memoria USB como destino. Vaciarla con `diskpart` (`list disk`, `select disk N`, `clean all`) **borra todo lo que contenga**; comprueba bien el número.
 
-El sistema no escribe registro en el disco: si algo falla, haz una foto de la pantalla.
+El sistema no escribe registro en el disco: si algo falla, haz una foto de la pantalla. Los mensajes del arranque (también pánicos y excepciones) salen en ella, y el instalador lista los identificadores PCI de discos, red y USB. Lo que ocurra antes de saltar al kernel, o entre activar sus páginas y mapear la pantalla, no se ve. En los sistemas instalados, los programas toman después la pantalla.
 
 ## Módulos y macromódulos
 

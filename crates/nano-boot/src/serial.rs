@@ -45,6 +45,7 @@ impl fmt::Write for Serial {
             }
             Self::byte(byte);
         }
+        crate::console::echo(text);
         Ok(())
     }
 }
