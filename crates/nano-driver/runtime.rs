@@ -18,5 +18,12 @@ static HEAP: NoHeap = NoHeap;
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     // SAFETY: excepción de instrucción inválida, que atiende el kernel.
-    unsafe { core::arch::asm!("ud2", options(noreturn)) }
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("ud2", options(noreturn));
+        #[cfg(target_arch = "aarch64")]
+        core::arch::asm!("udf #0", options(noreturn));
+        #[cfg(target_arch = "riscv64")]
+        core::arch::asm!("unimp", options(noreturn));
+    }
 }

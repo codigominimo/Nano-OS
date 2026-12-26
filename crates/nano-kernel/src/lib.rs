@@ -8,6 +8,7 @@ extern crate alloc;
 pub mod acpi;
 mod bitmap;
 pub mod catalog;
+pub mod elf;
 pub mod fat;
 pub mod fdt;
 pub mod heap;

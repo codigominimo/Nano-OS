@@ -1,0 +1,307 @@
+//! Controladores del repositorio: catálogo y paquetes firmados, descargados por
+//! HTTP y colocados con permisos por segmento en su propia zona. La identidad
+//! sigue siendo escribible: la separación no protege del propio kernel.
+
+use crate::devices::Platform;
+use crate::{Physical, arch, println};
+use alloc::vec::Vec;
+use core::ffi::c_void;
+use core::fmt::Write;
+use ed25519_dalek::{Signature, VerifyingKey};
+use nano_driver::virtio::Bus;
+use nano_driver::{Block, Entry, Host, OK, PciDevice, VERSION};
+use nano_kernel::catalog::{self, Item};
+use nano_kernel::module::{Kind, Version};
+use nano_kernel::net::Nic;
+use nano_kernel::net_client::{self, Endpoint};
+use nano_kernel::netcfg::Config;
+use nano_kernel::paging39::{self, PAGE};
+use nano_kernel::pci::ConfigSpace;
+use nano_kernel::{elf, package, pci};
+
+/// 64 cifras hexadecimales; la pone `xtask`. Sin ella no se acepta nada.
+const PUBLIC_KEY: Option<&str> = option_env!("NANO_PUBLIC_KEY");
+/// Zona de los controladores, lejos de la identidad.
+const BASE: u64 = 0x30_0000_0000;
+/// Ninguna descarga ni imagen mide más.
+const MAX_BYTES: usize = 128 * 1024;
+
+fn public_key() -> Option<VerifyingKey> {
+    let text = PUBLIC_KEY?.as_bytes();
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let mut key = [0; 32];
+    if text.len() != 64 {
+        return None;
+    }
+    for (byte, pair) in key.iter_mut().zip(text.as_chunks::<2>().0) {
+        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+    }
+    VerifyingKey::from_bytes(&key).ok()
+}
+
+fn signed(data: &[u8], signature: &[u8; 64]) -> bool {
+    public_key().is_some_and(|key| {
+        key.verify_strict(data, &Signature::from_bytes(signature))
+            .is_ok()
+    })
+}
+
+/// `a.b.c.d:puerto`.
+fn endpoint(text: &str) -> Option<([u8; 4], u16)> {
+    let (host, port) = text.split_once(':')?;
+    let mut address = [0; 4];
+    let mut parts = host.split('.');
+    for byte in &mut address {
+        *byte = parts.next()?.parse().ok()?;
+    }
+    parts
+        .next()
+        .is_none()
+        .then_some((address, port.parse().ok()?))
+}
+
+struct Client<'a> {
+    nic: &'a mut dyn Nic,
+    to: Endpoint,
+    port: u16,
+    /// Marcos propios donde llega cada respuesta.
+    buffer: &'static mut [u8],
+    khz: u64,
+}
+
+impl Client<'_> {
+    fn download(&mut self, path: &str) -> Result<&[u8], &'static str> {
+        self.port = self.port.wrapping_add(1);
+        let khz = self.khz;
+        let mut clock = || arch::counter() / khz;
+        let body = net_client::get(self.nic, &self.to, self.port, path, self.buffer, &mut clock)
+            .map_err(|_| "no se pudo descargar")?;
+        Ok(&self.buffer[body])
+    }
+}
+
+extern "C" fn config_read(
+    context: *mut c_void,
+    bus: u8,
+    device: u8,
+    function: u8,
+    offset: u8,
+) -> u32 {
+    // SAFETY: `context` es la plataforma que se pasó a la entrada.
+    unsafe { platform(context) }.read(bus, device, function, offset)
+}
+
+extern "C" fn config_write(
+    context: *mut c_void,
+    bus: u8,
+    device: u8,
+    function: u8,
+    offset: u8,
+    value: u32,
+) {
+    let target = pci::Device {
+        bus,
+        device,
+        function,
+        vendor: 0,
+        id: 0,
+        class: 0,
+        subclass: 0,
+        interface: 0,
+    };
+    // SAFETY: como en `config_read`.
+    unsafe { platform(context) }.config_write(target, offset, value);
+}
+
+extern "C" fn map_mmio(context: *mut c_void, address: u64, length: u64) -> bool {
+    // SAFETY: como en `config_read`.
+    unsafe { platform(context) }
+        .map_mmio(address, length)
+        .is_ok()
+}
+
+extern "C" fn page(context: *mut c_void) -> u64 {
+    // SAFETY: como en `config_read`.
+    unsafe { platform(context) }.page().unwrap_or(0)
+}
+
+extern "C" fn disk(context: *mut c_void, block: *const Block) {
+    // SAFETY: la tabla es válida durante la llamada.
+    let (platform, block) = unsafe { (platform(context), block.read()) };
+    platform.disks.push(block);
+}
+
+extern "C" fn usb_bulk(_: u8, _: bool, _: u64, _: u32) -> bool {
+    false
+}
+
+/// # Safety
+/// `context` es la [`Platform`] que se pasó a la entrada, todavía viva.
+unsafe fn platform<'a>(context: *mut c_void) -> &'a mut Platform<'a, 'a> {
+    // SAFETY: garantizado por el llamador; el controlador no la llama a la vez.
+    unsafe { &mut *context.cast::<Platform<'a, 'a>>() }
+}
+
+/// Coloca la imagen en `base` y devuelve su entrada y dónde acaba.
+fn place(platform: &mut Platform, file: &[u8], base: u64) -> Result<(Entry, u64), &'static str> {
+    let image = elf::parse(file, arch::ELF_MACHINE).ok_or("no es un ELF de esta arquitectura")?;
+    let size = image.size().ok_or("imagen no válida")?;
+    if size == 0 || size > MAX_BYTES as u64 || image.entry >= size {
+        return Err("imagen de tamaño no válido");
+    }
+    let size = size.next_multiple_of(PAGE);
+    let physical = platform
+        .frames
+        .alloc_contiguous((size / PAGE) as usize)
+        .ok_or("sin memoria para la imagen")?;
+    // SAFETY: marcos contiguos recién reservados y mapeados en identidad.
+    let memory = unsafe { core::slice::from_raw_parts_mut(physical as *mut u8, size as usize) };
+    memory.fill(0);
+    image.load(memory, base).ok_or("reubicaciones no válidas")?;
+    let root = platform.root;
+    for segment in image.segments() {
+        if !segment.address.is_multiple_of(PAGE) {
+            return Err("segmento sin alinear");
+        }
+        let kind = match (segment.write, segment.execute) {
+            (true, true) => return Err("segmento escribible y ejecutable"),
+            (true, false) => paging39::Kind::Data,
+            (false, true) => paging39::Kind::Code,
+            (false, false) => paging39::Kind::ReadOnly,
+        };
+        for offset in (0..segment.size).step_by(PAGE as usize) {
+            let at = segment.address + offset;
+            let mut tables = Physical {
+                frames: &mut *platform.frames,
+                count: 0,
+            };
+            paging39::map_at(
+                &mut tables,
+                arch::PAGING,
+                root,
+                base + at,
+                physical + at,
+                PAGE,
+                kind,
+            )
+            .map_err(|_| "no se pudo mapear la imagen")?;
+        }
+    }
+    arch::sync_code(physical, size);
+    // SAFETY: entrada de una imagen firmada como controlador, ya mapeada con
+    // ejecución; su firma es la de `Entry` por contrato.
+    let entry = unsafe { core::mem::transmute::<u64, Entry>(base + image.entry) };
+    // Una página sin mapear separa cada controlador del siguiente.
+    Ok((entry, base + size + PAGE))
+}
+
+fn run(
+    platform: &mut Platform,
+    entry: Entry,
+    devices: &[pci::Device],
+) -> Result<usize, &'static str> {
+    let mut active = 0;
+    for &device in devices {
+        let found = PciDevice {
+            bus: device.bus,
+            device: device.device,
+            function: device.function,
+            class: device.class,
+            subclass: device.subclass,
+            interface: device.interface,
+            vendor: device.vendor,
+            id: device.id,
+        };
+        let context = (platform as *mut Platform).cast::<c_void>();
+        let host = Host {
+            version: VERSION,
+            context,
+            tsc_khz: platform.tsc_khz(),
+            config_read,
+            config_write,
+            map_mmio,
+            page,
+            disk,
+            usb_bulk,
+        };
+        // SAFETY: punteros válidos durante la llamada.
+        match unsafe { entry(&host, &found) } {
+            OK => active += 1,
+            nano_driver::NOT_MINE => {}
+            _ => return Err("el controlador no pudo iniciar el dispositivo"),
+        }
+    }
+    Ok(active)
+}
+
+/// Pide el catálogo y carga los controladores que necesitan `devices`.
+pub fn load(
+    platform: &mut Platform,
+    nic: &mut dyn Nic,
+    network: Config,
+    repository: &str,
+    devices: &[pci::Device],
+) -> Result<(), &'static str> {
+    let (server, port) = endpoint(repository).ok_or("dirección del repositorio no válida")?;
+    let frames = platform
+        .frames
+        .alloc_contiguous(MAX_BYTES / PAGE as usize)
+        .ok_or("sin memoria para descargar")?;
+    let mut client = Client {
+        nic,
+        to: Endpoint {
+            network,
+            server,
+            port,
+        },
+        port: 49152 + (arch::counter() as u16 % 8000),
+        // SAFETY: marcos contiguos propios, mapeados en identidad.
+        buffer: unsafe { core::slice::from_raw_parts_mut(frames as *mut u8, MAX_BYTES) },
+        khz: platform.tsc_khz().max(1),
+    };
+
+    let data = client.download("/catalog")?;
+    let (text, signature) = catalog::split_signed(data).ok_or("catálogo no válido")?;
+    if !signed(text, signature) {
+        return Err("catálogo con firma no válida");
+    }
+    let text: Vec<u8> = text.to_vec();
+    let text = core::str::from_utf8(&text).map_err(|_| "catálogo no válido")?;
+    let catalog = catalog::parse(text).map_err(|_| "catálogo no válido")?;
+    let plan = catalog
+        .plan(
+            &[],
+            devices,
+            arch::MODULE_ARCH,
+            nano_abi::VERSION as u16,
+            VERSION as u16,
+        )
+        .map_err(|_| "el catálogo no resuelve este equipo")?;
+    let wanted: Vec<(&str, Version)> = plan
+        .iter()
+        .filter(|i: &&&Item| i.manifest.kind == Kind::Driver && !i.builtin)
+        .map(|i| (i.manifest.name, i.manifest.version))
+        .collect();
+
+    let mut base = BASE;
+    for (name, version) in wanted {
+        let mut path = alloc::string::String::new();
+        let _ = write!(path, "/{name}.{}.npk", arch::NAME);
+        // Uno que falle no impide cargar los demás.
+        let result = client.download(&path).and_then(|data| {
+            let found = package::driver(data, arch::DRIVER_PACKAGE, signed)
+                .map_err(|_| "paquete rechazado")?;
+            if found.name != name || found.version != version {
+                return Err("el paquete no es el que dice el catálogo");
+            }
+            let (entry, next) = place(platform, found.data, base)?;
+            base = next;
+            run(platform, entry, devices)
+        });
+        match result {
+            Ok(active) => println!("NANO module.{name}=active devices={active} source=repository"),
+            Err(reason) => println!("NANO module.{name}=failed {reason}"),
+        }
+    }
+    Ok(())
+}

@@ -98,12 +98,26 @@ pub fn map(
     size: u64,
     kind: Kind,
 ) -> Result<(), MapError> {
+    map_at(tables, arch, root, address, address, size, kind)
+}
+
+/// Mapea la página o bloque físico `physical` en la dirección `address`.
+pub fn map_at(
+    tables: &mut impl Tables,
+    arch: Arch,
+    root: u64,
+    address: u64,
+    physical: u64,
+    size: u64,
+    kind: Kind,
+) -> Result<(), MapError> {
     // Sv39 extiende el signo del bit 38; AArch64 usa los 39 bits.
     let limit: u64 = match arch {
         Arch::Sv39 => 1 << 38,
         Arch::Aarch64 => 1 << 39,
     };
-    if (size != PAGE && size != BLOCK) || !address.is_multiple_of(size) || address >= limit {
+    let aligned = address.is_multiple_of(size) && physical.is_multiple_of(size);
+    if (size != PAGE && size != BLOCK) || !aligned || address >= limit {
         return Err(MapError::Address);
     }
     let last = if size == PAGE { 0 } else { 1 };
@@ -125,7 +139,7 @@ pub fn map(
     if tables.read(table, index) != 0 {
         return Err(MapError::Taken);
     }
-    tables.write(table, index, arch.leaf(address, kind, size == PAGE));
+    tables.write(table, index, arch.leaf(physical, kind, size == PAGE));
     Ok(())
 }
 

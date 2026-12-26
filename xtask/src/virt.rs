@@ -1,8 +1,9 @@
 //! ARM64 y RISC-V en las máquinas `virt`: la misma batería básica en ambas.
 
-use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, expect, qemu, root};
+use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, expect, qemu, repo, root};
 use std::env;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 pub struct Machine {
@@ -69,25 +70,32 @@ pub fn run(name: &str) -> Result<(), String> {
     expect(&run, QEMU_SUCCESS, &["NANO READY"])
 }
 
-/// Lee y escribe un disco virtio, pide datos a virtio-rng y una dirección por red.
+/// Con un repositorio: descarga el controlador del disco, lee y escribe. Un
+/// paquete alterado no se carga.
 fn disk(machine: &Machine) -> Result<(), String> {
+    let directory = repo::generate()?;
+    let log = repo::Log::default();
+    let port = repo::serve(directory.clone(), Ipv4Addr::LOCALHOST, 0, log.clone())?;
     let path = root().join(format!("build/virt-{}.img", machine.name));
     let mut image = vec![0; 1 << 20];
     image[..9].copy_from_slice(b"NANO-READ");
-    fs::write(&path, image).map_err(|e| e.to_string())?;
+    fs::write(&path, &image).map_err(|e| e.to_string())?;
     let drive = format!("file={},format=raw,if=none,id=d0", path.display());
+    let repository = format!("nano.repo=10.0.2.2:{port}");
     let mut args = machine.args.to_vec();
     args.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"]);
     args.extend(["-device", "virtio-rng-pci"]);
-    args.extend(["-netdev", "user,id=n0,restrict=on"]);
+    args.extend(["-netdev", "user,id=n0"]);
     args.extend(["-device", "virtio-net-pci,netdev=n0"]);
+    args.extend(["-append", &repository]);
     let kernel = build(machine, Some("selftest-disk-write"))?;
     let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
     for wanted in [
-        "NANO module.virtio-blk=active sectors=2048 first=\"NANO-READ\"",
-        "NANO disk.write=ok",
         "NANO module.virtio-rng=active",
         "NANO net.ip=10.0.2.15 source=dhcp",
+        "NANO module.virtio-blk=active devices=1 source=repository",
+        "NANO disk sectors=2048 first=\"NANO-READ\"",
+        "NANO disk.write=ok",
     ] {
         expect(&run, QEMU_SUCCESS, &[wanted, "NANO READY"])
             .map_err(|e| format!("{} disco: {e}", machine.name))?;
@@ -96,7 +104,32 @@ fn disk(machine: &Machine) -> Result<(), String> {
     if written[512..522] != *b"NANO-WRITE" {
         return Err(format!("{}: la escritura no llegó al disco", machine.name));
     }
-    println!("ok {}::virtio-disk-net-and-rng", machine.name);
+    let suffix = if machine.name == "arm64" {
+        "aarch64"
+    } else {
+        "riscv64"
+    };
+    let name = format!("virtio-blk.{suffix}.npk");
+    let asked = log.lock().map_err(|e| e.to_string())?.clone();
+    if asked != ["/catalog".to_string(), format!("/{name}")] {
+        return Err(format!("descargas inesperadas: {asked:?}"));
+    }
+    println!("ok {}::driver-from-repository", machine.name);
+
+    let package = directory.join(&name);
+    let mut bad = fs::read(&package).map_err(|e| e.to_string())?;
+    let middle = bad.len() / 2;
+    bad[middle] ^= 1;
+    fs::write(&package, bad).map_err(|e| e.to_string())?;
+    fs::write(&path, &image).map_err(|e| e.to_string())?;
+    let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
+    let rejected = "NANO module.virtio-blk=failed paquete rechazado";
+    expect(&run, QEMU_SUCCESS, &[rejected, "NANO READY"])
+        .map_err(|e| format!("{} alterado: {e}", machine.name))?;
+    if run.serial.contains("NANO disk sectors") {
+        return Err(format!("{}: se usó un paquete alterado", machine.name));
+    }
+    println!("ok {}::rejects-altered-driver", machine.name);
     Ok(())
 }
 

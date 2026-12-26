@@ -2,10 +2,11 @@
 //! de los manifiestos y un paquete por módulo. El servidor es una herramienta
 //! del equipo anfitrión; el sistema no lleva servidor.
 
-use crate::{compile_driver, compile_program, root, sign};
+use crate::{compile_driver, compile_elf_driver, compile_program, root, sign};
 use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
-use nano_kernel::module::{Kind, Version};
+use nano_kernel::module::{Arch, Kind, Version};
+use nano_kernel::package::{ARCH_AARCH64_DRIVER, ARCH_RISCV64_DRIVER};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -98,6 +99,25 @@ pub fn generate() -> Result<PathBuf, String> {
     for (name, version) in packaged_drivers()? {
         let package = sign::driver(&key, name, version, &compile_driver(name)?);
         write(&format!("{name}.npk"), &package)?;
+    }
+    // Los controladores que el manifiesto declara también para otra arquitectura.
+    let others = [
+        (Arch::Aarch64, "aarch64", ARCH_AARCH64_DRIVER),
+        (Arch::Riscv64, "riscv64", ARCH_RISCV64_DRIVER),
+    ];
+    for item in parsed()?.items {
+        let manifest = item.manifest;
+        if manifest.kind != Kind::Driver || item.builtin {
+            continue;
+        }
+        for (arch, suffix, code) in others {
+            if !manifest.archs.contains(&arch) {
+                continue;
+            }
+            let elf = compile_elf_driver(manifest.name, suffix)?;
+            let package = sign::driver_for(&key, manifest.name, manifest.version, code, &elf);
+            write(&format!("{}.{suffix}.npk", manifest.name), &package)?;
+        }
     }
     Ok(out)
 }

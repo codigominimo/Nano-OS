@@ -35,6 +35,17 @@ pub fn driver(key: &SigningKey, name: &str, version: Version, data: &[u8]) -> Ve
     signed(key, name, version, ARCH_X86_64_DRIVER, data)
 }
 
+/// Como `driver`, para otra arquitectura (`ARCH_*_DRIVER`).
+pub fn driver_for(
+    key: &SigningKey,
+    name: &str,
+    version: Version,
+    arch: u16,
+    data: &[u8],
+) -> Vec<u8> {
+    signed(key, name, version, arch, data)
+}
+
 fn signed(key: &SigningKey, name: &str, version: Version, arch: u16, data: &[u8]) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     let mut field = [0; 16];

@@ -14,7 +14,35 @@ pub const ARCH_X86_64: u16 = 1;
 /// Controlador para el kernel x86-64. La marca va firmada: un programa no puede
 /// hacerse pasar por controlador.
 pub const ARCH_X86_64_DRIVER: u16 = 0x0101;
+pub const ARCH_AARCH64_DRIVER: u16 = 0x0201;
+pub const ARCH_RISCV64_DRIVER: u16 = 0x0301;
 const MAX_PACKAGES: usize = 16;
+
+/// Un único paquete de controlador de la arquitectura `arch`.
+pub fn driver(
+    data: &[u8],
+    arch: u16,
+    verify: impl Fn(&[u8], &[u8; SIGNATURE_BYTES]) -> bool,
+) -> Result<Package<'_>, Reason> {
+    let raw = split(data)
+        .filter(|r| r.rest.is_empty())
+        .ok_or(Reason::Format)?;
+    let half = |at: usize| u16::from_le_bytes([raw.signed[at], raw.signed[at + 1]]);
+    // Nada del contenido se interpreta antes de comprobar la firma.
+    if !verify(raw.signed, raw.signature) {
+        return Err(Reason::Signature);
+    }
+    if half(30) != arch {
+        return Err(Reason::Arch);
+    }
+    Ok(Package {
+        name: raw.name,
+        version: Version(half(24), half(26), half(28)),
+        data: &raw.signed[HEADER_BYTES..],
+        driver: true,
+        raw: data,
+    })
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Package<'a> {
@@ -197,6 +225,18 @@ mod tests {
                 Some(Reason::Duplicate)
             ]
         );
+    }
+
+    #[test]
+    fn opens_one_driver_of_the_wanted_arch() {
+        let verify = |data: &[u8], signature: &[u8; 64]| *signature == sign(data);
+        let good = package("uno", ARCH_RISCV64_DRIVER, b"abc");
+        assert!(driver(&good, ARCH_RISCV64_DRIVER, verify).is_ok());
+        let other = driver(&good, ARCH_AARCH64_DRIVER, verify);
+        assert_eq!(other, Err(Reason::Arch));
+        let double = [good.clone(), good].concat();
+        let both = driver(&double, ARCH_RISCV64_DRIVER, verify);
+        assert_eq!(both, Err(Reason::Format));
     }
 
     #[test]

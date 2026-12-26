@@ -18,5 +18,7 @@ selftest-overflow = []
 selftest-disk-write = []
 
 [dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }
+nano-abi = { path = "../nano-abi" }
 nano-driver = { path = "../nano-driver" }
 nano-kernel = { path = "../nano-kernel" }

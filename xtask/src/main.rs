@@ -137,6 +137,30 @@ fn compile_driver(name: &str) -> Result<Vec<u8>, String> {
     compile(&format!("nano-drv-{name}"), &["--bin", name], name)
 }
 
+/// Un controlador como ELF reubicable para `arm64` o `riscv64`.
+fn compile_elf_driver(name: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let target = match arch {
+        "aarch64" => "aarch64-unknown-none-softfloat",
+        _ => "riscv64imac-unknown-none-elf",
+    };
+    let package = format!("nano-drv-{name}");
+    cargo(&[
+        "rustc",
+        "--package",
+        &package,
+        "--release",
+        "--target",
+        target,
+        "--",
+        "-Crelocation-model=pie",
+    ])?;
+    let directory = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"));
+    let path = directory.join(target).join("release").join(name);
+    fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Lote de paquetes firmados.
 fn bundle(programs: &[&str]) -> Result<Vec<u8>, String> {
     let key = sign::key()?;

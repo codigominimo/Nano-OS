@@ -11,6 +11,7 @@ mod arch;
 mod devices;
 #[path = "../../nano-boot/src/heap.rs"]
 mod heap;
+mod repo;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -27,8 +28,6 @@ const HZ: u64 = 100;
 const MAX_REGIONS: usize = 64;
 const SUCCESS: u32 = 33;
 const FAILURE: u32 = 35;
-/// Frecuencia del contador según el árbol de dispositivos.
-pub static TIMEBASE: AtomicU64 = AtomicU64::new(0);
 
 struct Exclusive<T>(UnsafeCell<T>);
 // SAFETY: una sola CPU activa y el kernel no es reentrante.
@@ -135,16 +134,17 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     check_heap();
     println!("NANO mem.heap_kib={}", heap::BYTES / 1024);
 
-    TIMEBASE.store(machine.timebase, Ordering::Relaxed);
     let pci = machine.pci.map(|host| (host.ecam, devices::assign(&host)));
     let mmio = pci.as_ref().map(|(ecam, found)| (*ecam, found.window));
-    let tables = init_paging(&mut frames, &machine, &image, mmio);
+    let (root, tables) = init_paging(&mut frames, &machine, &image, mmio);
     println!("NANO paging=ok");
     println!("NANO mem.page_tables_kib={}", tables * PAGE / 1024);
 
     check_timer(arch::timer_frequency(machine.timebase));
     if let Some((_, found)) = &pci {
-        devices::start(found, &mut frames);
+        let khz = arch::timer_frequency(machine.timebase) / 1000;
+        let repository = machine.argument("nano.repo").unwrap_or_default();
+        devices::start(found, &mut frames, root, khz, repository);
     }
     selftest();
 
@@ -279,7 +279,7 @@ fn init_paging(
     machine: &Machine,
     image: &Image,
     pci: Option<(u64, (u64, u64))>,
-) -> u64 {
+) -> (u64, u64) {
     let mut tables = Physical { frames, count: 0 };
     let Some(root) = tables.alloc() else {
         fail("sin memoria para las tablas");
@@ -329,7 +329,7 @@ fn init_paging(
     // SAFETY: las tablas mapean en identidad el código, la pila y los
     // dispositivos en uso.
     unsafe { arch::enable_paging(root) };
-    tables.count
+    (root, tables.count)
 }
 
 fn check_timer(frequency: u64) {

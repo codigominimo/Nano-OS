@@ -7,6 +7,7 @@ use nano_driver::disk::{self, Kernel};
 use nano_driver::virtio_blk::{self, BlockDisk};
 use nano_driver::{FAILED, Host, NOT_MINE, OK, PciDevice, VERSION};
 
+#[cfg(target_arch = "x86_64")]
 #[path = "../../../../../nano-boot/src/intrinsics.rs"]
 mod intrinsics;
 

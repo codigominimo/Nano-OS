@@ -34,7 +34,7 @@ impl Ranges {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Machine {
     pub ram: Ranges,
     pub reserved: Ranges,
@@ -42,6 +42,18 @@ pub struct Machine {
     pub timebase: u64,
     /// Puente PCIe genérico (ECAM), si lo hay.
     pub pci: Option<PciHost>,
+    /// Argumentos de arranque (`/chosen/bootargs`), recortados si no caben.
+    pub bootargs: [u8; 128],
+}
+
+impl Machine {
+    /// El valor de `clave=valor` entre los argumentos de arranque.
+    pub fn argument(&self, key: &str) -> Option<&str> {
+        let length = self.bootargs.iter().position(|&b| b == 0)?;
+        let text = core::str::from_utf8(&self.bootargs[..length]).ok()?;
+        text.split_whitespace()
+            .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +134,13 @@ fn add_reg(out: &mut Ranges, reg: &[u8], address: u32, size: u32) -> Option<()> 
 
 pub fn parse(blob: &[u8]) -> Option<Machine> {
     let blob = blob.get(..total_size(blob)?)?;
-    let mut machine = Machine::default();
+    let mut machine = Machine {
+        ram: Ranges::default(),
+        reserved: Ranges::default(),
+        timebase: 0,
+        pci: None,
+        bootargs: [0; 128],
+    };
 
     // Bloque de reservas de la cabecera, terminado en (0, 0).
     let mut at = be32(blob, 16)? as usize;
@@ -179,6 +197,10 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                         node.pci = names.any(|n| n == b"pci-host-ecam-generic");
                     }
                     b"ranges" => node.ranges = value,
+                    b"bootargs" => {
+                        let length = value.len().min(machine.bootargs.len() - 1);
+                        machine.bootargs[..length].copy_from_slice(&value[..length]);
+                    }
                     _ => {}
                 }
                 if name == b"reg" {

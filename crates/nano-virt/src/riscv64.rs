@@ -8,6 +8,15 @@ use nano_kernel::paging39::Arch;
 
 pub const NAME: &str = "riscv64";
 pub const PAGING: Arch = Arch::Sv39;
+pub const MODULE_ARCH: nano_kernel::module::Arch = nano_kernel::module::Arch::Riscv64;
+pub const ELF_MACHINE: u16 = nano_kernel::elf::RISCV;
+pub const DRIVER_PACKAGE: u16 = nano_kernel::package::ARCH_RISCV64_DRIVER;
+
+/// Hace visible a la búsqueda de instrucciones el código y los mapeos nuevos.
+pub fn sync_code(_start: u64, _length: u64) {
+    // SAFETY: barreras sin otros efectos.
+    unsafe { asm!("sfence.vma", "fence.i") };
+}
 const UART: u64 = 0x1000_0000;
 const TEST_DEVICE: u64 = 0x10_0000;
 pub const DEVICES: &[u64] = &[UART, TEST_DEVICE];
