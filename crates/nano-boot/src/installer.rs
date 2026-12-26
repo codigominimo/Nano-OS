@@ -15,12 +15,10 @@ use nano_kernel::memory::FrameAllocator;
 use nano_kernel::module::Kind;
 use nano_kernel::net::Nic;
 use nano_kernel::net_client::{self, Endpoint};
+use nano_kernel::netcfg::{self, Config};
 use nano_kernel::package::Package;
 use nano_kernel::pci;
 
-/// Direcciones fijas de la red de usuario de QEMU: todavía no hay DHCP.
-const ADDRESS: [u8; 4] = [10, 0, 2, 15];
-const GATEWAY: [u8; 4] = [10, 0, 2, 2];
 /// Paquetes reunidos para el disco; FAT12 no admite mucho más.
 const BUNDLE_BYTES: usize = 1536 * 1024;
 /// Espacio para recibir una respuesta HTTP.
@@ -33,33 +31,28 @@ pub struct Installer<'a> {
     pub frames: Option<&'a mut FrameAllocator<'static>>,
     pub disks: &'a mut Vec<Box<dyn Disk>>,
     pub nic: Option<Box<dyn Nic>>,
+    /// Lo que dio DHCP.
+    pub network: Option<Config>,
     pub devices: &'a [pci::Device],
     pub efi: &'a [u8],
     /// Paquetes y catálogo que trae el medio, si los trae.
     pub bundle: Option<&'a [u8]>,
     pub catalog: Option<&'a [u8]>,
-    /// `dirección:puerto` del repositorio.
+    /// `nombre:puerto` o `dirección:puerto` del repositorio.
     pub repository: &'a [u8],
     pub tsc_khz: u64,
     /// Cada conexión usa un puerto distinto.
     pub connections: u16,
 }
 
-fn endpoint(text: &[u8]) -> Option<Endpoint> {
-    let (address, port) = core::str::from_utf8(text).ok()?.trim().split_once(':')?;
-    let mut parts = address.split('.').map(|p| p.parse::<u8>().ok());
-    let mut server = [0; 4];
-    for byte in &mut server {
+fn ipv4(text: &str) -> Option<[u8; 4]> {
+    let mut parts = text.split('.').map(|p| p.parse::<u8>().ok());
+    let mut address = [0; 4];
+    for byte in &mut address {
         *byte = parts.next()??;
     }
-    Some(Endpoint {
-        ip: ADDRESS,
-        gateway: GATEWAY,
-        server,
-        port: port.parse().ok()?,
-    })
+    parts.next().is_none().then_some(address)
 }
-
 macro_rules! say {
     ($console:expr, $($text:tt)*) => {
         let _ = writeln!($console, $($text)*);
@@ -74,14 +67,29 @@ impl Installer<'_> {
 
     /// Descarga `path` a `out` y devuelve la longitud del cuerpo, al principio.
     fn download(&mut self, path: &str, out: &mut [u8]) -> Result<usize, Failure> {
-        let to = endpoint(self.repository).ok_or(Failure::NoRepository)?;
+        let (host, port) = core::str::from_utf8(self.repository)
+            .ok()
+            .and_then(|text| text.trim().split_once(':'))
+            .ok_or(Failure::NoRepository)?;
+        let port = port.parse().map_err(|_| Failure::NoRepository)?;
+        let network = self.network.ok_or(Failure::NoNetwork)?;
         let nic = self.nic.as_mut().ok_or(Failure::NoNetwork)?;
         let khz = self.tsc_khz.max(1);
         let mut clock = || rdtsc() / khz;
+        let server = match ipv4(host) {
+            Some(address) => address,
+            None => netcfg::resolve(nic.as_mut(), &network, host, rdtsc() as u16, &mut clock)
+                .map_err(Failure::Resolve)?,
+        };
+        let to = Endpoint {
+            network,
+            server,
+            port,
+        };
         self.connections = self.connections.wrapping_add(1);
-        let port = 49152 + (rdtsc() as u16 % 8000) + self.connections;
+        let local_port = 49152 + (rdtsc() as u16 % 8000) + self.connections;
         say!(self.console, "Descargando {path}...");
-        let body = net_client::get(nic.as_mut(), &to, port, path, out, &mut clock)
+        let body = net_client::get(nic.as_mut(), &to, local_port, path, out, &mut clock)
             .map_err(Failure::Network)?;
         let length = body.len();
         out.copy_within(body, 0);
@@ -119,8 +127,18 @@ impl Installer<'_> {
                 let [a, b, c, d, e, f] = nic.mac();
                 say!(
                     self.console,
-                    "Red: {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x} (IP fija 10.0.2.15)"
+                    "Red: {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}"
                 );
+                match self.network {
+                    Some(Config {
+                        ip: [a, b, c, d], ..
+                    }) => {
+                        say!(self.console, "IP {a}.{b}.{c}.{d} (DHCP)");
+                    }
+                    None => {
+                        say!(self.console, "Sin respuesta DHCP: no se puede descargar.");
+                    }
+                }
             }
             None => {
                 say!(self.console, "Red: no hay ningún adaptador compatible.");

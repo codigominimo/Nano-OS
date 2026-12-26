@@ -69,7 +69,9 @@ Un paquete lleva nombre, versión, arquitectura, contenido y firma Ed25519 sobre
 
 Un medio con `EFI/NANO/SETUP` abre el instalador interactivo, que puede descargar el catálogo y los paquetes de un repositorio HTTP externo.
 
-**(Pendiente)** actualización con vuelta atrás, HTTPS, DHCP y controladores cargables.
+La red se configura por DHCP (`nano-kernel::netcfg`), que también resuelve el nombre del repositorio.
+
+**(Pendiente)** actualización con vuelta atrás, HTTPS y controladores cargables.
 
 ## Portabilidad
 

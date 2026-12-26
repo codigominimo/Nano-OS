@@ -588,7 +588,7 @@ fn serve_repository() -> Result<(), String> {
 fn run_installer() -> Result<(), String> {
     let directory = repo::generate()?;
     repo::serve(directory, REPOSITORY_PORT, repo::Log::default())?;
-    let iso = setup_tests::medium("nano-setup", REPOSITORY_PORT, None)?;
+    let iso = setup_tests::medium("nano-setup", setup_tests::host(REPOSITORY_PORT), None)?;
     let disk = root().join("build").join("nano.img");
     if !disk.exists() {
         install_tests::blank_disk("nano.img")?;
@@ -615,8 +615,15 @@ fn boot_disk() -> Result<(), String> {
 fn main() -> ExitCode {
     let task = env::args().nth(1).unwrap_or_default();
     let result = match task.as_str() {
-        "build" => setup_tests::medium("nano-setup", REPOSITORY_PORT, None)
-            .map(|iso| println!("{}", iso.display())),
+        // `nombre:puerto` de otro repositorio, si no es el del anfitrión.
+        "build" => setup_tests::medium(
+            "nano-setup",
+            env::args()
+                .nth(2)
+                .unwrap_or_else(|| setup_tests::host(REPOSITORY_PORT)),
+            None,
+        )
+        .map(|iso| println!("{}", iso.display())),
         "run" => run_installer(),
         "boot" => boot_disk(),
         "repo" => serve_repository(),

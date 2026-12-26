@@ -28,7 +28,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::hint::black_box;
 use nano_kernel::memory::{FrameAllocator, MemoryRegion, RegionKind};
-use nano_kernel::{BOOT_INFO_VERSION, BootInfo, initrd, net};
+use nano_kernel::{BOOT_INFO_VERSION, BootInfo, initrd, net, netcfg};
 use serial::Serial;
 
 const STACK_BYTES: usize = 64 * 1024;
@@ -237,6 +237,10 @@ extern "efiapi" fn run() -> ! {
     }
     let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
 
+    let mut nic = nics.pop();
+    let network = nic
+        .as_mut()
+        .and_then(|nic| configure(nic.as_mut(), handoff.tsc_khz));
     // El medio de instalación abre el instalador y nada más.
     if let (Some(repository), Some(efi)) = (handoff.setup, handoff.installer) {
         let screen = handoff.display.filter(|d| {
@@ -248,7 +252,8 @@ extern "efiapi" fn run() -> ! {
             console: unsafe { console::Console::new(screen) },
             frames: Some(&mut frames),
             disks: &mut disks,
-            nic: nics.pop(),
+            nic,
+            network,
             devices: &devices,
             efi,
             bundle: handoff.packages,
@@ -260,12 +265,10 @@ extern "efiapi" fn run() -> ! {
         .run();
     }
 
-    // Dirección fija: la de la red de usuario de QEMU. Sin DHCP todavía.
-    let service = nics.pop().map(|nic| {
-        let _ = writeln!(Serial, "NANO net.ip=10.0.2.15");
-        Box::leak(Box::new(net::Service::new(nic, [10, 0, 2, 15])))
-    });
-
+    // Sin dirección no hay servicio de red.
+    let service = nic
+        .zip(network)
+        .map(|(nic, network)| Box::leak(Box::new(net::Service::new(nic, network.ip))));
     // Un medio de instalación o mantenimiento no ejecuta programas.
     if let Some(efi) = handoff.installer {
         let bundle = handoff.packages;
@@ -303,6 +306,23 @@ extern "efiapi" fn run() -> ! {
     let _ = writeln!(Serial, "NANO boot.kernel_us={elapsed_us}");
     let _ = writeln!(Serial, "NANO READY");
     cpu::exit(cpu::ExitCode::Success)
+}
+
+/// Pide la configuración de red por DHCP.
+fn configure(nic: &mut dyn net::Nic, tsc_khz: u64) -> Option<netcfg::Config> {
+    let khz = tsc_khz.max(1);
+    let mut clock = || cpu::rdtsc() / khz;
+    match netcfg::dhcp(nic, cpu::rdtsc() as u32, &mut clock) {
+        Ok(config) => {
+            let [a, b, c, d] = config.ip;
+            let _ = writeln!(Serial, "NANO net.ip={a}.{b}.{c}.{d} source=dhcp");
+            Some(config)
+        }
+        Err(error) => {
+            let _ = writeln!(Serial, "NANO net.dhcp=failed {error:?}");
+            None
+        }
+    }
 }
 
 /// Programas del initrd seguidos de los de los paquetes con firma válida.

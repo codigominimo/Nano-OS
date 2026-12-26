@@ -28,6 +28,16 @@ Por separado: `cargo xtask build` deja `build/nano-setup.iso`, que busca el repo
 
 En Windows también se puede usar `.\script\qemu.ps1` (instalador) y `.\script\qemu.ps1 -Instalado` (disco instalado, en una ventana). `-DiscoNuevo` borra el disco antes. Con `-Disco build\nano.qcow2` se usa otro disco, en formato qcow2.
 
+## Red
+
+Al arrancar, la dirección, la máscara, la puerta de enlace y el DNS se piden por DHCP, tanto en el instalador como en el sistema instalado. El repositorio puede darse por nombre o por dirección:
+
+```powershell
+cargo xtask build repo.example:8000
+```
+
+La resolución de nombres está probada con un DNS de mentira y a mano en QEMU; `cargo xtask test` solo comprueba el caso de un nombre que no existe, para no depender de Internet. `cargo xtask repo` solo escucha en este equipo.
+
 ## Módulos y macromódulos
 
 Cada módulo declara sus datos en `crates/modules/<nombre>/module.nmf`:
@@ -62,7 +72,7 @@ Kernel, los cuatro controladores virtio, consola (serie y pantalla), teclado PS/
 ## Lo que todavía no hace
 
 - **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
-- No hay DHCP ni DNS: IP fija `10.0.2.15`, puerta de enlace `10.0.2.2` y repositorio por dirección numérica. Fuera de QEMU la descarga no funcionará.
+- La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
 - Los controladores van enlazados en el kernel: no se descargan ni se pueden cargar desde USB. Solo hay virtio, así que en un PC real no verá disco ni red.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.

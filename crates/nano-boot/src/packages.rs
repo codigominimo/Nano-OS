@@ -13,6 +13,7 @@ use nano_kernel::install::{self, Disk, InstallError};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::module::Arch;
 use nano_kernel::net_client::FetchError;
+use nano_kernel::netcfg::NetError;
 use nano_kernel::package::{self, Package};
 use nano_kernel::{fat, pci};
 
@@ -99,6 +100,7 @@ pub enum Failure {
     NoNetwork,
     NoRepository,
     Network(#[allow(dead_code)] FetchError),
+    Resolve(#[allow(dead_code)] NetError),
     WrongPackage,
     Plan(#[allow(dead_code)] catalog::Error),
     MissingPackage,

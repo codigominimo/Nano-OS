@@ -10,16 +10,25 @@ use std::path::{Path, PathBuf};
 const HOST: &str = "10.0.2.2";
 
 /// ISO del instalador; con `packages`, no necesita red.
-pub fn medium(name: &str, port: u16, packages: Option<Vec<u8>>) -> Result<PathBuf, String> {
+pub fn medium(
+    name: &str,
+    repository: String,
+    packages: Option<Vec<u8>>,
+) -> Result<PathBuf, String> {
     let media = Media {
         initrd: None,
         packages,
         install: None,
         remove: None,
         model: None,
-        setup: Some(format!("{HOST}:{port}")),
+        setup: Some(repository),
     };
     Ok(build_media(name, None, media)?.iso)
+}
+
+/// El repositorio que sirve el anfitrión en `port`.
+pub fn host(port: u16) -> String {
+    format!("{HOST}:{port}")
 }
 
 /// Red con salida al anfitrión, para llegar al repositorio.
@@ -71,7 +80,7 @@ pub fn run() -> Result<(), String> {
     let directory = repo::generate()?;
     let log = repo::Log::default();
     let port = repo::serve(directory.clone(), 0, log.clone())?;
-    let online = medium("nano-setup-test", port, None)?;
+    let online = medium("nano-setup-test", host(port), None)?;
 
     // Se niega a seguir sin confirmación y no escribe nada.
     let disk = blank_disk("disk-setup.img")?;
@@ -90,6 +99,8 @@ pub fn run() -> Result<(), String> {
         &serial,
         &[
             "Red: ",
+            "NANO net.ip=10.0.2.15 source=dhcp",
+            "IP 10.0.2.15 (DHCP)",
             "controlador virtio-pci (incluido en el kernel)",
             "controlador virtio-blk (incluido en el kernel)",
             "controlador virtio-net (incluido en el kernel)",
@@ -151,8 +162,14 @@ pub fn run() -> Result<(), String> {
     )?;
     println!("ok setup::reports-missing-network");
 
+    // Un nombre que no existe (o un anfitrión sin DNS) se dice claramente.
+    let unknown = medium("nano-setup-name", format!("repo.invalid:{port}"), None)?;
+    let serial = converse(&unknown, &blank, true, &without, false)?;
+    contains(&serial, &["NANO install=failed Resolve("])?;
+    println!("ok setup::reports-an-unknown-name");
+
     let packages = bundle(&["logger", "beacon"])?;
-    let local = medium("nano-setup-local", port, Some(packages))?;
+    let local = medium("nano-setup-local", host(port), Some(packages))?;
     let serial = converse(&local, &blank, false, &answers("monitor"), true)?;
     contains(&serial, &["NANO install=ok disk=0"])?;
     let args = disk_args(&blank, "");

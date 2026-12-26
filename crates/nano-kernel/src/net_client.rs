@@ -1,11 +1,11 @@
 //! Cliente TCP activo mínimo y `GET` de HTTP/1.0, para que el instalador pida
-//! el catálogo y los paquetes. Sin TLS: la autenticidad la dan las firmas. Sin
-//! DHCP ni DNS: las direcciones se dan como números.
+//! el catálogo y los paquetes. Sin TLS: la autenticidad la dan las firmas.
 //!
 //! Una petición cada vez, sin reordenar: lo que llega fuera de orden se descarta
 //! y el servidor lo repite.
 
 use crate::net::{FRAME_MAX, Nic, be16, be32, checksum, pseudo_header};
+use crate::netcfg::{self, Config};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -37,8 +37,7 @@ pub enum FetchError {
 }
 
 pub struct Endpoint {
-    pub ip: [u8; 4],
-    pub gateway: [u8; 4],
+    pub network: Config,
     pub server: [u8; 4],
     pub port: u16,
 }
@@ -51,38 +50,6 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn arp(&mut self, operation: u8, target_mac: [u8; 6], target: [u8; 4]) {
-        let mut frame = Vec::with_capacity(ETHERNET + 28);
-        let destination = if operation == 1 {
-            [0xFF; 6]
-        } else {
-            target_mac
-        };
-        frame.extend(destination);
-        frame.extend(self.nic.mac());
-        frame.extend([0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, operation]);
-        frame.extend(self.nic.mac());
-        frame.extend(self.to.ip);
-        frame.extend(target_mac);
-        frame.extend(target);
-        self.nic.send(&frame);
-    }
-
-    /// Responde a las preguntas por nuestra dirección y devuelve la MAC si la
-    /// trama es la respuesta de `hop`.
-    fn on_arp(&mut self, frame: &[u8], hop: [u8; 4]) -> Option<[u8; 6]> {
-        let arp = frame.get(ETHERNET..ETHERNET + 28)?;
-        if be16(frame, 12) != 0x0806 || arp[24..28] != self.to.ip {
-            return None;
-        }
-        let mac: [u8; 6] = *arp[8..].first_chunk()?;
-        let sender: [u8; 4] = *arp[14..].first_chunk()?;
-        if arp[7] == 1 {
-            self.arp(2, mac, sender);
-        }
-        (arp[7] == 2 && sender == hop).then_some(mac)
-    }
-
     fn send(&mut self, sequence: u32, acknowledged: u32, flags: u8, data: &[u8]) {
         let options: &[u8] = if flags & SYN != 0 {
             &[2, 4, (MSS >> 8) as u8, MSS as u8]
@@ -99,7 +66,10 @@ impl Session<'_> {
         tcp.extend([0; 4]);
         tcp.extend(options);
         tcp.extend(data);
-        let sum = checksum(&[&pseudo_header(self.to.ip, self.to.server, tcp.len()), &tcp]);
+        let sum = checksum(&[
+            &pseudo_header(self.to.network.ip, self.to.server, tcp.len()),
+            &tcp,
+        ]);
         tcp[16..18].copy_from_slice(&sum.to_be_bytes());
 
         let mut ip = [0; 20];
@@ -107,7 +77,7 @@ impl Session<'_> {
         ip[2..4].copy_from_slice(&((20 + tcp.len()) as u16).to_be_bytes());
         ip[8] = 64;
         ip[9] = 6;
-        ip[12..16].copy_from_slice(&self.to.ip);
+        ip[12..16].copy_from_slice(&self.to.network.ip);
         ip[16..20].copy_from_slice(&self.to.server);
         let sum = checksum(&[&ip]);
         ip[10..12].copy_from_slice(&sum.to_be_bytes());
@@ -137,13 +107,13 @@ impl Session<'_> {
             || be16(packet, 6) & 0x3FFF != 0
             || packet[9] != 6
             || packet[12..16] != self.to.server
-            || packet[16..20] != self.to.ip
+            || packet[16..20] != self.to.network.ip
         {
             return None;
         }
         let tcp = &packet[header..];
         let offset = usize::from(tcp[12] >> 4) * 4;
-        let pseudo = pseudo_header(self.to.server, self.to.ip, tcp.len());
+        let pseudo = pseudo_header(self.to.server, self.to.network.ip, tcp.len());
         if offset < 20
             || offset > tcp.len()
             || be16(tcp, 0) != self.to.port
@@ -174,32 +144,11 @@ pub fn get(
         local_port,
     };
     let mut frame = vec![0; FRAME_MAX];
-    let hop = if to.server[..3] == to.ip[..3] {
-        to.server
-    } else {
-        to.gateway
-    };
+    let hop = to.network.next_hop(to.server);
     let request: Vec<u8> = [b"GET ", path.as_bytes(), b" HTTP/1.0\r\nHost: nano\r\n\r\n"].concat();
 
-    // ARP, con reintentos.
-    let started = clock();
-    let mut sent_at = None;
-    loop {
-        let now = clock();
-        if now - started > IDLE_MS {
-            return Err(FetchError::Timeout);
-        }
-        if sent_at.is_none_or(|at| now - at >= RETRY_MS) {
-            session.arp(1, [0; 6], hop);
-            sent_at = Some(now);
-        }
-        if let Some(length) = session.nic.receive(&mut frame)
-            && let Some(mac) = session.on_arp(&frame[..length.min(FRAME_MAX)], hop)
-        {
-            session.peer_mac = mac;
-            break;
-        }
-    }
+    session.peer_mac =
+        netcfg::mac_of(session.nic, to.network.ip, hop, clock).map_err(|_| FetchError::Timeout)?;
 
     let initial = u32::from(local_port) << 16;
     let request_end = initial.wrapping_add(1 + request.len() as u32);
@@ -226,7 +175,7 @@ pub fn get(
             continue;
         };
         let received = &frame[..size.min(FRAME_MAX)];
-        session.on_arp(received, hop);
+        netcfg::on_arp(session.nic, to.network.ip, received, hop);
         let Some((sequence, ack, flags, data)) = session.segment(received) else {
             continue;
         };
@@ -304,9 +253,16 @@ mod tests {
 
     const US: [u8; 4] = [10, 0, 2, 15];
     const SERVER: [u8; 4] = [10, 0, 2, 2];
+    const fn network(ip: [u8; 4]) -> Config {
+        Config {
+            ip,
+            mask: [255, 255, 255, 0],
+            gateway: None,
+            dns: None,
+        }
+    }
     const TARGET: Endpoint = Endpoint {
-        ip: US,
-        gateway: SERVER,
+        network: network(US),
         server: SERVER,
         port: 8000,
     };
@@ -324,8 +280,7 @@ mod tests {
             let mut peer = Session {
                 nic: &mut Capture(&mut self.queue),
                 to: &Endpoint {
-                    ip: SERVER,
-                    gateway: US,
+                    network: network(SERVER),
                     server: US,
                     port: 50000,
                 },
