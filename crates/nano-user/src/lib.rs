@@ -139,6 +139,19 @@ pub fn input_wait() -> Result<nano_abi::input::Event, u64> {
     nano_abi::input::unpack(value).ok_or(value)
 }
 
+/// El modelo que trae el medio de arranque.
+pub fn model_open() -> Result<&'static [u8], u64> {
+    let mut length = 0_u64;
+    // SAFETY: `length` es escribible y mide 8 bytes.
+    let base = unsafe { syscall(call::MODEL_OPEN, (&raw mut length) as u64, 0, 0) };
+    if base != nano_abi::MODEL_BASE {
+        return Err(base);
+    }
+    // SAFETY: el kernel mapeó `length` bytes de solo lectura mientras viva el
+    // proceso.
+    Ok(unsafe { core::slice::from_raw_parts(base as *const u8, length as usize) })
+}
+
 /// Línea de registro que se compone con `write!`; lo que no cabe se descarta.
 pub struct Line {
     text: [u8; 128],

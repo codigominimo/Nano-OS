@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Paquetes de todos los macromódulos.
-pub const REPOSITORY: [&str; 4] = ["logger", "httpd", "beacon", "desktop"];
+pub const REPOSITORY: [&str; 5] = ["logger", "httpd", "beacon", "storyteller", "desktop"];
 
 pub fn free_port() -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
@@ -93,6 +93,7 @@ fn medium(name: &str, install: Option<&str>, remove: Option<&str>) -> Result<Pat
         packages,
         install,
         remove,
+        model: None,
     };
     Ok(build_media(name, None, media)?.iso)
 }

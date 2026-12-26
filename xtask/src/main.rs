@@ -1,5 +1,6 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|test|measure|installer|serve|desktop>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|test|measure|installer|serve|desktop|ai>`.
 
+mod ai_tests;
 mod gui_tests;
 mod image;
 mod install_tests;
@@ -57,6 +58,7 @@ struct Media<'a> {
     install: Option<&'a str>,
     /// Macromódulo que quitar del disco instalado.
     remove: Option<&'a str>,
+    model: Option<Vec<u8>>,
 }
 
 struct Artifacts {
@@ -108,6 +110,7 @@ fn build(name: &str, feature: Option<&str>, initrd: Initrd) -> Result<Artifacts,
         packages: None,
         install: None,
         remove: None,
+        model: None,
     };
     build_media(name, feature, media)
 }
@@ -131,6 +134,9 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
     let mut files: Vec<nano_kernel::fat::File> = Vec::new();
     if let Some(initrd) = &media.initrd {
         files.push((b"INITRD     ", initrd));
+    }
+    if let Some(model) = &media.model {
+        files.push((b"MODEL      ", model));
     }
     if let Some(packages) = &media.packages {
         files.push((b"PACKAGES   ", packages));
@@ -253,7 +259,16 @@ fn test() -> Result<(), String> {
     userland()?;
     install_tests::run()?;
     net_tests::run()?;
-    gui_tests::run()
+    gui_tests::run()?;
+    ai_tests::run()
+}
+
+/// El modelo no se distribuye: hay que descargarlo aparte.
+const MODEL_PATH: &str = "models/stories260K.gguf";
+
+fn model() -> Result<Vec<u8>, String> {
+    fs::read(root().join(MODEL_PATH))
+        .map_err(|e| format!("{MODEL_PATH}: {e} (ver README, sección IA)"))
 }
 
 /// ISO que instala en un disco vacío los macromódulos dados.
@@ -271,6 +286,11 @@ fn installer(selection: &str) -> Result<PathBuf, String> {
         packages: Some(bundle(&net_tests::REPOSITORY)?),
         install: Some(selection),
         remove: None,
+        model: if selection.split_whitespace().any(|s| s == "ai") {
+            Some(model()?)
+        } else {
+            None
+        },
     };
     Ok(build_media("nano-install", None, media)?.iso)
 }
@@ -282,6 +302,7 @@ fn serve() -> Result<(), String> {
         packages: Some(bundle(&["logger", "httpd"])?),
         install: None,
         remove: None,
+        model: None,
     };
     let iso = build_media("nano-serve", None, media)?.iso;
     println!("http://127.0.0.1:8080/");
@@ -296,9 +317,28 @@ fn desktop() -> Result<(), String> {
         packages: Some(bundle(&["logger", "desktop"])?),
         install: None,
         remove: None,
+        model: None,
     };
     let iso = build_media("nano-desktop", None, media)?.iso;
     qemu::interactive(&iso, &[], true)
+}
+
+/// Genera un cuento con el modelo, dentro del sistema.
+fn ai() -> Result<(), String> {
+    let media = Media {
+        initrd: None,
+        packages: Some(bundle(&["logger", "storyteller"])?),
+        install: None,
+        remove: None,
+        model: Some(model()?),
+    };
+    let iso = build_media("nano-ai", None, media)?.iso;
+    let run = qemu::headless(Some(&iso), &[], TIMEOUT)?;
+    expect(&run, QEMU_SUCCESS, &["NANO model bytes=", "NANO READY"])?;
+    for line in run.serial.lines().filter(|l| l.contains("storyteller")) {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 /// Aislamiento, mensajes y arranque con un initrd hostil, roto o ausente.
@@ -516,7 +556,8 @@ fn main() -> ExitCode {
         }
         "serve" => serve(),
         "desktop" => desktop(),
-        _ => Err("uso: cargo xtask <build|run|test|measure|installer|serve|desktop>".into()),
+        "ai" => ai(),
+        _ => Err("uso: cargo xtask <build|run|test|measure|installer|serve|desktop|ai>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

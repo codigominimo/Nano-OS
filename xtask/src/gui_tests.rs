@@ -206,6 +206,7 @@ pub fn run() -> Result<(), String> {
         packages: Some(bundle(&["logger", "desktop"])?),
         install: Some("desktop"),
         remove: None,
+        model: None,
     };
     let installer = build_media("nano-install-desktop", None, media)?.iso;
     let disk = blank_disk("disk-desktop.img")?;

@@ -16,6 +16,9 @@ const PUBLIC_KEY: Option<&str> = option_env!("NANO_PUBLIC_KEY");
 
 const PACKAGES: &[u8; 11] = b"PACKAGES   ";
 const PROFILES: &[u8; 11] = b"PROFILES   ";
+const MODEL: &[u8; 11] = b"MODEL      ";
+/// Macromódulo que necesita el modelo.
+const MODEL_PROFILE: &str = "ai";
 
 fn public_key() -> Option<VerifyingKey> {
     let text = PUBLIC_KEY?.as_bytes();
@@ -73,19 +76,31 @@ enum Failure {
     NoMemory,
     UnknownProfile,
     MissingPackage,
+    MissingModel,
     NotInstalled,
     /// El detalle solo se lee al imprimirlo.
     Disk(#[allow(dead_code)] InstallError),
 }
 
 /// Contenido del volumen instalado: el lote y los macromódulos.
-struct Contents {
+struct Contents<'a> {
     bundle: Vec<u8>,
     profiles: Vec<u8>,
+    /// Vacío si ningún macromódulo lo usa. Prestado: no cabe en el heap.
+    model: &'a [u8],
 }
 
 /// Los paquetes que piden los macromódulos, tomados de un lote verificado.
-fn select(accepted: &[Package], profiles: &[&str]) -> Result<Contents, Failure> {
+fn select<'a>(
+    accepted: &[Package],
+    profiles: &[&str],
+    model: Option<&'a [u8]>,
+) -> Result<Contents<'a>, Failure> {
+    let model = if profiles.contains(&MODEL_PROFILE) {
+        model.ok_or(Failure::MissingModel)?
+    } else {
+        &[]
+    };
     let mut bundle = Vec::new();
     for name in profile::packages(profiles) {
         let package = accepted.iter().find(|p| p.name == name);
@@ -95,6 +110,7 @@ fn select(accepted: &[Package], profiles: &[&str]) -> Result<Contents, Failure> 
     Ok(Contents {
         bundle,
         profiles: profiles.join(" ").into_bytes(),
+        model,
     })
 }
 
@@ -131,7 +147,11 @@ fn with_volume(
     write: impl FnOnce(&[u8]) -> Result<usize, Failure>,
 ) -> Result<usize, Failure> {
     let mut files: Vec<fat::File> = Vec::new();
-    for (name, data) in [(PACKAGES, &contents.bundle), (PROFILES, &contents.profiles)] {
+    for (name, data) in [
+        (PACKAGES, contents.bundle.as_slice()),
+        (PROFILES, contents.profiles.as_slice()),
+        (MODEL, contents.model),
+    ] {
         if !data.is_empty() {
             files.push((name, data));
         }
@@ -149,6 +169,7 @@ fn try_install(
     disks: &mut [Box<dyn Disk>],
     efi: &[u8],
     bundle: Option<&[u8]>,
+    model: Option<&[u8]>,
     selection: &[u8],
 ) -> Result<usize, Failure> {
     let bundle = bundle.ok_or(Failure::NoPackages)?;
@@ -157,10 +178,11 @@ fn try_install(
         Contents {
             bundle: bundle.to_vec(),
             profiles: Vec::new(),
+            model: model.unwrap_or_default(),
         }
     } else {
         let profiles = profile::parse(selection).ok_or(Failure::UnknownProfile)?;
-        select(&accepted, &profiles)?
+        select(&accepted, &profiles, model)?
     };
     // El primer disco vacío.
     with_volume(frames, efi, &contents, |volume| {
@@ -208,7 +230,8 @@ fn try_remove(
             return Err(Failure::UnknownProfile);
         }
         let bundle = fat::read(old, PACKAGES).ok_or(Failure::NoPackages)?;
-        let contents = select(&all_signed(bundle)?, &profiles)?;
+        let model = fat::read(old, MODEL);
+        let contents = select(&all_signed(bundle)?, &profiles, model)?;
         with_volume(frames, efi, &contents, |volume| {
             install::rewrite(disk, volume).map_err(Failure::Disk)?;
             Ok(index)
@@ -221,9 +244,10 @@ pub fn install(
     disks: &mut [Box<dyn Disk>],
     efi: &[u8],
     bundle: Option<&[u8]>,
+    model: Option<&[u8]>,
     selection: &[u8],
 ) {
-    let _ = match try_install(frames, disks, efi, bundle, selection) {
+    let _ = match try_install(frames, disks, efi, bundle, model, selection) {
         Ok(index) => writeln!(Serial, "NANO install=ok disk={index}"),
         Err(failure) => writeln!(Serial, "NANO install=failed {failure:?}"),
     };

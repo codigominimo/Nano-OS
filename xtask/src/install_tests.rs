@@ -65,6 +65,7 @@ pub fn run() -> Result<(), String> {
                 packages: Some(bundle.to_vec()),
                 install: install.then_some("*"),
                 remove: None,
+                model: None,
             },
         )
         .map(|a| a.iso)

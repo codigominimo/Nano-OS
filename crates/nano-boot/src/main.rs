@@ -86,6 +86,7 @@ static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
     selection: &[],
     removal: None,
     display: None,
+    model: None,
 }));
 
 #[derive(Clone, Copy)]
@@ -105,6 +106,7 @@ struct Handoff {
     /// Macromódulo que quitar del disco.
     removal: Option<&'static [u8]>,
     display: Option<uefi::Display>,
+    model: Option<&'static [u8]>,
 }
 
 /// Punto de entrada que invoca el firmware.
@@ -141,6 +143,7 @@ pub unsafe extern "efiapi" fn efi_main(
         let installer = selection.and_then(|_| file("\\EFI\\BOOT\\BOOTX64.EFI"));
         let removal = file("\\EFI\\NANO\\REMOVE");
         let display = uefi::display(services);
+        let model = file("\\EFI\\NANO\\MODEL");
 
         let map = &mut *MAP.0.get();
         let map = match uefi::exit_boot_services(services, image, map) {
@@ -170,6 +173,7 @@ pub unsafe extern "efiapi" fn efi_main(
             selection: selection.unwrap_or_default(),
             removal,
             display,
+            model,
         };
 
         // Pila propia: la del firmware vive en memoria recuperable.
@@ -228,14 +232,31 @@ extern "efiapi" fn run() -> ! {
     // Un medio de instalación o mantenimiento no ejecuta programas.
     if let Some(efi) = handoff.installer {
         let bundle = handoff.packages;
-        packages::install(&mut frames, &mut disks, efi, bundle, handoff.selection);
+        let model = handoff.model;
+        packages::install(
+            &mut frames,
+            &mut disks,
+            efi,
+            bundle,
+            model,
+            handoff.selection,
+        );
     } else if let Some(name) = handoff.removal {
         packages::remove(&mut frames, &mut disks, name);
     } else {
         let programs = programs(&handoff);
         if !programs.is_empty() {
             // SAFETY: tablas propias activas, temporizador listo e IDT cargada.
-            unsafe { process::run(&mut frames, &paging, &programs, service, handoff.display) };
+            unsafe {
+                process::run(
+                    &mut frames,
+                    &paging,
+                    &programs,
+                    service,
+                    handoff.display,
+                    handoff.model,
+                )
+            };
         }
     }
     selftest::run(&mut frames, handoff.tsc_khz);

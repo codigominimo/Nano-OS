@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
-use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, REQUEST_BYTES, RESPONSE_BYTES};
+use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
 use nano_kernel::input::{Decoder, Queue};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
@@ -26,7 +26,9 @@ use nano_kernel::process::{Scheduler, SendError, State};
 /// Un proceso que consume más CPU se da por perdido (ticks de 10 ms): el
 /// arranque tiene que terminar.
 const TICK_BUDGET: u32 = 100;
-const STACK_PAGES: u64 = 4;
+/// Quien abre el modelo calcula durante mucho más tiempo.
+const MODEL_TICK_BUDGET: u32 = 6000;
+const STACK_PAGES: u64 = 8;
 /// Límite de memoria de la imagen de un programa.
 const MAX_IMAGE: u64 = 1 << 20;
 const LOG_BYTES: u64 = 128;
@@ -60,6 +62,9 @@ struct Runtime {
     viewer: Option<usize>,
     decoder: Decoder,
     events: Queue,
+    model: Option<&'static [u8]>,
+    /// Proceso que abrió el modelo y en qué tick.
+    reader: Option<(usize, u64)>,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -88,6 +93,7 @@ pub unsafe fn run(
     programs: &[(&'static str, &'static [u8])],
     net: Option<&'static mut Service>,
     display: Option<Display>,
+    model: Option<&'static [u8]>,
 ) {
     let free_before = frames.free_bytes();
     let heap_before = heap::used_bytes();
@@ -106,6 +112,8 @@ pub unsafe fn run(
             viewer: None,
             decoder: Decoder::default(),
             events: Queue::default(),
+            model,
+            reader: None,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -358,6 +366,31 @@ impl Runtime {
         );
         Some(display)
     }
+    /// Copia el modelo a marcos propios del proceso, de solo lectura.
+    fn open_model(&mut self, pid: usize) -> Option<usize> {
+        let model = self.model?;
+        if self.reader.is_some() {
+            return None;
+        }
+        // SAFETY: `run` no usa el asignador mientras hay procesos en marcha.
+        let frames = unsafe { &mut *self.frame_allocator };
+        let process = &mut self.processes[pid - 1];
+        let mut mapper = Mapper::from_root(process.root);
+        for (index, chunk) in model.chunks(PAGE_SIZE as usize).enumerate() {
+            let address = MODEL_BASE + index as u64 * PAGE_SIZE;
+            let owned = &mut process.frames;
+            let frame = map_user(&mut mapper, frames, owned, address, NO_EXECUTE).ok()?;
+            // SAFETY: el marco es nuevo y el trozo no pasa de una página.
+            unsafe {
+                core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame as *mut u8, chunk.len());
+            }
+        }
+        self.reader = Some((pid, timer::ticks()));
+        let length = model.len();
+        let _ = writeln!(Serial, "NANO model bytes={length} pid={pid}");
+        Some(length)
+    }
+
     fn save(&mut self, frame: &Frame) {
         let pid = self.scheduler.current();
         *self.processes[pid - 1].context = *frame;
@@ -401,7 +434,11 @@ pub fn preempt(frame: &mut Frame) {
     let runtime = runtime();
     runtime.poll();
     let pid = runtime.scheduler.current();
-    if runtime.scheduler.tick(pid) > TICK_BUDGET {
+    let budget = match runtime.reader {
+        Some((reader, _)) if reader == pid => MODEL_TICK_BUDGET,
+        _ => TICK_BUDGET,
+    };
+    if runtime.scheduler.tick(pid) > budget {
         return runtime.kill(frame, format_args!("reason=budget"));
     }
     runtime.save(frame);
@@ -434,6 +471,10 @@ pub fn syscall(frame: &mut Frame) {
                 Serial,
                 "NANO process.exit pid={pid} name={name} code={first}"
             );
+            if let Some((_, start)) = runtime.reader.filter(|r| r.0 == pid) {
+                let ms = (timer::ticks() - start) * 1000 / timer::HZ;
+                let _ = writeln!(Serial, "NANO model.elapsed_ms={ms}");
+            }
             runtime.scheduler.finish(pid);
             runtime.exited += 1;
             return runtime.resume(frame);
@@ -574,6 +615,21 @@ pub fn syscall(frame: &mut Frame) {
                     runtime.save(frame);
                     return runtime.resume(frame);
                 }
+            }
+        }
+        call::MODEL_OPEN => {
+            let mut length = [0; 8];
+            // Se valida el búfer antes de reservar nada.
+            if !user_copy(root, first, &mut length, false)
+                || !user_copy(root, first, &mut length, true)
+            {
+                error::BAD_ADDRESS
+            } else if let Some(bytes) = runtime.open_model(pid) {
+                length = (bytes as u64).to_le_bytes();
+                user_copy(root, first, &mut length, true);
+                MODEL_BASE
+            } else {
+                error::NO_MODEL
             }
         }
         _ => error::NO_SUCH_CALL,

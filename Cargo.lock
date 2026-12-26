@@ -118,6 +118,10 @@ name = "nano-abi"
 version = "0.1.0"
 
 [[package]]
+name = "nano-ai"
+version = "0.1.0"
+
+[[package]]
 name = "nano-boot"
 version = "0.1.0"
 dependencies = [
@@ -145,6 +149,7 @@ name = "nano-user"
 version = "0.1.0"
 dependencies = [
  "nano-abi",
+ "nano-ai",
  "nano-gui",
 ]
 
@@ -233,6 +238,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "nano-abi",
+ "nano-ai",
  "nano-gui",
  "nano-kernel",
 ]

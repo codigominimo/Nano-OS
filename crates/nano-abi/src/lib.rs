@@ -5,12 +5,15 @@
 //! resultado vuelve en `rax`. Los demás registros se conservan.
 #![no_std]
 
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 /// Los programas se enlazan y cargan a partir de aquí (entrada 128 de la PML4).
 pub const USER_BASE: u64 = 0x4000_0000_0000;
 pub const USER_END: u64 = USER_BASE + (1 << 39);
 /// Dónde aparece la pantalla en el proceso que la abre.
 pub const DISPLAY_BASE: u64 = USER_BASE + 0x1000_0000;
+
+/// Dónde aparece el modelo en el proceso que lo abre.
+pub const MODEL_BASE: u64 = USER_BASE + 0x2000_0000;
 
 /// Un evento es un número: clase en los bits 56..64; el resto según la clase.
 pub mod input {
@@ -57,6 +60,9 @@ pub const RESPONSE_BYTES: usize = 4096;
 pub const MESSAGE_BYTES: usize = 64;
 
 pub mod call {
+    /// `rdi`: dónde escribir la longitud (`u64`). Mapea el modelo, de solo
+    /// lectura, y devuelve su dirección, [`super::MODEL_BASE`].
+    pub const MODEL_OPEN: u64 = 10;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.
@@ -84,6 +90,7 @@ pub mod call {
 }
 
 pub mod error {
+    pub const NO_MODEL: u64 = u64::MAX - 8;
     pub const NO_SUCH_CALL: u64 = u64::MAX;
     pub const BAD_ADDRESS: u64 = u64::MAX - 1;
     pub const TOO_BIG: u64 = u64::MAX - 2;

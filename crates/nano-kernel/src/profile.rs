@@ -8,7 +8,11 @@ pub struct Profile {
     pub packages: &'static [&'static str],
 }
 
-pub const PROFILES: [Profile; 3] = [
+pub const PROFILES: [Profile; 4] = [
+    Profile {
+        name: "ai",
+        packages: &["logger", "storyteller"],
+    },
     Profile {
         name: "desktop",
         packages: &["logger", "desktop"],
@@ -24,7 +28,7 @@ pub const PROFILES: [Profile; 3] = [
 ];
 
 /// Orden de arranque. `logger` va primero: los demás lo llaman como proceso 1.
-const ORDER: [&str; 4] = ["logger", "httpd", "beacon", "desktop"];
+const ORDER: [&str; 5] = ["logger", "httpd", "beacon", "storyteller", "desktop"];
 
 /// Nombres separados por espacios; `None` si alguno no existe.
 pub fn parse(text: &[u8]) -> Option<Vec<&'static str>> {

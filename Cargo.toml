@@ -6,10 +6,11 @@ members = [
     "crates/nano-boot",
     "crates/nano-user",
     "crates/nano-gui",
+    "crates/nano-ai",
     "xtask",
 ]
 # nano-boot y nano-user solo se construyen mediante `cargo xtask` (rust-lld).
-default-members = ["crates/nano-kernel", "crates/nano-gui", "xtask"]
+default-members = ["crates/nano-kernel", "crates/nano-gui", "crates/nano-ai", "xtask"]
 
 [workspace.package]
 version = "0.1.0"

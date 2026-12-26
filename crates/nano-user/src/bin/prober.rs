@@ -32,5 +32,5 @@ fn main(pid: u64) -> u64 {
 }
 
 fn nano_abi_version() -> u64 {
-    3
+    4
 }

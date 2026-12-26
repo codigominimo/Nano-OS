@@ -51,6 +51,10 @@ Un macromódulo es una lista de paquetes. Instalar toma la unión; retirar uno r
 
 El kernel no dibuja: presta la pantalla del firmware a un proceso y le entrega eventos de teclado y ratón. Ventanas y letra están en `nano-gui`, un crate aparte para probarlo en el host. Se repinta solo el rectángulo que cambia calculando cada punto, sin copia intermedia: ahorra 4 MiB a cambio de CPU.
 
+## IA
+
+La inferencia ocurre en un proceso de usuario con `nano-ai`, un crate portable probado en el host. El kernel solo copia el modelo a páginas de solo lectura de ese proceso y le concede más tiempo de CPU.
+
 ## Contratos
 
 Llamadas al sistema, IPC, dispositivos y módulos llevarán versión propia y tipos `repr(C)` o formatos serializados. No se expone la ABI de Rust. `BootInfo` es interno (se compila junto) y aun así lleva versión.
