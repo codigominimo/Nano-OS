@@ -91,6 +91,12 @@ fn arch(text: &str) -> Option<Arch> {
     }
 }
 
+fn class(text: &str) -> Option<(u8, u8, u8)> {
+    let mut parts = text.split('.').map(|p| u8::from_str_radix(p, 16).ok());
+    let class = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(class)
+}
+
 fn hardware(text: &str) -> Option<(u16, u16)> {
     let (vendor, id) = text.split_once(':')?;
     let hex = |t| u16::from_str_radix(t, 16).ok();
@@ -108,6 +114,7 @@ struct Section<'a> {
     abi: u16,
     depends: Vec<(&'static str, Version)>,
     hardware: Vec<(u16, u16)>,
+    classes: Vec<(u8, u8, u8)>,
     modules: Vec<&'static str>,
     packaged: bool,
 }
@@ -148,6 +155,11 @@ impl<'a> Section<'a> {
                     let (name, minimum) = word.split_once(">=")?;
                     plain(name).then_some(())?;
                     self.depends.push((keep(name), version(minimum)?));
+                }
+            }
+            (false, "class") => {
+                for word in words() {
+                    self.classes.push(class(word)?);
                 }
             }
             (false, "hardware") => {
@@ -191,7 +203,7 @@ impl<'a> Section<'a> {
             version,
             archs: keep_all(self.archs),
             kind,
-            activation: if self.hardware.is_empty() {
+            activation: if self.hardware.is_empty() && self.classes.is_empty() {
                 Activation::OnDependency
             } else {
                 Activation::OnHardware
@@ -201,6 +213,7 @@ impl<'a> Section<'a> {
             depends: keep_all(self.depends),
             conflicts: &[],
             hardware: keep_all(self.hardware),
+            classes: keep_all(self.classes),
             ram_kib: 0,
         }));
         catalog.items.push(Item {

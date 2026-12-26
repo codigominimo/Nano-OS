@@ -25,6 +25,7 @@ pub static MANIFEST: Manifest = Manifest {
     // Transicional y moderno.
     hardware: &[(0x1AF4, 0x1005), (0x1AF4, 0x1044)],
     // Con dos dispositivos: una cola por cada uno y las tablas de su MMIO.
+    classes: &[],
     ram_kib: 32,
 };
 

@@ -8,6 +8,8 @@ members = [
     "crates/nano-gui",
     "crates/nano-ai",
     "crates/nano-driver",
+    "crates/modules/drivers/storage/ahci",
+    "crates/modules/drivers/storage/nvme",
     "crates/modules/drivers/storage/virtio-blk",
     "crates/nano-virt",
     "xtask",

@@ -60,13 +60,16 @@ pub struct Manifest {
     pub conflicts: &'static [&'static str],
     /// Identificadores PCI (fabricante, dispositivo).
     pub hardware: &'static [(u16, u16)],
+    /// Clases PCI (clase, subclase, interfaz), para estándares como AHCI.
+    pub classes: &'static [(u8, u8, u8)],
     /// RAM máxima que declara usar.
     pub ram_kib: u32,
 }
 
 impl Manifest {
     pub fn drives(&self, device: &pci::Device) -> bool {
-        self.hardware.contains(&(device.vendor, device.id))
+        let class = (device.class, device.subclass, device.interface);
+        self.hardware.contains(&(device.vendor, device.id)) || self.classes.contains(&class)
     }
 
     fn clashes(&self, other: &Manifest) -> bool {
@@ -305,6 +308,7 @@ mod tests {
         depends: &[],
         conflicts: &[],
         hardware: &[],
+        classes: &[],
         ram_kib: 0,
     };
 

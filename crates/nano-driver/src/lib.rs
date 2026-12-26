@@ -5,12 +5,13 @@
 //! Corre en el kernel: un fallo suyo detiene el sistema.
 #![no_std]
 
+pub mod disk;
 pub mod virtio;
 
 use core::ffi::c_void;
 
 /// Cambia cuando [`Host`], [`PciDevice`] o [`Block`] dejan de ser compatibles.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -37,9 +38,11 @@ pub struct Host {
     pub map_mmio: extern "C" fn(*mut c_void, u64, u64) -> bool,
     /// Un marco mapeado sobre sí mismo; 0 si no queda.
     pub page: extern "C" fn(*mut c_void) -> u64,
+    /// Entrega un disco; un dispositivo puede tener varios.
+    pub disk: extern "C" fn(*mut c_void, *const Block),
 }
 
-/// Un disco por sectores de 512 bytes, que rellena el controlador.
+/// Un disco por sectores de 512 bytes.
 #[repr(C)]
 pub struct Block {
     pub context: *mut c_void,
@@ -48,10 +51,10 @@ pub struct Block {
     pub write: Option<extern "C" fn(*mut c_void, u64, *const u8, usize) -> bool>,
 }
 
-/// El controlador maneja el dispositivo y ha rellenado el [`Block`].
+/// El controlador se queda con el dispositivo y ya entregó sus discos.
 pub const OK: u32 = 0;
 /// No es un dispositivo suyo.
 pub const NOT_MINE: u32 = 1;
 pub const FAILED: u32 = 2;
 
-pub type Entry = unsafe extern "C" fn(*const Host, *const PciDevice, *mut Block) -> u32;
+pub type Entry = unsafe extern "C" fn(*const Host, *const PciDevice) -> u32;

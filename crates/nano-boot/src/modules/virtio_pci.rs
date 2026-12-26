@@ -24,6 +24,7 @@ pub static MANIFEST: Manifest = Manifest {
     depends: &[],
     conflicts: &[],
     hardware: &[],
+    classes: &[],
     ram_kib: 0,
 };
 

@@ -1,0 +1,8 @@
+[module]
+name = ahci
+version = 1.0.0
+kind = driver
+arch = x86_64
+abi = 2
+delivery = package
+class = 01.06.01

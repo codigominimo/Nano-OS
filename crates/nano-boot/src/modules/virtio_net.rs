@@ -24,6 +24,7 @@ pub static MANIFEST: Manifest = Manifest {
     conflicts: &[],
     // Transicional y moderno.
     hardware: &[(0x1AF4, 0x1000), (0x1AF4, 0x1041)],
+    classes: &[],
     ram_kib: 64,
 };
 

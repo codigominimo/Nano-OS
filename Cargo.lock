@@ -140,6 +140,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano-drv-ahci"
+version = "0.1.0"
+dependencies = [
+ "nano-driver",
+ "nano-kernel",
+]
+
+[[package]]
+name = "nano-drv-nvme"
+version = "0.1.0"
+dependencies = [
+ "nano-driver",
+ "nano-kernel",
+]
+
+[[package]]
 name = "nano-drv-virtio-blk"
 version = "0.1.0"
 dependencies = [

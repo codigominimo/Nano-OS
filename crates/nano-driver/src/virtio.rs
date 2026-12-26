@@ -20,8 +20,16 @@ fn rdtsc() -> u64 {
 }
 
 /// Espera activa a un dispositivo, medio segundo como mucho.
-pub fn wait(tsc_khz: u64, mut ready: impl FnMut() -> bool) -> Result<(), &'static str> {
-    let deadline = rdtsc() + tsc_khz * 500;
+pub fn wait(tsc_khz: u64, ready: impl FnMut() -> bool) -> Result<(), &'static str> {
+    wait_ms(tsc_khz, 500, ready)
+}
+
+pub fn wait_ms(
+    tsc_khz: u64,
+    milliseconds: u64,
+    mut ready: impl FnMut() -> bool,
+) -> Result<(), &'static str> {
+    let deadline = rdtsc() + tsc_khz * milliseconds;
     while !ready() {
         if rdtsc() > deadline {
             return Err("el dispositivo no responde");

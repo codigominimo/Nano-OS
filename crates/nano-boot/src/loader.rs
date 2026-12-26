@@ -94,6 +94,12 @@ extern "C" fn page(context: *mut c_void) -> u64 {
     frame
 }
 
+extern "C" fn disk(context: *mut c_void, block: *const Block) {
+    // SAFETY: como en `map_mmio`; la tabla es válida durante la llamada.
+    let (platform, block) = unsafe { (platform(context), block.read()) };
+    platform.disks.push(Box::new(External(block)));
+}
+
 impl Loader {
     pub const fn new() -> Self {
         Self {
@@ -184,12 +190,6 @@ impl Loader {
                 vendor: device.vendor,
                 id: device.id,
             };
-            let mut block = Block {
-                context: core::ptr::null_mut(),
-                sectors: 0,
-                read: None,
-                write: None,
-            };
             let context = (platform as *mut Platform).cast::<c_void>();
             let host = Host {
                 version: VERSION,
@@ -199,11 +199,11 @@ impl Loader {
                 config_write,
                 map_mmio,
                 page,
+                disk,
             };
             // SAFETY: punteros válidos durante la llamada.
-            match unsafe { entry(&host, &found, &mut block) } {
+            match unsafe { entry(&host, &found) } {
                 OK => {
-                    platform.disks.push(Box::new(External(block)));
                     self.claimed.push(device);
                     active += 1;
                 }

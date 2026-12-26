@@ -111,7 +111,15 @@ pub fn run() -> Result<(), String> {
         ],
     )?;
     let asked = log.lock().map_err(|e| e.to_string())?.clone();
-    if asked != ["/catalog", "/virtio-blk.npk", "/logger.npk", "/httpd.npk"] {
+    if asked
+        != [
+            "/catalog",
+            "/ahci.npk",
+            "/virtio-blk.npk",
+            "/logger.npk",
+            "/httpd.npk",
+        ]
+    {
         return Err(format!("descargas inesperadas: {asked:?}"));
     }
     println!("ok setup::installs-from-the-repository");

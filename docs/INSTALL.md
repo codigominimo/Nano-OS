@@ -52,6 +52,7 @@ abi = 4                 # llamadas al sistema, o interfaz de controladores
 delivery = package       # controlador del repositorio; si falta, va en la ISO
 depends = logger>=0.1.0
 hardware = 1af4:1041    # solo controladores: fabricante:dispositivo PCI
+class = 01.06.01        # o clase.subclase.interfaz, para estándares
 ```
 
 Un macromódulo (`crates/macro-modules/<nombre>.nmm`) solo lista módulos:
@@ -74,7 +75,13 @@ Tras leer el catálogo, el instalador busca los que piden los dispositivos detec
 
 Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento solo pueden ofrecer discos, y su zona de código se puede escribir a través del mapa de identidad.
 
-De momento hay uno: `virtio-blk`.
+| Controlador | Para | Probado en |
+| --- | --- | --- |
+| `virtio-blk` | discos de máquinas virtuales | QEMU |
+| `ahci` | discos SATA | QEMU |
+| `nvme` | SSD NVMe (primer espacio de nombres, bloques de 512 bytes) | QEMU |
+
+Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
 
 ## Qué incluye la ISO base
 
@@ -84,7 +91,7 @@ Kernel, los controladores virtio de bus, red y aleatoriedad, consola (serie y pa
 
 - **No hay HTTPS.** La descarga es HTTP sin cifrar. Las firmas impiden instalar algo alterado, pero quien escuche la red ve qué se instala y puede ofrecer un catálogo antiguo. Por lo mismo aún no se puede descargar el catálogo desde GitHub.
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- Solo hay controladores virtio, así que en un PC real no verá disco ni red.
+- La única red es virtio, así que en un PC real todavía no puede descargar nada. No hay RAID por hardware ni discos tras Intel VMD; en la BIOS el almacenamiento debe estar en modo AHCI o NVMe.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.

@@ -1,0 +1,14 @@
+[package]
+name = "nano-drv-nvme"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nvme"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nano-driver = { path = "../../../../nano-driver" }
+nano-kernel = { path = "../../../../nano-kernel" }

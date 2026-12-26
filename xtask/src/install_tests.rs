@@ -13,6 +13,39 @@ pub fn blank_disk(name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// El disco tras un adaptador virtio, AHCI (el de q35) o NVMe.
+fn drive(disk: &Path, device: &str) -> [String; 4] {
+    [
+        "-drive".into(),
+        format!("file={},format=raw,if=none,id=d0", disk.display()),
+        "-device".into(),
+        device.into(),
+    ]
+}
+
+/// Instala y arranca de cada tipo de disco con su controlador de paquete.
+fn controllers(installer: &Path) -> Result<(), String> {
+    for (name, module, device) in [
+        ("ahci", "ahci", "ide-hd,drive=d0,bus=ide.0"),
+        ("nvme", "nvme", "nvme,drive=d0,serial=nano"),
+    ] {
+        let disk = blank_disk(&format!("disk-{name}.img"))?;
+        let args = drive(&disk, device);
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let loaded = format!("NANO module.{module}=active devices=1 source=package");
+        for (step, iso, wanted) in [
+            ("installs", Some(installer), "NANO install=ok disk=0"),
+            ("boots", None, "name=client eco correcto"),
+        ] {
+            let run = qemu::headless(iso, &extra, TIMEOUT)?;
+            expect(&run, QEMU_SUCCESS, &[&loaded, wanted, "NANO READY"])
+                .map_err(|e| format!("{name}: {e}"))?;
+            println!("ok install::{step}-on-{name}");
+        }
+    }
+    Ok(())
+}
+
 pub fn disk_args(disk: &Path, options: &str) -> [String; 4] {
     [
         "-drive".into(),
@@ -128,6 +161,7 @@ pub fn run() -> Result<(), String> {
         return Err("un lote alterado llegó a escribir en el disco".into());
     }
 
+    controllers(&installer)?;
     boot(
         "without-disk",
         Some(&installer),
