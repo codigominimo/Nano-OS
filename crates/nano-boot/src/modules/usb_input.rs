@@ -9,6 +9,7 @@ use crate::Exclusive;
 use crate::serial::Serial;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
@@ -25,6 +26,29 @@ use nano_kernel::tablet::Tablet;
 mod bluetooth;
 #[path = "usb_net.rs"]
 mod net;
+
+static NOTES: Exclusive<Vec<String>> = Exclusive(UnsafeCell::new(Vec::new()));
+
+/// Lo que se ha visto en el USB, para repetirlo cuando ya no quepa en pantalla.
+pub fn notes() -> &'static [String] {
+    // SAFETY: un solo procesador; se lee cuando ya no se enumera.
+    unsafe { &*NOTES.0.get() }
+}
+
+fn remember(line: String) {
+    let _ = writeln!(Serial, "{line}");
+    // SAFETY: como en `notes`.
+    let notes = unsafe { &mut *NOTES.0.get() };
+    if notes.len() < 24 {
+        notes.push(line);
+    }
+}
+
+macro_rules! note {
+    ($($args:tt)*) => {
+        remember(alloc::format!($($args)*))
+    };
+}
 
 const NETWORK: Capability = Capability {
     name: "network",
@@ -404,6 +428,15 @@ impl Controller {
         self.command.push(parameter, 0, control);
         self.registers.write32(self.doorbells, 0);
         let done = self.wait(COMMAND_EVENT)?;
+        if done.code != SUCCESS {
+            // Qué orden (9 ranura, 11 dirección, 12 puntos, 13 contexto) y el
+            // código de la especificación xHCI.
+            note!(
+                "NANO usb.command={} code={}",
+                control >> 10 & 0x3F,
+                done.code
+            );
+        }
         (done.code == SUCCESS)
             .then_some(done.slot)
             .ok_or("orden USB rechazada")
@@ -505,7 +538,7 @@ impl Controller {
             let depth = [0x20, 12, place.depth as u8, 0];
             self.control(slot, &mut hub.ring, depth, 0, 0, 0)?;
         }
-        let _ = writeln!(Serial, "NANO usb.hub ports={ports} port={}", place.port + 1);
+        note!("NANO usb.hub ports={ports} port={}", place.port + 1);
 
         let request = |code, feature| [0x23, code, feature, 0];
         for port in 1..=ports {
@@ -556,11 +589,7 @@ impl Controller {
             };
             // Uno que falle no impide usar los demás.
             if let Err(reason) = self.attach(platform, child) {
-                let _ = writeln!(
-                    Serial,
-                    "NANO usb.failed port={}.{port} {reason}",
-                    place.port + 1
-                );
+                note!("NANO usb.failed port={}.{port} {reason}", place.port + 1);
             }
         }
         Ok(())
@@ -570,6 +599,11 @@ impl Controller {
     /// si es un concentrador, sigue por sus puertos.
     fn attach(&mut self, platform: &mut Platform, place: Place) -> Result<(), &'static str> {
         let Place { port, speed, .. } = place;
+        note!(
+            "NANO usb.attach port={} depth={} speed={speed}",
+            port + 1,
+            place.depth
+        );
         let slot = self.order(0, ENABLE_SLOT << 10)?;
         let device = page(platform)?;
         set64(self.contexts + u64::from(slot) * 8, device);
@@ -614,6 +648,14 @@ impl Controller {
         if class != 9 {
             self.control(slot, &mut ring, device_descriptor, 0, data, 18)?;
             let configurations = byte(17);
+            note!(
+                "NANO usb.device={:02x}{:02x}:{:02x}{:02x} speed={speed} port={}",
+                byte(9),
+                byte(8),
+                byte(11),
+                byte(10),
+                port + 1
+            );
             let slot_entries = (slot_context, place.route | speed << 20);
             let shared = (input, data);
             if self.ethernet(
@@ -691,6 +733,12 @@ impl Controller {
         while at + 2 <= u64::from(total) && byte(at) >= 2 {
             match byte(at + 1) {
                 4 => {
+                    note!(
+                        "NANO usb.interface={}.{}.{}",
+                        byte(at + 5),
+                        byte(at + 6),
+                        byte(at + 7)
+                    );
                     let protocol = match [byte(at + 5), byte(at + 6), byte(at + 7)] {
                         [3, 1, 1] => Some(Protocol::Keyboard),
                         [3, 1, 2] => Some(Protocol::Mouse),
@@ -824,7 +872,7 @@ impl Controller {
                 Protocol::Tablet if endpoint.keys.is_some() => "keyboard",
                 Protocol::Tablet => "tablet",
             };
-            let _ = writeln!(Serial, "NANO usb.hid={kind} port={}", port + 1);
+            note!("NANO usb.hid={kind} port={}", port + 1);
             let packet = u32::from(endpoint.packet);
             endpoint
                 .ring
@@ -835,7 +883,7 @@ impl Controller {
                 .write32(self.doorbells + u64::from(slot) * 4, dci);
         }
         if let Some(storage) = storage {
-            let _ = writeln!(Serial, "NANO usb.storage port={}", port + 1);
+            note!("NANO usb.storage port={}", port + 1);
             self.disks.push(storage);
         }
         Ok(())
@@ -952,7 +1000,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
             tt: 0,
         };
         if let Err(reason) = controller.attach(platform, place) {
-            let _ = writeln!(Serial, "NANO usb.failed port={} {reason}", port + 1);
+            note!("NANO usb.failed port={} {reason}", port + 1);
         }
     }
     Ok(controller)
@@ -971,7 +1019,13 @@ impl<'a> Module<Platform<'a>> for Driver {
         devices: &[pci::Device],
     ) -> Result<(), &'static str> {
         for &device in devices {
-            let controller = open(platform, device)?;
+            let controller = open(platform, device)
+                .inspect_err(|reason| note!("NANO usb.controller=failed {reason}"))?;
+            note!(
+                "NANO usb.controller={:04x}:{:04x}",
+                device.vendor,
+                device.id
+            );
             // SAFETY: un solo procesador y nadie sondea durante el arranque.
             unsafe { &mut *CONTROLLERS.0.get() }.push(controller);
         }

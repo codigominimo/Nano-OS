@@ -234,7 +234,14 @@ const GRAPHICS_OUTPUT: Guid = Guid(
 
 #[repr(C)]
 struct GraphicsOutput {
-    _query_set_blt: [usize; 3],
+    query_mode: unsafe extern "efiapi" fn(
+        *const GraphicsOutput,
+        u32,
+        *mut usize,
+        *mut *const GraphicsInfo,
+    ) -> usize,
+    set_mode: unsafe extern "efiapi" fn(*const GraphicsOutput, u32) -> usize,
+    _blt: usize,
     mode: *const GraphicsMode,
 }
 
@@ -258,7 +265,72 @@ struct GraphicsInfo {
     stride: u32,
 }
 
-/// Pantalla lineal de 32 bits que deja puesta el firmware.
+const ACTIVE_EDID: Guid = Guid(
+    0xBD8C_1056,
+    0x9F36,
+    0x44EC,
+    [0x92, 0xA8, 0xA6, 0x33, 0x7F, 0x81, 0x79, 0x86],
+);
+
+#[repr(C)]
+struct Edid {
+    size: u32,
+    data: *const u8,
+}
+
+/// Resolución propia del panel: el primer modo detallado de su EDID.
+///
+/// # Safety
+/// Como en [`display`].
+unsafe fn native(services: *const BootServices) -> Option<(u32, u32)> {
+    let mut interface: *const c_void = core::ptr::null();
+    // SAFETY: protocolo entregado por el firmware; `size` acota los datos.
+    unsafe {
+        let status = ((*services).locate_protocol)(&ACTIVE_EDID, core::ptr::null(), &mut interface);
+        if status != 0 || interface.is_null() {
+            return None;
+        }
+        let edid = &*interface.cast::<Edid>();
+        if edid.data.is_null() || edid.size < 128 {
+            return None;
+        }
+        let data = core::slice::from_raw_parts(edid.data, 128);
+        let width = u32::from(data[56]) | u32::from(data[58] & 0xF0) << 4;
+        let height = u32::from(data[59]) | u32::from(data[61] & 0xF0) << 4;
+        (width != 0 && height != 0).then_some((width, height))
+    }
+}
+
+/// Pone el modo de la resolución del panel, si el firmware lo ofrece. Sin
+/// EDID no se toca lo que dejó puesto.
+///
+/// # Safety
+/// Como en [`display`].
+unsafe fn use_native(services: *const BootServices, output: *const GraphicsOutput) {
+    // SAFETY: estructuras y funciones entregadas por el firmware.
+    unsafe {
+        let Some(wanted) = native(services) else {
+            return;
+        };
+        let mode = &*(*output).mode;
+        if ((*mode.info).width, (*mode.info).height) == wanted {
+            return;
+        }
+        for number in 0..mode.max_mode {
+            let (mut size, mut info) = (0, core::ptr::null());
+            if ((*output).query_mode)(output, number, &mut size, &mut info) == 0
+                && !info.is_null()
+                && ((*info).width, (*info).height) == wanted
+                && (*info).format <= 1
+            {
+                ((*output).set_mode)(output, number);
+                return;
+            }
+        }
+    }
+}
+
+/// Pantalla lineal de 32 bits, a la resolución del panel si se conoce.
 #[derive(Clone, Copy)]
 pub struct Display {
     pub base: u64,
@@ -279,7 +351,9 @@ pub unsafe fn display(services: *const BootServices) -> Option<Display> {
         if status != 0 || interface.is_null() {
             return None;
         }
-        let mode = &*(*interface.cast::<GraphicsOutput>()).mode;
+        let output = interface.cast::<GraphicsOutput>();
+        use_native(services, output);
+        let mode = &*(*output).mode;
         let info = &*mode.info;
         // 0 = RGB, 1 = BGR; otros formatos no tienen memoria lineal simple.
         let bytes = u64::from(info.stride) * u64::from(info.height) * 4;

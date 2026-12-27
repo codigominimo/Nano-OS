@@ -549,6 +549,10 @@ impl Installer<'_> {
         self.drivers(&catalog)?;
         self.list_disks();
         self.offer(&catalog);
+        // Se repite aquí lo del USB: arriba ya no se ve.
+        for note in crate::modules::usb_input::notes() {
+            say!(self.console, "{note}");
+        }
         let line = self.ask(tr!(
             "\nWhat to install (names separated by spaces; or update, add NAMES, remove NAMES):",
             "\nQué instalar (nombres separados por espacios; o actualizar, anadir NOMBRES, quitar NOMBRES):"
