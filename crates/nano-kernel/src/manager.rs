@@ -10,9 +10,6 @@ use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
 
-/// El único usuario hasta que haya cuentas.
-const USER: &str = "user";
-
 pub struct Installed {
     pub id: String,
     pub version: Version,
@@ -138,7 +135,8 @@ fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem
         .or_else(|| (0..count).find(|&n| files.is_fat(n)))
         .ok_or(Problem::NoVolume)?;
     folders(files, volume, "nano/apps")?;
-    folders(files, volume, &format!("home/{USER}/.local/share/{id}"))?;
+    let kept = format!("home/{}/.local/share/{id}", files.user);
+    folders(files, volume, &kept)?;
     let target = format!("/{volume}/nano/apps/{id}_{}.nano", shown(version));
     if files.whole(&target).is_ok() {
         return Err(Problem::Foreign(target));

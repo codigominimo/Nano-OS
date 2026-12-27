@@ -2,6 +2,7 @@
 //! los volúmenes FAT32 de todos los discos, numerados: `/0`, `/1`…
 
 use crate::install::Disk;
+use crate::perms::{self, ENTER, READ, WRITE};
 use crate::{exfat, ext4, fat32, ntfs};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt::Write;
@@ -13,6 +14,10 @@ pub struct Files {
     current: String,
     /// Lo que `less` deja para que la consola lo enseñe por páginas.
     page: Option<String>,
+    /// Quién usa la consola.
+    pub(crate) user: String,
+    /// Si puede con todo.
+    pub(crate) admin: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -270,6 +275,7 @@ pub(crate) enum Failure {
     Fs(Error),
     ReadOnlyRoot,
     TooBig,
+    Denied,
 }
 
 impl Failure {
@@ -314,6 +320,7 @@ fn explain(failure: &Failure) -> &'static str {
             "read-only: use a volume, such as /0",
             "solo lectura: usa un volumen, como /0"
         ),
+        Failure::Denied => tr!("permission denied", "permiso denegado"),
         Failure::TooBig => tr!("file too large", "archivo demasiado grande"),
         Failure::Fs(error) => match *error {
             Error::Disk => tr!("input/output error", "error de entrada o salida"),
@@ -348,6 +355,8 @@ impl Files {
             disks,
             current: String::new(),
             page: None,
+            user: crate::users::FIRST.into(),
+            admin: true,
         }
     }
 
@@ -361,10 +370,31 @@ impl Files {
                 .collect(),
         };
         paths.iter().find_map(|path| {
+            self.may(path, false, READ).ok()?;
             let (disk, volume, inside) = self.locate(path).ok()??;
             let disk = self.disks[disk].as_mut();
             Some(volume.read(disk, inside.as_bytes(), usize::MAX).ok()?.0)
         })
+    }
+
+    /// Lo que hace el sistema por su cuenta, sin mirar permisos.
+    pub(crate) fn as_root<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
+        let before = core::mem::replace(&mut self.admin, true);
+        let result = action(self);
+        self.admin = before;
+        result
+    }
+
+    fn may(&mut self, path: &str, directory: bool, want: u16) -> Result<(), Failure> {
+        let full = resolve(&self.current, path);
+        perms::check(self, &full, directory, want)
+    }
+
+    /// Crear, borrar o cambiar de nombre pide escribir en la carpeta.
+    pub(crate) fn may_change(&mut self, path: &str) -> Result<(), Failure> {
+        let full = resolve(&self.current, path);
+        let parent = full.rsplit_once('/').map_or("", |p| p.0);
+        perms::check(self, parent, true, WRITE | ENTER)
     }
 
     fn volumes(&mut self) -> Vec<(usize, Volume)> {
@@ -400,6 +430,7 @@ impl Files {
 
     /// El contenido entero de un archivo pequeño.
     pub(crate) fn whole(&mut self, path: &str) -> Result<Vec<u8>, Failure> {
+        self.may(path, false, READ)?;
         let (disk, volume, inside) = self.locate(path)?.ok_or(Error::IsDirectory)?;
         let (data, size) = volume.read(self.disks[disk].as_mut(), inside.as_bytes(), usize::MAX)?;
         match size > data.len() as u64 {
@@ -413,18 +444,33 @@ impl Files {
         if resolve(&self.current, path).matches('/').count() < 2 {
             return Err(Failure::ReadOnlyRoot);
         }
+        let new = self.as_root(|files| files.stat(path).is_err());
+        match new {
+            true => self.may_change(path)?,
+            false => self.may(path, false, WRITE)?,
+        }
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
-        Ok(volume.write(self.disks[disk].as_mut(), inside.as_bytes(), data)?)
+        volume.write(self.disks[disk].as_mut(), inside.as_bytes(), data)?;
+        if new {
+            perms::created(self, &resolve(&self.current, path), false);
+        }
+        Ok(())
     }
 
     pub(crate) fn remove(&mut self, path: &str) -> Result<(), Failure> {
+        self.may_change(path)?;
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
-        Ok(volume.remove(self.disks[disk].as_mut(), inside.as_bytes())?)
+        volume.remove(self.disks[disk].as_mut(), inside.as_bytes())?;
+        perms::moved(self, &resolve(&self.current, path), None);
+        Ok(())
     }
 
     pub(crate) fn mkdir(&mut self, path: &str) -> Result<(), Failure> {
+        self.may_change(path)?;
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
-        Ok(volume.mkdir(self.disks[disk].as_mut(), inside.as_bytes())?)
+        volume.mkdir(self.disks[disk].as_mut(), inside.as_bytes())?;
+        perms::created(self, &resolve(&self.current, path), true);
+        Ok(())
     }
 
     pub(crate) fn volume_count(&mut self) -> usize {
@@ -437,6 +483,7 @@ impl Files {
 
     /// Los nombres que hay en la carpeta `path`.
     pub(crate) fn names(&mut self, path: &str) -> Result<Vec<String>, Failure> {
+        self.may(path, true, READ)?;
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
         let entries = volume.list(self.disks[disk].as_mut(), inside.as_bytes())?;
         Ok(entries.into_iter().map(|e| e.name).collect())
@@ -444,6 +491,7 @@ impl Files {
 
     /// Lo que hay en `path`, que puede ser la raíz.
     pub(crate) fn entries(&mut self, path: &str) -> Result<Vec<Entry>, Failure> {
+        self.may(path, true, READ)?;
         let Some((disk, volume, inside)) = self.locate(path)? else {
             let volume = |number| Entry {
                 name: alloc::format!("{number}"),
@@ -457,6 +505,7 @@ impl Files {
 
     /// Si `path` es una carpeta, y su tamaño si es un archivo.
     pub(crate) fn stat(&mut self, path: &str) -> Result<(bool, u64), Failure> {
+        self.may(path, false, 0)?;
         let Some((disk, volume, inside)) = self.locate(path)? else {
             return Ok((true, 0));
         };
@@ -474,6 +523,7 @@ impl Files {
     }
 
     pub(crate) fn change(&mut self, path: &str) -> Result<(), Failure> {
+        self.may(path, true, ENTER)?;
         if let Some((disk, volume, inside)) = self.locate(path)? {
             volume.list(self.disks[disk].as_mut(), inside.as_bytes())?;
         }
@@ -482,11 +532,14 @@ impl Files {
     }
 
     pub(crate) fn rmdir(&mut self, path: &str) -> Result<(), Failure> {
+        self.may_change(path)?;
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
         if inside.is_empty() {
             return Err(Failure::ReadOnlyRoot);
         }
-        Ok(volume.rmdir(self.disks[disk].as_mut(), inside.as_bytes())?)
+        volume.rmdir(self.disks[disk].as_mut(), inside.as_bytes())?;
+        perms::moved(self, &resolve(&self.current, path), None);
+        Ok(())
     }
 
     /// `path` absoluta; la raíz es la cadena vacía.

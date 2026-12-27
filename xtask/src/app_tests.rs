@@ -78,7 +78,7 @@ pub fn console(
         &[
             "\n1\n",
             "\n1\n",
-            "-         11 words\n",
+            "-rw-r--r-- root             11 words\n",
             "\nalpha\n",
             "  cd /0\n",
         ],
@@ -122,6 +122,45 @@ pub fn console(
         ],
     )?;
     println!("ok {name}::network-commands");
+    // Va la última: deja el disco con un usuario con contraseña.
+    check(
+        name,
+        &boot,
+        &disk,
+        &[
+            (PROMPT, "echo keep > /0/note.txt"),
+            (PROMPT, "adduser ana"),
+            ("New password: ", "secret"),
+            ("Retype new password: ", "secret"),
+            (PROMPT, "su ana"),
+            ("ana@nano> ", "pwd"),
+            ("ana@nano> ", "exit"),
+            (PROMPT, "logout"),
+            ("login: ", "ana"),
+            ("Password: ", "wrong"),
+            ("login: ", "ana"),
+            ("Password: ", "secret"),
+            ("ana@nano> ", "id"),
+            ("ana@nano> ", "echo x > /0/note.txt"),
+            ("ana@nano> ", "ls -l /0/note.txt"),
+            ("ana@nano> ", "exit"),
+        ],
+        &[
+            "/0/home/ana\n",
+            "Login incorrect",
+            "user=ana role=normal",
+            "permission denied",
+            "-rw-r--r-- root",
+        ],
+    )?;
+    check(
+        name,
+        &boot,
+        &disk,
+        &[("login: ", "user"), (PROMPT, "whoami"), (PROMPT, "exit")],
+        &["login: ", "\nuser\n"],
+    )?;
+    println!("ok {name}::users-and-passwords");
     Ok(())
 }
 

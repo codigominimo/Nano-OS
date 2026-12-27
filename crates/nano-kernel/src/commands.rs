@@ -2,6 +2,7 @@
 //! redirección: `cat notes | grep -i nano > found`.
 
 use crate::files::{Error, Failure, Files};
+use crate::perms;
 use crate::system;
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
@@ -153,8 +154,15 @@ fn list(files: &mut Files, options: &Options, out: &mut Vec<u8>) -> Result<(), P
         for entry in shown {
             let slash = if entry.directory { "/" } else { "" };
             let line = if options.has('l') {
-                let kind = if entry.directory { 'd' } else { '-' };
-                format!("{kind} {:>10} {}{slash}\n", entry.size, entry.name)
+                let inside = match directory {
+                    true => join(path, &entry.name),
+                    false => (*path).into(),
+                };
+                let full = files.full(&inside);
+                let rights = perms::rights(files, &full, entry.directory);
+                let mode = rights.text(entry.directory);
+                let (owner, size, name) = (rights.owner, entry.size, &entry.name);
+                format!("{mode} {owner:<8} {size:>10} {name}{slash}\n")
             } else if entry.directory {
                 format!("{}/\n", entry.name)
             } else {
@@ -221,9 +229,16 @@ fn transfer(
     if directory && start.is_some_and(|start| files.same(start, &inside)) {
         return Err(Problem::Usage);
     }
+    // Si no se podrá quitar, que no quede una copia.
+    if then_remove {
+        on(from, files.may_change(from))?;
+    }
     on(&target, copy_tree(files, from, &target))?;
     match then_remove {
-        true => on(from, remove_tree(files, from)),
+        true => {
+            perms::moved(files, &source, Some(&destination));
+            on(from, remove_tree(files, from))
+        }
         false => Ok(()),
     }
 }
@@ -335,6 +350,45 @@ fn hexdump(data: &[u8], out: &mut Vec<u8>) {
     }
 }
 
+/// `chmod [-R] modo ruta...` y `chown [-R] usuario ruta...`.
+fn rights(files: &mut Files, order: &str, words: &[String]) -> Result<(), Problem> {
+    let recursive = words.first().is_some_and(|w| w == "-R");
+    let words = &words[usize::from(recursive)..];
+    let Some((value, paths)) = words.split_first().filter(|w| !w.1.is_empty()) else {
+        return Err(Problem::Usage);
+    };
+    for path in paths {
+        let mut all = alloc::vec![(files.full(path), on(path, files.stat(path))?.0)];
+        if recursive && all[0].1 {
+            let root = all.remove(0).0;
+            let mut keep = |inside: &str, directory: bool, _: u64| {
+                all.push((inside.into(), directory));
+            };
+            on(path, walk(files, &root, &mut keep))?;
+        }
+        for (full, directory) in all {
+            let mut new = perms::rights(files, &full, directory);
+            if order == "chmod" {
+                // Como en Linux: el dueño o un administrador.
+                if !files.admin && new.owner != files.user {
+                    return on(path, Err(Failure::Denied));
+                }
+                new.mode = perms::parse_mode(value, new.mode).ok_or(Problem::Usage)?;
+            } else {
+                if !files.admin {
+                    return on(path, Err(Failure::Denied));
+                }
+                if value != perms::ROOT && !crate::users::exists(files, value) {
+                    return Err(Problem::Usage);
+                }
+                new.owner = value.clone();
+            }
+            on(path, perms::set(files, &full, directory, new))?;
+        }
+    }
+    Ok(())
+}
+
 /// Una orden de la tubería. `piped` es lo que sacó la anterior.
 fn one(
     files: &mut Files,
@@ -345,6 +399,9 @@ fn one(
     let Some((order, words)) = words.split_first() else {
         return Err(Problem::Usage);
     };
+    if order == "chmod" || order == "chown" {
+        return rights(files, order, words);
+    }
     if order == "find" {
         return find(files, words, out);
     }
@@ -352,13 +409,23 @@ fn one(
     let options = options(words, valued);
     let rest = &options.rest;
     match order.as_str() {
+        "whoami" => out.extend_from_slice(format!("{}\n", files.user).as_bytes()),
+        "id" => {
+            let role = if crate::users::is_admin(files) {
+                "admin"
+            } else {
+                "normal"
+            };
+            out.extend_from_slice(format!("user={} role={role}\n", files.user).as_bytes());
+        }
         "pwd" => {
             let current = files.full(".");
             let current = if current.is_empty() { "/" } else { &current };
             out.extend_from_slice(format!("{current}\n").as_bytes());
         }
         "cd" => {
-            let path = rest.first().copied().unwrap_or("/");
+            let home = crate::users::home_of(files);
+            let path = rest.first().copied().or(home.as_deref()).unwrap_or("/");
             on(path, files.change(path))?;
         }
         "df" | "lsblk" => {
@@ -669,6 +736,54 @@ mod tests {
     }
 
     #[test]
+    fn enforces_permissions() {
+        let mut files = Files::new(alloc::vec![Box::new(format(0))]);
+        let mut run = |user: &str, line: &str| {
+            files.user = user.into();
+            files.admin = user == "user";
+            let mut out = String::new();
+            files.run(line.as_bytes(), &mut out);
+            out
+        };
+        for line in [
+            "mkdir -p /0/home/ana /0/home/bob /0/shared",
+            "echo mine > /0/home/ana/diary",
+            "echo all > /0/shared/news",
+        ] {
+            assert_eq!(run("user", line), "", "{line}");
+        }
+        let denied = |out: String| assert!(out.contains("permission denied"), "{out}");
+        // Lo del sistema se lee, pero no se toca.
+        assert_eq!(run("ana", "cat /0/shared/news"), "all\n");
+        denied(run("ana", "echo x > /0/shared/news"));
+        denied(run("ana", "rm /0/shared/news"));
+        denied(run("ana", "mv /0/shared/news /0/home/ana/n"));
+        assert_eq!(run("ana", "ls /0/home/ana"), "diary  5\n");
+        // La carpeta de otro es privada, se escriba como se escriba.
+        denied(run("bob", "cat /0/home/ana/diary"));
+        denied(run("bob", "cat /0/HOME/Ana./diary"));
+        denied(run("bob", "ls /0/home/ana"));
+        denied(run("bob", "cd /0/home/ana"));
+        denied(run("bob", "chmod 777 /0/home/ana"));
+        denied(run("bob", "chown bob /0/shared/news"));
+        // Su dueña la abre.
+        assert_eq!(run("ana", "chmod o+rx /0/home/ana"), "");
+        assert_eq!(run("bob", "cat /0/home/ana/diary"), "mine\n");
+        assert_eq!(run("ana", "chmod 600 /0/home/ana/diary"), "");
+        denied(run("bob", "cat /0/home/ana/diary"));
+        // Lo anotado sigue al archivo y no lo lee cualquiera.
+        assert_eq!(run("ana", "mv /0/home/ana/diary /0/home/ana/book"), "");
+        denied(run("bob", "cat /0/home/ana/book"));
+        assert!(run("ana", "ls -l /0/home/ana/book").starts_with("-rw------- ana "));
+        denied(run("bob", "cat /0/etc/permissions"));
+        // En una carpeta abierta, lo creado es de quien lo crea.
+        assert_eq!(run("user", "chmod 777 /0/shared"), "");
+        assert_eq!(run("bob", "echo hi > /0/shared/bobs"), "");
+        assert!(run("bob", "ls -l /0/shared/bobs").starts_with("-rw-r--r-- bob "));
+        denied(run("ana", "echo x > /0/shared/bobs"));
+    }
+
+    #[test]
     fn works_on_folders() {
         let mut run = console();
         assert_eq!(run("mkdir -p a/b/c"), "");
@@ -677,7 +792,10 @@ mod tests {
         run("echo y > a/.hidden");
         assert_eq!(run("ls a"), "b/\n");
         assert!(run("ls -a a").contains(".hidden  2\n"));
-        assert_eq!(run("ls -l a/b/c/file"), "-          2 a/b/c/file\n");
+        assert_eq!(
+            run("ls -l a/b/c/file"),
+            "-rw-r--r-- root              2 a/b/c/file\n"
+        );
         assert_eq!(run("cp a copy"), "cp: a: is a directory\n");
         assert_eq!(run("cp -r a copy"), "");
         assert_eq!(run("cat copy/b/c/file"), "x\n");
