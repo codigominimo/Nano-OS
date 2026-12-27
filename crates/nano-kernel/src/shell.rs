@@ -27,19 +27,30 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("cd", "cd [dir]"),
     ("clear", "clear"),
     ("cp", "cp [-r] <from> <to>"),
+    ("date", "date"),
     ("df", "df"),
+    ("dmesg", "dmesg"),
+    ("du", "du [-s] [path]"),
     ("echo", "echo <text> [> file | >> file]"),
     ("exit", "exit"),
+    ("find", "find [dir] [-name pattern]"),
     ("free", "free"),
     ("grep", "grep [-i] [-v] [-n] [-c] <text> [file]"),
     ("head", "head [-n lines] [file]"),
     ("help", "help [command]"),
+    ("hexdump", "hexdump [file]"),
     ("history", "history"),
+    ("ip", "ip [addr]"),
     ("less", "less [file]"),
     ("ls", "ls [-l] [-a] [path]..."),
     ("lsblk", "lsblk"),
+    ("lsmod", "lsmod"),
+    ("lspci", "lspci"),
+    ("lsusb", "lsusb"),
     ("mkdir", "mkdir [-p] <dir>..."),
     ("mv", "mv <from> <to>"),
+    ("nslookup", "nslookup <host>"),
+    ("ping", "ping [-c count] <host>"),
     (
         "nano",
         "nano install <file.nano> | list | run <id> | remove <id>",
@@ -50,16 +61,47 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("reboot", "reboot"),
     ("rm", "rm [-r] [-f] <path>..."),
     ("rmdir", "rmdir <dir>..."),
+    ("sha256sum", "sha256sum [file]..."),
+    ("stat", "stat <path>..."),
     ("tail", "tail [-n lines] [file]"),
     ("touch", "touch <file>..."),
     ("uname", "uname"),
+    ("uptime", "uptime"),
     ("wc", "wc [-l] [-w] [-c] [file]"),
+    ("wget", "wget [-O file|-] http://host[:port]/path"),
 ];
 
 /// Las que ejecuta [`Files::run`].
 const FILE: &[&[u8]] = &[
-    b"cat", b"cd", b"cp", b"df", b"echo", b"grep", b"head", b"less", b"ls", b"lsblk", b"mkdir",
-    b"mv", b"pwd", b"rm", b"rmdir", b"tail", b"touch", b"wc",
+    b"cat",
+    b"cd",
+    b"cp",
+    b"df",
+    b"echo",
+    b"grep",
+    b"head",
+    b"less",
+    b"ls",
+    b"lsblk",
+    b"mkdir",
+    b"mv",
+    b"pwd",
+    b"rm",
+    b"rmdir",
+    b"tail",
+    b"touch",
+    b"wc",
+    b"date",
+    b"dmesg",
+    b"du",
+    b"find",
+    b"hexdump",
+    b"lsmod",
+    b"lspci",
+    b"lsusb",
+    b"sha256sum",
+    b"stat",
+    b"uptime",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +115,8 @@ pub enum Command {
     Exit,
     /// Una orden de archivos, entera: la ejecuta [crate::files::run].
     File(Line),
+    /// Una orden de red, entera: la ejecuta [crate::network_command].
+    Network(Line),
     /// Una aplicación y sus argumentos.
     Run(Line),
 }
@@ -355,6 +399,9 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
     let manages = order == b"nano" && words.next() != Some(b"run");
     if manages || FILE.contains(&order) {
         return Some(Command::File(Line(kept.to_vec())));
+    }
+    if [&b"ip"[..], b"ping", b"nslookup", b"wget"].contains(&order) {
+        return Some(Command::Network(Line(kept.to_vec())));
     }
     match line {
         b"free" | b"memory" => Some(Command::Memory),

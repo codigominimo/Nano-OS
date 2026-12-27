@@ -90,6 +90,28 @@ fn answers(selection: &str) -> [(&'static str, &str); 4] {
     ]
 }
 
+/// Solo las órdenes de la consola, sobre un sistema recién instalado.
+pub fn console() -> Result<(), String> {
+    let port = repo::serve(
+        repo::generate()?,
+        Ipv4Addr::LOCALHOST,
+        0,
+        repo::Log::default(),
+    )?;
+    let iso = medium("nano-console", host(port), None)?;
+    let disk = blank_disk("disk-console.img")?;
+    converse(&iso, &disk, true, &answers("core"), true)?;
+    app_tests::console("x86_64", |apps, typed| {
+        let mut args = disk_args(&disk, "").to_vec();
+        args.push("-drive".into());
+        args.push(format!("file={},format=raw,if=none,id=a0", apps.display()));
+        args.extend(["-device".into(), "virtio-blk-pci,drive=a0".into()]);
+        let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        extra.extend(NETWORK);
+        qemu::answer(&extra, typed, TIMEOUT)
+    })
+}
+
 pub fn run() -> Result<(), String> {
     let directory = repo::generate()?;
     let log = repo::Log::default();
@@ -377,6 +399,7 @@ pub fn run() -> Result<(), String> {
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         qemu::answer(&extra, typed, TIMEOUT)
     })?;
+    console()?;
     // Las tarjetas cableadas que sabe emular QEMU, y la de USB.
     for (model, module) in [
         ("e1000", "intel-net"),

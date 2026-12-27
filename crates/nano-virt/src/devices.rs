@@ -292,7 +292,10 @@ pub fn start(
             .into_iter()
             .map(|block| Box::new(setup::Owned(block)) as Box<dyn Disk>)
             .collect(),
-        net: link.map(|(card, config)| Service::new(Box::new(card), config.ip)),
+        net: link.map(|(card, config)| {
+            let clock = Box::new(move || arch::counter() / khz.max(1));
+            Service::new(Box::new(card), config, clock)
+        }),
         programs,
     }
 }

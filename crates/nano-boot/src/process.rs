@@ -453,6 +453,7 @@ impl Runtime {
             terminal.shell.prompt(&mut Serial, &mut self.files);
         }
         while let Some(byte) = terminal.keys.key() {
+            nano_kernel::system::set_clock(crate::rtc::read(), timer::ticks() / 100);
             if let Some(command) = terminal.shell.feed(byte, &mut Serial, &mut self.files) {
                 let exit = command == Command::Exit;
                 self.execute(command, &mut Serial);
@@ -475,6 +476,10 @@ impl Runtime {
                 // SAFETY: solo se lee; las llamadas no corren a la vez.
                 let free = unsafe { (*self.frame_allocator).free_bytes() };
                 let _ = writeln!(out, "NANO mem.free_kib={}", free / 1024);
+            }
+            Command::Network(line) => {
+                let net = self.net.as_deref_mut();
+                nano_kernel::network_command(net, &mut self.files, line.bytes(), out);
             }
             Command::Services => {
                 let running = |pid: &usize| self.scheduler.state(*pid) != Some(State::Finished);

@@ -435,6 +435,48 @@ fn installs(machine: &Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// Solo las órdenes de la consola, sobre un sistema recién instalado.
+pub fn console(name: &str) -> Result<(), String> {
+    let machine = find(name)?;
+    let port = repo::serve(
+        repo::generate()?,
+        Ipv4Addr::LOCALHOST,
+        0,
+        repo::Log::default(),
+    )?;
+    let source = setup_disk(machine, &format!("10.0.2.2:{port}"))?;
+    let target = root().join(format!("build/console-installed-{name}.img"));
+    fs::write(&target, vec![0; 16 << 20]).map_err(|e| e.to_string())?;
+    let drive = format!("file={},format=raw,if=none,id=d0", target.display());
+    let network = [
+        "-netdev",
+        "user,id=n0",
+        "-device",
+        "virtio-net-pci,netdev=n0",
+        "-device",
+        "virtio-rng-pci",
+    ];
+    let disks = ["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"];
+    let blank = [&disks[..], &network].concat();
+    let steps = [
+        ("What to install", "server"),
+        ("Target disk", "1"),
+        ("Type YES to continue:", "YES"),
+    ];
+    let run = uefi_run(machine, &source, &blank, &steps)?;
+    expect(&run, QEMU_SUCCESS, &["NANO install=ok", "NANO READY"])
+        .map_err(|e| format!("{name} instalar: {e}"))?;
+    crate::app_tests::console(name, |apps, typed| {
+        let drive = format!("file={},format=raw,if=none,id=a0", apps.display());
+        let extra = [
+            &network[..],
+            &["-drive", &drive, "-device", "virtio-blk-pci,drive=a0"],
+        ]
+        .concat();
+        uefi_run(machine, &target, &extra, typed)
+    })
+}
+
 /// Arranca desde el firmware UEFI de QEMU, sin `-kernel`.
 fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
     let disk = uefi_disk(machine, &[])?;
@@ -662,6 +704,7 @@ pub fn test() -> Result<(), String> {
         }
         boots_from_uefi(machine)?;
         installs(machine)?;
+        console(machine.name)?;
         disk(machine)?;
         other_disks(machine)?;
     }

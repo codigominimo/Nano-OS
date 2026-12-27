@@ -348,6 +348,67 @@ fn dns_answer(data: &[u8], query: &[u8]) -> Option<Result<[u8; 4], NetError>> {
     Some(found.ok_or(NetError::NoSuchName))
 }
 
+/// Un eco ICMP: los milisegundos que tarda la respuesta, como mucho un segundo.
+pub fn ping(
+    nic: &mut dyn Nic,
+    config: &Config,
+    target: [u8; 4],
+    sequence: u16,
+    clock: &mut dyn FnMut() -> u64,
+) -> Result<u64, NetError> {
+    let peer = mac_of(nic, config.ip, config.next_hop(target), clock)?;
+    // Eco, identificador y secuencia, con 56 bytes de relleno.
+    let mut icmp = [0; 64];
+    icmp[0] = 8;
+    icmp[4..6].copy_from_slice(b"Na");
+    icmp[6..8].copy_from_slice(&sequence.to_be_bytes());
+    let sum = checksum(&[&icmp]);
+    icmp[2..4].copy_from_slice(&sum.to_be_bytes());
+    let mut ip = [0; 20];
+    ip[0] = 0x45;
+    ip[2..4].copy_from_slice(&((20 + icmp.len()) as u16).to_be_bytes());
+    ip[8] = 64;
+    ip[9] = 1;
+    ip[12..16].copy_from_slice(&config.ip);
+    ip[16..20].copy_from_slice(&target);
+    let sum = checksum(&[&ip]);
+    ip[10..12].copy_from_slice(&sum.to_be_bytes());
+    let frame = [&peer[..], &nic.mac(), &[8, 0], &ip, &icmp].concat();
+
+    let mut received = vec![0; FRAME_MAX];
+    let started = clock();
+    nic.send(&frame);
+    loop {
+        let waited = clock() - started;
+        if let Some(length) = nic.receive(&mut received) {
+            let got = &received[..length.min(FRAME_MAX)];
+            on_arp(nic, config.ip, got, target);
+            if is_echo(got, target, sequence) {
+                return Ok(waited);
+            }
+        }
+        if waited >= RETRY_MS {
+            return Err(NetError::Timeout);
+        }
+    }
+}
+
+fn is_echo(frame: &[u8], from: [u8; 4], sequence: u16) -> bool {
+    let Some(packet) = frame.get(ETHERNET..).filter(|p| p.len() >= 28) else {
+        return false;
+    };
+    let header = usize::from(packet[0] & 0x0F) * 4;
+    let Some(icmp) = packet.get(header..header + 8) else {
+        return false;
+    };
+    be16(frame, 12) == 0x0800
+        && packet[9] == 1
+        && packet[12..16] == from
+        && icmp[0] == 0
+        && icmp[4..6] == *b"Na"
+        && be16(icmp, 6) == sequence
+}
+
 /// La primera dirección IPv4 de `name`.
 pub fn resolve(
     nic: &mut dyn Nic,
@@ -443,6 +504,13 @@ mod tests {
             if self.silent {
                 return;
             }
+            if be16(frame, 12) == 0x0800 && frame[23] == 1 {
+                let mut reply = frame.to_vec();
+                reply[26..30].copy_from_slice(&frame[30..34]);
+                reply[34] = 0;
+                self.queue.push_back(reply);
+                return;
+            }
             if be16(frame, 12) == 0x0806 {
                 let mut reply = MAC.to_vec();
                 reply.extend([1; 6]);
@@ -511,6 +579,16 @@ mod tests {
             let result = resolve(&mut network, &CONFIG, bad, 7, &mut clock());
             assert_eq!(result, Err(NetError::NoSuchName), "{bad}");
         }
+    }
+
+    #[test]
+    fn measures_an_echo() {
+        let mut network = Network::new();
+        let found = ping(&mut network, &CONFIG, [8, 8, 8, 8], 3, &mut clock());
+        assert!(found.is_ok(), "{found:?}");
+        network.silent = true;
+        let none = ping(&mut network, &CONFIG, DNS, 4, &mut clock());
+        assert_eq!(none, Err(NetError::Timeout));
     }
 
     #[test]

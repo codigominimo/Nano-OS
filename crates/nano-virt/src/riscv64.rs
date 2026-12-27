@@ -22,7 +22,20 @@ pub fn sync_code(_start: u64, _length: u64) {
 }
 const UART: u64 = 0x1000_0000;
 const TEST_DEVICE: u64 = 0x10_0000;
-pub const DEVICES: &[u64] = &[UART, TEST_DEVICE];
+/// Goldfish: nanosegundos desde 1970, la parte baja primero.
+const RTC: u64 = 0x10_1000;
+pub const DEVICES: &[u64] = &[UART, TEST_DEVICE, RTC];
+
+pub fn rtc() -> u64 {
+    // SAFETY: registros del reloj de la máquina, ya mapeados.
+    let (low, high) = unsafe {
+        (
+            (RTC as *const u32).read_volatile(),
+            ((RTC + 4) as *const u32).read_volatile(),
+        )
+    };
+    (u64::from(high) << 32 | u64::from(low)) / 1_000_000_000
+}
 /// `ret`.
 #[allow(dead_code)]
 pub const RETURN: u32 = 0x0000_8067;

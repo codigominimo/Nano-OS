@@ -5,6 +5,7 @@
 //! No hay control de congestión ni se respeta la ventana del otro extremo: las
 //! respuestas son de [`RESPONSE_MAX`] bytes como mucho.
 
+use crate::netcfg::Config;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -386,16 +387,23 @@ pub struct Service {
     stack: Stack,
     buffer: Vec<u8>,
     ticked: u64,
+    config: Config,
+    /// Milisegundos crecientes.
+    clock: Box<dyn FnMut() -> u64>,
+    ports: u16,
 }
 
 impl Service {
-    pub fn new(nic: Box<dyn Nic>, ip: [u8; 4]) -> Self {
-        let stack = Stack::new(nic.mac(), ip);
+    pub fn new(nic: Box<dyn Nic>, config: Config, clock: Box<dyn FnMut() -> u64>) -> Self {
+        let stack = Stack::new(nic.mac(), config.ip);
         Self {
             nic,
             stack,
             buffer: vec![0; FRAME_MAX],
             ticked: 0,
+            config,
+            clock,
+            ports: 0,
         }
     }
 
@@ -414,6 +422,21 @@ impl Service {
             self.ticked = now;
             self.stack.tick(&mut |out| nic.send(out));
         }
+    }
+
+    pub fn config(&self) -> Config {
+        self.config
+    }
+
+    /// La tarjeta y el reloj, para pedir algo a otra máquina.
+    pub(crate) fn parts(&mut self) -> (&mut dyn Nic, &mut dyn FnMut() -> u64) {
+        (self.nic.as_mut(), self.clock.as_mut())
+    }
+
+    /// Un puerto de origen distinto para cada conexión.
+    pub(crate) fn local_port(&mut self) -> u16 {
+        self.ports = self.ports.wrapping_add(1);
+        49152 + (((self.clock)() as u16).wrapping_add(self.ports) % 16000)
     }
 
     pub fn request(&self) -> Option<&[u8]> {

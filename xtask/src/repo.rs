@@ -113,6 +113,9 @@ pub fn carried(profile: &str, arch: Arch, suffix: &str) -> Result<(Vec<u8>, Vec<
 
 /// Genera `build/repo` con el catálogo y los paquetes.
 pub fn generate() -> Result<PathBuf, String> {
+    // Las pruebas en paralelo comparten la carpeta y la clave.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let key = sign::key()?;
     let out = root().join("build").join("repo");
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
