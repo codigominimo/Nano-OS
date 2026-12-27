@@ -147,6 +147,7 @@ impl Console {
         };
         usb_input::poll(&mut keep);
         virtio_input::poll(&mut keep);
+        crate::i2c::poll(&mut keep);
         typed
     }
 

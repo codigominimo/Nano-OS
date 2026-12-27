@@ -354,6 +354,7 @@ impl Runtime {
             let absolute = vmmouse::poll(|event| self.events.push(event));
             ps2::poll(&mut self.decoder, &mut self.events, absolute);
             usb_input::poll(|event| self.events.push(event));
+            crate::i2c::poll(|event| self.events.push(event));
             virtio_input::poll(|event| self.events.push(event));
             virtio_gpu::present(false);
             if !self.events.is_empty() {

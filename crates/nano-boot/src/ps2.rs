@@ -1,5 +1,6 @@
 //! Controlador 8042: teclado y ratón por sondeo de puertos, sin interrupciones.
-//! Se inicializa solo cuando un programa abre la pantalla.
+//! El teclado se prepara al arrancar; el ratón, cuando un programa abre la
+//! pantalla.
 
 use crate::cpu::{inb, outb, rdtsc};
 use nano_kernel::input::{Decoder, Queue};
@@ -41,6 +42,29 @@ fn drain() {
         }
         inb(DATA);
     }
+}
+
+/// Activa el teclado sin depender de cómo lo dejó el firmware: puerto
+/// habilitado, sin interrupciones, códigos del juego 1 y enviando teclas.
+/// `false` si no hay controlador o el teclado no responde.
+pub fn init_keyboard() -> bool {
+    // Un puerto sin controlador lee todo unos.
+    if inb(STATUS) == 0xFF {
+        return false;
+    }
+    drain();
+    send(STATUS, 0xAE);
+    send(STATUS, 0x20);
+    let Some(config) = receive() else {
+        return false;
+    };
+    send(STATUS, 0x60);
+    // Traducción activa; reloj del teclado en marcha e interrupciones no.
+    send(DATA, (config | 0x40) & !0x13);
+    send(DATA, 0xF4);
+    let ack = receive();
+    drain();
+    ack == Some(0xFA)
 }
 
 /// Activa el ratón. `false` si no responde.

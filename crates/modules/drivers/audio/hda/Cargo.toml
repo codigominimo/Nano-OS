@@ -1,0 +1,14 @@
+[package]
+name = "nano-drv-hda"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "hda"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nano-driver = { path = "../../../../nano-driver" }
+nano-kernel = { path = "../../../../nano-kernel" }

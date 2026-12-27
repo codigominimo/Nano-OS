@@ -5,7 +5,7 @@ use crate::serial::Serial;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_kernel::memory::{MemoryRegion, PAGE_SIZE, RegionKind};
-use nano_kernel::{acpi, pci};
+use nano_kernel::{acpi, aml, pci};
 
 /// Mecanismo de configuración 1: registros 0xCF8/0xCFC, sin mapear MMIO.
 pub struct Ports;
@@ -87,12 +87,18 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
                 }
             }
             b"FACP" => fadt = acpi::fadt(table.data),
-            b"SSDT" => off = off.or_else(|| acpi::s5(table.data)),
+            b"SSDT" => {
+                off = off.or_else(|| acpi::s5(table.data));
+                report_serial_buses(table.data);
+            }
             _ => {}
         }
     });
     // La DSDT no está en el índice: la señala la FADT.
     let dsdt = acpi::load(fadt.dsdt, read);
+    if let Some(table) = dsdt {
+        report_serial_buses(table.data);
+    }
     let off = dsdt.and_then(|t| acpi::s5(t.data)).or(off);
     let _ = writeln!(Serial, "NANO acpi.poweroff={}", off.is_some());
     crate::power::set(fadt, off);
@@ -107,6 +113,37 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
     };
 }
 
+/// Lo que cuelga de I2C y SPI aún no tiene controlador: se anota.
+fn report_serial_buses(table: &[u8]) {
+    aml::scan(table, |found| {
+        let _ = match found {
+            aml::Found::Controller { id, name, base } => {
+                crate::i2c::controller(base);
+                writeln!(
+                    Serial,
+                    "NANO acpi.controller={name} id={} base={base:#x}",
+                    id.as_str()
+                )
+            }
+            aml::Found::Peripheral(p) => {
+                let (bus, at, speed) = match p.bus {
+                    aml::Bus::I2c { address, speed } => {
+                        crate::i2c::declare(address, p.id, p.hid);
+                        ("i2c", address, speed)
+                    }
+                    aml::Bus::Spi { select, speed } => ("spi", select, speed),
+                };
+                writeln!(
+                    Serial,
+                    "NANO acpi.{bus}={at:#04x} id={} hid={} speed={speed} on={}",
+                    p.id.as_str(),
+                    p.hid,
+                    p.controller
+                )
+            }
+        };
+    });
+}
 fn report_pci() -> Vec<pci::Device> {
     let mut devices = Vec::new();
     pci::scan(&mut Ports, |device| devices.push(device));

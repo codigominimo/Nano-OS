@@ -15,6 +15,7 @@ use core::fmt::Write;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use nano_abi::input::Event;
+use nano_kernel::hidkbd::Keys;
 use nano_kernel::input::Hid;
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::pci;
@@ -195,6 +196,8 @@ struct Endpoint {
     /// Bytes del descriptor de informe y lo que dice.
     described: u16,
     tablet: Option<Tablet>,
+    /// Teclado que no usa el protocolo de arranque.
+    keys: Option<Keys>,
 }
 
 /// Los dos puntos de transferencia masiva de un disco.
@@ -321,6 +324,9 @@ impl Controller {
             Protocol::Tablet => {
                 if let Some(event) = endpoint.tablet.and_then(|t| t.event(report)) {
                     push(event);
+                }
+                if let Some(boot) = endpoint.keys.as_ref().and_then(|k| k.boot(report)) {
+                    endpoint.hid.keyboard(&boot, &mut push);
                 }
             }
         }
@@ -632,7 +638,8 @@ impl Controller {
                     let protocol = match [byte(at + 5), byte(at + 6), byte(at + 7)] {
                         [3, 1, 1] => Some(Protocol::Keyboard),
                         [3, 1, 2] => Some(Protocol::Mouse),
-                        [3, 0, 0] => Some(Protocol::Tablet),
+                        // Puntero absoluto o teclado: lo dice su descriptor.
+                        [3, _, _] => Some(Protocol::Tablet),
                         _ => None,
                     };
                     interface = protocol.map(|p| (byte(at + 2), p));
@@ -672,6 +679,7 @@ impl Controller {
                             hid: Hid::default(),
                             described,
                             tablet: None,
+                            keys: None,
                         });
                     }
                 }
@@ -731,6 +739,8 @@ impl Controller {
         set(slot_context, entries(last));
         self.order(input, CONFIGURE_ENDPOINT << 10 | slot << 24)?;
 
+        // Los de arranque primero: un descriptor que falle no los deja sin usar.
+        found.sort_by_key(|e| matches!(e.protocol, Protocol::Tablet));
         for mut endpoint in found {
             let interface = u16::from(endpoint.interface);
             if endpoint.protocol == Protocol::Tablet {
@@ -742,7 +752,10 @@ impl Controller {
                     unsafe { core::slice::from_raw_parts(data as *const u8, usize::from(length)) };
                 endpoint.tablet = Tablet::parse(report);
                 if endpoint.tablet.is_none() {
-                    continue;
+                    endpoint.keys = Keys::parse(report);
+                    if endpoint.keys.is_none() {
+                        continue;
+                    }
                 }
             } else {
                 // Protocolo de arranque: informes de forma conocida.
@@ -752,6 +765,7 @@ impl Controller {
             let kind = match endpoint.protocol {
                 Protocol::Keyboard => "keyboard",
                 Protocol::Mouse => "mouse",
+                Protocol::Tablet if endpoint.keys.is_some() => "keyboard",
                 Protocol::Tablet => "tablet",
             };
             let _ = writeln!(Serial, "NANO usb.hid={kind} port={}", port + 1);

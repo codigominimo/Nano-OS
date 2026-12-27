@@ -1,0 +1,8 @@
+[module]
+name = hda
+version = 1.0.0
+kind = driver
+arch = x86_64
+abi = 4
+delivery = package
+class = 04.03.00

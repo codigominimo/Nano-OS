@@ -9,6 +9,7 @@ mod console;
 mod cpu;
 mod hardware;
 mod heap;
+mod i2c;
 mod installer;
 mod intrinsics;
 mod loader;
@@ -279,8 +280,12 @@ extern "efiapi" fn run() -> ! {
         loader.load_bundle(&mut platform, bundle, &devices);
     }
     summary.report(&devices, &loader.claimed);
+    i2c::start(&mut platform, &devices);
 
     timer::init();
+    // Se anota en pantalla: en un portátil dice qué teclado esperar.
+    let ps2 = if ps2::init_keyboard() { "ok" } else { "none" };
+    let _ = writeln!(Serial, "NANO input.ps2={ps2}");
     // SAFETY: IDT cargada y temporizador programado. Límite: un segundo.
     if unsafe { timer::wait_ticks(1, handoff.tsc_khz * 1000) }.is_none() {
         fail("the timer does not interrupt");

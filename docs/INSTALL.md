@@ -147,6 +147,7 @@ They run with full privileges: a fault in one stops the system. For now they can
 | `megaraid` | LSI MegaRAID SAS 1078 and 2108 logical disks | QEMU (its firmware cannot boot from them) |
 | `mptsas` | LSI SAS 1064 and 1068 | QEMU (its firmware cannot boot from them) |
 | `i6300esb` | Intel 6300ESB watchdog: reboots the machine if the kernel stops responding for about 20 s while programs run (x86-64 only) | QEMU: `i6300esb` |
+| `hda` | Intel HD Audio: plays a short tone at boot; programs cannot play sound yet (x86-64 only) | QEMU: `intel-hda` |
 
 None has been tested on real hardware. On a machine with disks, the installer writes to the one you choose among the empty ones.
 
@@ -221,6 +222,8 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 
 - **The repository is trusted by its key, not by certificates.** Downloads use TLS 1.3 against the P-256 key fixed at build time, so a public server such as GitHub cannot be used directly. See [HTTPS](#https).
 - The DHCP lease is not renewed. Only the first DNS server and IPv4 addresses are used. Neither is authenticated.
+- Keyboards: PS/2, USB (boot protocol and report descriptor, including NKRO and receivers of wireless keyboards), virtio and the serial port. HID over I2C keyboards and pointers (Intel LPSS controllers) are new and only tested against a simulated controller. Kionix accelerometers and the NAU8824 codec are only identified; the AXP288 battery chip is left alone, because its bus is shared with the processor. Not supported: SPI or Bluetooth.
+- No sound for programs, and no sound on laptops whose audio needs a signed DSP firmware (Intel SST/SOF). Declared I2C and SPI devices are listed at boot (`NANO acpi.i2c=...`).
 - No Wi-Fi. Of USB network only CDC-ECM and RNDIS: not the adapters that need a vendor driver, nor CDC-NCM. A phone must already be sharing its connection when the machine is powered on. Of hardware RAID only MegaRAID 1078 and 2108; no disks behind Intel VMD. SCSI controllers expose the first eight targets (LUN 0); storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
 - Drivers cannot be loaded from USB.
 - Packages are not read from USB; "local packages" means included in the ISO itself.

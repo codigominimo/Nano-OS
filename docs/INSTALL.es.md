@@ -147,6 +147,7 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento
 | `megaraid` | discos lógicos de LSI MegaRAID SAS 1078 y 2108 | QEMU (su firmware no arranca de ellos) |
 | `mptsas` | LSI SAS 1064 y 1068 | QEMU (su firmware no arranca de ellos) |
 | `i6300esb` | watchdog Intel 6300ESB: reinicia el equipo si el kernel deja de responder unos 20 s con programas en marcha (solo x86-64) | QEMU: `i6300esb` |
+| `hda` | Intel HD Audio: hace sonar un tono corto al arrancar; los programas todavía no pueden reproducir sonido (solo x86-64) | QEMU: `intel-hda` |
 
 Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
 
@@ -221,6 +222,8 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 
 - **Se confía en el repositorio por su clave, no por certificados.** La descarga usa TLS 1.3 contra la clave P-256 fijada al compilar, así que no se puede usar directamente un servidor público como GitHub. Ver [HTTPS](#https).
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
+- Teclados: PS/2, USB (protocolo de arranque y descriptor de informe, incluidos los NKRO y los receptores de teclados inalámbricos), virtio y el puerto serie. Los teclados y punteros HID por I2C (controladores Intel LPSS) son nuevos y solo se han probado contra un controlador simulado. Los acelerómetros Kionix y el códec NAU8824 solo se identifican; el chip de batería AXP288 no se toca, porque su bus se comparte con el procesador. Sin soporte: SPI ni Bluetooth.
+- No hay sonido para los programas, ni en los portátiles cuyo audio pide un firmware de DSP firmado (Intel SST/SOF). Los dispositivos I2C y SPI declarados se listan al arrancar (`NANO acpi.i2c=...`).
 - No hay Wi-Fi. De red por USB solo CDC-ECM y RNDIS: no los adaptadores que piden un controlador del fabricante, ni CDC-NCM. El móvil debe estar ya compartiendo la conexión al encender el equipo. De RAID por hardware solo MegaRAID 1078 y 2108; no hay discos tras Intel VMD. De las controladoras SCSI se ven los ocho primeros destinos (LUN 0); en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.

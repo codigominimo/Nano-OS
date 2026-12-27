@@ -5,6 +5,7 @@ target
 
 # Imágenes, discos y capturas que genera xtask
 /build/
+/ISO/
 # Modelos descargados: no se distribuyen con el código
 /models/
 

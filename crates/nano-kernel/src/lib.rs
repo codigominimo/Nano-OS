@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod acpi;
+pub mod aml;
 mod bitmap;
 pub mod boot_state;
 pub mod catalog;
@@ -15,7 +16,9 @@ pub mod fat;
 pub mod fdt;
 pub mod fdt_reserve;
 pub mod heap;
+pub mod hidkbd;
 pub mod https;
+pub mod i2c;
 pub mod initrd;
 pub mod input;
 pub mod install;
