@@ -16,6 +16,8 @@ A minimal, modular operating system of its own, written in Rust. It is not a Lin
 | Keyboard, mouse and screen | PS/2, USB (with hubs and tablets), virtio, VMware mouse, virtio-gpu | virtio, virtio-gpu |
 | Processes and HTTP server | yes | yes |
 | Desktop | yes | yes |
+| [Console](docs/CONSOLE.md) with Linux-like commands | yes | yes |
+| Users and file permissions | yes | not verified in QEMU yet |
 | AI | yes | no |
 
 The system speaks English and uses a US keyboard. `NANO_LANG=es` builds the installers and the desktop in Spanish (diagnostics stay in English), and `NANO_KEYBOARD=es` selects the Spanish layout (ASCII signs only).
@@ -66,6 +68,16 @@ cargo xtask serve
 - `installer` leaves `build/nano-install.iso`, which **installs without asking** on the first empty virtio disk.
 
 Packages are signed with a public development key unless `NANO_SIGNING_KEY` points to your own. If QEMU or the x86-64 firmware are not detected, set `NANO_QEMU` and `NANO_OVMF`.
+
+## Console
+
+The [console](docs/CONSOLE.md) behaves like a Linux shell: line editing, history and Tab; file and text commands with pipes and redirection; `lspci`, `lsusb`, `lsmod`, `dmesg`; `ip`, `ping`, `nslookup`, `wget`; users with optional passwords, and permissions (`chmod`, `chown`). There are no scripts, wildcards or background jobs.
+
+To test it on the three architectures at once:
+
+```powershell
+cargo xtask console
+```
 
 ## ARM64 and RISC-V
 

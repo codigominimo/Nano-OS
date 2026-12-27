@@ -16,6 +16,8 @@ Sistema operativo propio, minimalista y modular, escrito en Rust. No es una dist
 | Teclado, ratón y pantalla | PS/2, USB (con concentradores y tabletas), virtio, ratón de VMware, virtio-gpu | virtio, virtio-gpu |
 | Procesos y servidor HTTP | sí | sí |
 | Escritorio | sí | sí |
+| [Consola](docs/CONSOLE.es.md) con órdenes como las de Linux | sí | sí |
+| Usuarios y permisos de archivos | sí | aún sin verificar en QEMU |
 | IA | sí | no |
 
 El sistema está en inglés y con teclado estadounidense. `NANO_LANG=es` compila los instaladores y el escritorio en castellano (los diagnósticos siguen en inglés) y `NANO_KEYBOARD=es`, la distribución española (solo signos ASCII).
@@ -66,6 +68,16 @@ cargo xtask serve
 - `installer` deja `build/nano-install.iso`, que **instala sin preguntar** en el primer disco virtio vacío.
 
 Los paquetes se firman con una clave de desarrollo pública salvo que `NANO_SIGNING_KEY` apunte a una propia. Si QEMU o el firmware x86-64 no se detectan, define `NANO_QEMU` y `NANO_OVMF`.
+
+## Consola
+
+La [consola](docs/CONSOLE.es.md) se comporta como una terminal de Linux: edición de línea, historial y Tab; órdenes de archivos y texto con tuberías y redirección; `lspci`, `lsusb`, `lsmod`, `dmesg`; `ip`, `ping`, `nslookup`, `wget`; usuarios con contraseña opcional y permisos (`chmod`, `chown`). No hay scripts, comodines ni trabajos en segundo plano.
+
+Para probarla en las tres arquitecturas a la vez:
+
+```powershell
+cargo xtask console
+```
 
 ## ARM64 y RISC-V
 
