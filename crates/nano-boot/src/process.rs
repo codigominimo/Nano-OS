@@ -22,7 +22,7 @@ use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
-use nano_kernel::input::{Decoder, Queue};
+use nano_kernel::input::{Decoder, Queue, key};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
 use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
@@ -424,7 +424,7 @@ impl Runtime {
                 unsafe { console::mirror(screen) };
             }
             let _ = writeln!(Serial, "NANO shell=ready");
-            terminal.shell.prompt(&mut Serial);
+            terminal.shell.prompt(&mut Serial, &mut self.files);
         }
         // Con una aplicación en primer plano no se atiende el teclado.
         if let Some(job) = self.job.as_ref().filter(|job| job.caller.is_none()) {
@@ -435,7 +435,12 @@ impl Runtime {
                     let Some(byte) = terminal.keys.key() else {
                         break;
                     };
-                    if job.input.key(byte, &mut Serial) {
+                    if byte == key::INTERRUPT {
+                        let _ = writeln!(Serial, "^C");
+                        self.scheduler.finish(pid);
+                        self.ended(pid, Exit::Killed);
+                        self.killed += 1;
+                    } else if job.input.key(byte, &mut Serial) {
                         self.scheduler.wake(pid);
                     }
                 }
@@ -445,10 +450,10 @@ impl Runtime {
             if let Some(job) = self.reap() {
                 job.report(&mut Serial);
             }
-            terminal.shell.prompt(&mut Serial);
+            terminal.shell.prompt(&mut Serial, &mut self.files);
         }
         while let Some(byte) = terminal.keys.key() {
-            if let Some(command) = terminal.shell.feed(byte, &mut Serial) {
+            if let Some(command) = terminal.shell.feed(byte, &mut Serial, &mut self.files) {
                 let exit = command == Command::Exit;
                 self.execute(command, &mut Serial);
                 if exit {
@@ -458,7 +463,7 @@ impl Runtime {
                 if self.job.is_some() {
                     break;
                 }
-                terminal.shell.prompt(&mut Serial);
+                terminal.shell.prompt(&mut Serial, &mut self.files);
             }
         }
         self.terminal = Some(terminal);

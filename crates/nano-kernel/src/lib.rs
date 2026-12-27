@@ -13,6 +13,7 @@ mod bitmap;
 pub mod bluetooth;
 pub mod boot_state;
 pub mod catalog;
+mod commands;
 pub mod entropy;
 pub mod exfat;
 pub mod ext4;

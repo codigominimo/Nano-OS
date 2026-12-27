@@ -68,6 +68,32 @@ pub fn run(
     println!("ok {name}::app-reads-files-and-input");
     session(
         &[
+            "cd /0",
+            "mkdir -p work/deep",
+            "echo alpha > work/deep/words",
+            "echo beta >> work/deep/words",
+            "cat work/deep/words | grep -n be | wc -l",
+            // Flecha arriba: repite la anterior.
+            "\x1b[A",
+            "cp -r work copy",
+            "rm -r work",
+            "ls -l copy/deep",
+            // Tab completa la orden y la ruta.
+            "hea\t-n 1 copy/de\twor\t",
+            "rm -r copy",
+            "history",
+        ],
+        &[
+            "\n1\n",
+            "\n1\n",
+            "-         11 words\n",
+            "\nalpha\n",
+            "  cd /0\n",
+        ],
+    )?;
+    println!("ok {name}::console-commands");
+    session(
+        &[
             "nano install /0/bad.nano",
             "nano install /0/v1.nano",
             "nano run nano.calculator 2 + 3",
