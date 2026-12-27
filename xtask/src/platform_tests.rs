@@ -25,6 +25,7 @@ const HARDWARE: [&str; 8] = [
 fn medium(name: &str, feature: Option<&str>) -> Result<PathBuf, String> {
     let package = sign::package(&sign::key()?, "httpd", &compile_program("httpd")?);
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(package),
         install: None,

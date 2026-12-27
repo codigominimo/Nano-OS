@@ -233,3 +233,10 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 - No hay SSH: `server` es solo el servidor HTTP estático.
 - La firma y TLS usan claves de desarrollo públicas salvo que se definan `NANO_SIGNING_KEY` y `NANO_TLS_KEY`.
 - No se ha probado en hardware real.
+
+## Imagen en vivo
+
+`cargo xtask iso live` genera `nanoos-live.iso`, `nanoos-live-arm64.img` y
+`nanoos-live-riscv64.img`. Arrancan directas en el escritorio o la consola,
+no abren el instalador ni escriben en ningún disco. En ARM64 y RISC-V el
+escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.

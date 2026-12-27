@@ -148,6 +148,7 @@ pub fn run() -> Result<(), String> {
             name,
             None,
             Media {
+                live: None,
                 initrd: None,
                 packages: Some(bundle.to_vec()),
                 install: install.then_some("*"),

@@ -21,6 +21,7 @@ pub fn medium(
     packages: Option<Vec<u8>>,
 ) -> Result<PathBuf, String> {
     let media = Media {
+        live: None,
         initrd: None,
         packages,
         install: None,
@@ -403,6 +404,7 @@ pub fn run() -> Result<(), String> {
 
     // La misma tarjeta USB de QEMU, hablando RNDIS.
     let media = Media {
+        live: None,
         initrd: None,
         packages: None,
         install: None,

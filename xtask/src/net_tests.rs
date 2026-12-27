@@ -90,6 +90,7 @@ fn medium(name: &str, install: Option<&str>, remove: Option<&str>) -> Result<Pat
         None => None,
     };
     let media = Media {
+        live: None,
         initrd: None,
         packages,
         install,

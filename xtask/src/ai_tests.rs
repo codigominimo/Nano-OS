@@ -84,6 +84,7 @@ pub fn run() -> Result<(), String> {
 
     // Sin el modelo, el programa lo dice y el arranque sigue.
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(bundle(&["logger", "storyteller"])?),
         install: None,

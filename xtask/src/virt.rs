@@ -139,6 +139,25 @@ fn offline_disk(
     Ok(out)
 }
 
+/// El disco en vivo de `name`: entra en la consola con el escritorio cargado.
+pub fn live(name: &str) -> Result<PathBuf, String> {
+    let machine = find(name)?;
+    let (arch, suffix) = match machine.name {
+        "arm64" => (Arch::Aarch64, "aarch64"),
+        _ => (Arch::Riscv64, "riscv64"),
+    };
+    let (catalog, packages) = repo::carried("desktop", arch, suffix)?;
+    let files: Vec<fat::File> = vec![
+        (b"SESSION    ", b"1\n"),
+        (b"PROFILES   ", b"desktop"),
+        (b"CATALOG    ", &catalog),
+        (b"PACKAGES   ", &packages),
+    ];
+    let out = root().join(format!("build/nanoos-live-{}.img", machine.name));
+    fs::copy(uefi_disk(machine, &files)?, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(out)
+}
+
 /// El medio de `name` para `cargo xtask iso`.
 pub fn medium(name: &str, repository: &str, profile: Option<&str>) -> Result<PathBuf, String> {
     offline_disk(find(name)?, repository, profile)

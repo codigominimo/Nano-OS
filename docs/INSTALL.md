@@ -233,3 +233,10 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 - No SSH: `server` is just the static HTTP server.
 - Signing and TLS use public development keys unless `NANO_SIGNING_KEY` and `NANO_TLS_KEY` are set.
 - Not tested on real hardware.
+
+## Live image
+
+`cargo xtask iso live` builds `nanoos-live.iso`, `nanoos-live-arm64.img` and
+`nanoos-live-riscv64.img`. They boot straight into the desktop or console,
+run no installer and write to no disk. On ARM64 and RISC-V the desktop needs a
+virtio-gpu screen; without one you get the serial console.

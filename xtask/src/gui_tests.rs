@@ -302,6 +302,7 @@ pub fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
 
 pub fn run() -> Result<(), String> {
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(bundle(&["logger", "desktop"])?),
         install: Some("desktop"),

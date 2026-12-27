@@ -66,6 +66,8 @@ enum Initrd<'a> {
 
 /// Lo que lleva un medio de arranque además del kernel.
 struct Media<'a> {
+    /// Perfil que el medio arranca tal cual, en la consola y sin instalar.
+    live: Option<&'a str>,
     initrd: Option<Vec<u8>>,
     packages: Option<Vec<u8>>,
     /// Macromódulos (o `*`): el arranque instala en un disco vacío.
@@ -145,6 +147,7 @@ fn build(name: &str, feature: Option<&str>, initrd: Initrd) -> Result<Artifacts,
         Initrd::Absent => None,
     };
     let media = Media {
+        live: None,
         initrd,
         packages: None,
         install: None,
@@ -244,6 +247,10 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
     };
     if let Some(loader) = &loader {
         files.push((b"LOADER     ", loader));
+    }
+    if let Some(profile) = media.live {
+        files.push((b"SESSION    ", b"1\n"));
+        files.push((b"PROFILES   ", profile.as_bytes()));
     }
     if let Some(repository) = &media.setup {
         files.push((b"SETUP      ", repository.as_bytes()));
@@ -420,6 +427,7 @@ fn installer(selection: &str) -> Result<PathBuf, String> {
         )
         .map_err(|e| format!("selección `{selection}`: {e:?}"))?;
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(bundle(&net_tests::REPOSITORY)?),
         install: Some(selection),
@@ -437,6 +445,7 @@ fn installer(selection: &str) -> Result<PathBuf, String> {
 /// Arranca el servidor HTTP sin instalar, en http://127.0.0.1:8080/.
 fn serve() -> Result<(), String> {
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(bundle(&["logger", "httpd"])?),
         setup: None,
@@ -453,6 +462,7 @@ fn serve() -> Result<(), String> {
 /// Abre el escritorio en una ventana de QEMU, sin instalar.
 fn desktop() -> Result<(), String> {
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(bundle(&["logger", "desktop"])?),
         setup: None,
@@ -467,6 +477,7 @@ fn desktop() -> Result<(), String> {
 /// Genera un cuento con el modelo, dentro del sistema.
 fn ai() -> Result<(), String> {
     let media = Media {
+        live: None,
         initrd: None,
         packages: Some(bundle(&["logger", "storyteller"])?),
         setup: None,
@@ -731,7 +742,7 @@ fn boot_disk() -> Result<(), String> {
 }
 
 /// Perfiles con ISO propia; `base` es la mínima, que descarga lo demás.
-const ISO_PROFILES: [&str; 4] = ["base", "core", "server", "desktop"];
+const ISO_PROFILES: [&str; 5] = ["base", "core", "server", "desktop", "live"];
 
 /// `cargo xtask iso <perfil>`: medios de instalación con los paquetes del
 /// perfil dentro, para las tres arquitecturas.
@@ -740,6 +751,9 @@ fn isos(profile: &str) -> Result<(), String> {
         return Err(format!("uso: cargo xtask iso <{}>", ISO_PROFILES.join("|")));
     }
     let repository = setup_tests::host(REPOSITORY_PORT);
+    if profile == "live" {
+        return live_media();
+    }
     let (name, packages) = if profile == "base" {
         ("nanoos-base".to_string(), None)
     } else {
@@ -761,6 +775,25 @@ fn isos(profile: &str) -> Result<(), String> {
         };
         let path = virt::medium(machine, &setup_tests::host(REPOSITORY_PORT), medium)?;
         println!("{}", path.display());
+    }
+    Ok(())
+}
+
+/// El escritorio en vivo: arranca sin instalador y no escribe en ningún disco.
+fn live_media() -> Result<(), String> {
+    let programs = repo::programs("desktop", nano_kernel::module::Arch::X86_64)?;
+    let media = Media {
+        live: Some("desktop"),
+        initrd: None,
+        packages: Some(bundle(&programs)?),
+        install: None,
+        remove: None,
+        model: None,
+        setup: None,
+    };
+    println!("{}", build_media("nanoos-live", None, media)?.iso.display());
+    for machine in ["arm64", "riscv64"] {
+        println!("{}", virt::live(machine)?.display());
     }
     Ok(())
 }
