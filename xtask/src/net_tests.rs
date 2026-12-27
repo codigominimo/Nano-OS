@@ -1,6 +1,7 @@
 //! Macromódulos: instalar, servir HTTP desde el disco y desinstalar.
 
 use crate::install_tests::{blank_disk, disk_args, read};
+use crate::setup_tests::PROMPT;
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, qemu, within_budget};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -131,7 +132,10 @@ pub fn run() -> Result<(), String> {
     println!("ok net::removal-keeps-the-shared-package");
 
     // Sin tarjeta, el servidor termina y el arranque acaba.
-    boot(None, &disk, &["name=httpd no network", "NANO READY"])?;
+    let args = disk_args(&disk, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = qemu::answer(&extra, &[(PROMPT, "exit")], TIMEOUT)?;
+    expect(&run, QEMU_SUCCESS, &["name=httpd no network", "NANO READY"])?;
     println!("ok net::without-network-card");
 
     boot(

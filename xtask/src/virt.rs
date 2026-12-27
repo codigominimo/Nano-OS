@@ -209,12 +209,15 @@ fn installs(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::installs-to-empty-disk", machine.name);
 
-    let run = uefi_run(machine, &target, &network, &[])?;
+    let typed = [("nano> ", "memory"), ("nano> ", "exit")];
+    let run = uefi_run(machine, &target, &network, &typed)?;
     expect(
         &run,
         QEMU_SUCCESS,
         &[
             "NANO module.virtio-blk=active devices=1 source=repository",
+            "NANO shell=ready",
+            "NANO mem.free_kib=",
             "NANO READY",
         ],
     )

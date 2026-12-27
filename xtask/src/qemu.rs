@@ -131,6 +131,21 @@ pub fn interactive(iso: &Path, extra: &[&str], window: bool) -> Result<(), Strin
         .map_err(|e| format!("no se pudo lanzar QEMU: {e}"))
 }
 
+/// Arranca de los discos de `extra` y contesta por la consola hasta que QEMU
+/// termine.
+pub fn answer(extra: &[&str], steps: &[(&str, &str)], timeout: Duration) -> Result<Run, String> {
+    dialogue(uefi(None, extra)?, steps, true, timeout)
+}
+
+/// Arranque interactivo desde los discos de `extra`, en este terminal.
+pub fn console(extra: &[&str]) -> Result<(), String> {
+    println!("`exit` apaga; Ctrl+C cierra QEMU.");
+    uefi(None, extra)?
+        .status()
+        .map(drop)
+        .map_err(|e| format!("no se pudo lanzar QEMU: {e}"))
+}
+
 type Lines = Receiver<(String, Instant)>;
 
 /// PC con firmware UEFI, sin ventana y con dispositivo de salida.

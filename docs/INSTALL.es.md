@@ -119,6 +119,7 @@ Un macromódulo (`crates/macro-modules/<nombre>.nmm`) solo lista módulos:
 [macro]
 name = server
 modules = httpd
+session = console       # qué abre el sistema: console o desktop
 ```
 
 El código de los servicios sigue en `crates/nano-user/src/bin`. Un controlador incluido en la ISO vive en `crates/nano-boot/src/modules`, y la versión y dependencias de su manifiesto deben coincidir con las del kernel; uno del repositorio tiene su propio crate junto al manifiesto.
@@ -192,6 +193,18 @@ Van en el kernel, solo en x86-64:
 
 El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU, no en hardware real.
 
+## Perfiles y consola
+
+| Perfil | Qué instala | Abre |
+|---|---|---|
+| `core` | solo el kernel y los controladores | la consola |
+| `server` | `httpd` | la consola |
+| `desktop` | `desktop` | el escritorio |
+
+Se pueden elegir varios; `desktop` gana a la consola. La consola (`nano> `) es parte del kernel y admite `help`, `services`, `memory`, `reboot`, `poweroff` y `exit`, por el puerto serie y, en x86-64, en pantalla con teclado PS/2, USB o virtio. Funciona junto a los servicios, y aparece cuando el escritorio se cierra, falla o no tiene pantalla. A un escritorio colgado sin fallar solo lo detiene su límite de CPU. Las selecciones sin ninguno de estos tres perfiles (módulos sueltos, `monitor`, `ai`) se comportan como antes: el sistema termina cuando sus programas.
+
+En ARM64 y RISC-V el sistema instalado es siempre la consola, solo por el puerto serie: esos kernels aún no ejecutan programas ni tienen pantalla o teclado, así que allí no hay `server` ni `desktop`, y `reboot` no está disponible. `gaming` aún no está definido.
+
 ## Lo que todavía no hace
 
 - **Se confía en el repositorio por su clave, no por certificados.** La descarga usa TLS 1.3 contra la clave P-256 fijada al compilar, así que no se puede usar directamente un servidor público como GitHub. Ver [HTTPS](#https).
@@ -202,4 +215,5 @@ El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
 - No hay SSH: `server` es solo el servidor HTTP estático.
 - La firma y TLS usan claves de desarrollo públicas salvo que se definan `NANO_SIGNING_KEY` y `NANO_TLS_KEY`.
+- Aún no se pueden añadir perfiles después de instalar, ni hay ISOs sin conexión por perfil.
 - No se ha probado en hardware real.

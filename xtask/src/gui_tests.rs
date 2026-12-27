@@ -271,6 +271,11 @@ fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
 
     monitor.command("sendkey esc")?;
     desktop.handle(Event::Key(ESCAPE));
+    // Al cerrarse el escritorio queda la consola, con el mismo teclado.
+    thread::sleep(Duration::from_secs(2));
+    for key in ["e", "x", "i", "t", "ret"] {
+        monitor.command(&format!("sendkey {key}"))?;
+    }
     Ok(())
 }
 
@@ -384,6 +389,7 @@ pub fn run() -> Result<(), String> {
                 "name=desktop window moved ",
                 "name=desktop window closed",
                 "name=desktop desktop closed",
+                "NANO shell=ready",
                 "NANO processes.leaked_bytes=0",
                 "NANO READY",
             ],

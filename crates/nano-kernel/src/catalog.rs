@@ -41,6 +41,9 @@ pub struct Item {
 pub struct Macro {
     pub name: &'static str,
     pub modules: Vec<&'static str>,
+    /// Lo que se abre al arrancar: `console` o `desktop`. Sin ella, el perfil
+    /// no decide.
+    pub session: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -116,6 +119,7 @@ struct Section<'a> {
     hardware: Vec<(u16, u16)>,
     classes: Vec<(u8, u8, u8)>,
     modules: Vec<&'static str>,
+    session: Option<&'static str>,
     packaged: bool,
 }
 
@@ -128,6 +132,13 @@ impl<'a> Section<'a> {
                 for word in words() {
                     plain(word).then(|| self.modules.push(keep(word)))?;
                 }
+            }
+            (true, "session") => {
+                self.session = Some(match value {
+                    "console" => "console",
+                    "desktop" => "desktop",
+                    _ => return None,
+                });
             }
             (false, "version") => self.version = Some(version(value)?),
             (false, "kind") => {
@@ -175,7 +186,8 @@ impl<'a> Section<'a> {
     fn finish(self, catalog: &mut Catalog) -> Result<(), Error> {
         let name = keep(self.name.ok_or(Error::Incomplete)?);
         if self.is_macro {
-            if self.modules.is_empty() {
+            // Un perfil sin módulos solo tiene sentido si abre algo.
+            if self.modules.is_empty() && self.session.is_none() {
                 return Err(Error::Incomplete);
             }
             if catalog.macros.iter().any(|m| m.name == name) {
@@ -184,6 +196,7 @@ impl<'a> Section<'a> {
             catalog.macros.push(Macro {
                 name,
                 modules: self.modules,
+                session: self.session,
             });
             return Ok(());
         }
@@ -268,6 +281,14 @@ impl Catalog {
         self.items.iter().position(|i| i.manifest.name == name)
     }
 
+    /// Qué abrir al arrancar lo elegido. El escritorio gana a la consola.
+    pub fn session(&self, selection: &[&str]) -> Option<&'static str> {
+        let chosen = |m: &&Macro| selection.contains(&m.name);
+        let mut found = self.macros.iter().filter(chosen).filter_map(|m| m.session);
+        let first = found.next()?;
+        Some(found.fold(first, |a, b| if b == "desktop" { b } else { a }))
+    }
+
     /// Qué instalar: los controladores del hardware presente, lo elegido
     /// (macromódulos o módulos) y sus dependencias. Cada módulo una sola vez y
     /// después de aquellos de los que depende.
@@ -319,6 +340,25 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_choose_the_session() {
+        let text = "[macro]
+name = core
+session = console
+[macro]
+name = desktop
+modules = desktop
+session = desktop
+[macro]
+name = monitor
+modules = beacon";
+        let catalog = parse(text).unwrap();
+        assert_eq!(catalog.session(&["core"]), Some("console"));
+        assert_eq!(catalog.session(&["desktop", "core"]), Some("desktop"));
+        assert_eq!(catalog.session(&["monitor"]), None);
+        assert!(matches!(parse("[macro]\nname = x"), Err(Error::Incomplete)));
+    }
 
     const TEXT: &str = "nano-catalog 1
 # comentario

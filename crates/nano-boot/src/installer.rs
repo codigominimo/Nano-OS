@@ -449,6 +449,7 @@ impl Installer<'_> {
                             bundle,
                             catalog,
                             profiles: selection.join(" ").into_bytes(),
+                            session: parsed.session(&selection).unwrap_or_default(),
                             model,
                             drivers: &self.drivers,
                             kernel: packages::version_bytes(version),
@@ -486,7 +487,7 @@ impl Installer<'_> {
         &mut self,
         plan: &[&Item],
         catalog: &[u8],
-        selection: &[&str],
+        (selection, session): (&[&str], &'static str),
         disk: usize,
     ) -> Result<(), Failure> {
         let wanted: Vec<&Item> = plan
@@ -508,6 +509,7 @@ impl Installer<'_> {
                     bundle: &bundle[..length],
                     catalog,
                     profiles: selection.join(" ").into_bytes(),
+                    session,
                     model: model.unwrap_or_default(),
                     drivers: &self.drivers,
                     kernel: packages::own_version(),
@@ -583,7 +585,8 @@ impl Installer<'_> {
             );
             return Ok(false);
         }
-        self.install(&plan, &data, &selection, disk)?;
+        let session = catalog.session(&selection).unwrap_or_default();
+        self.install(&plan, &data, (&selection, session), disk)?;
         say!(self.console, "NANO install=ok disk={disk}");
         Ok(true)
     }

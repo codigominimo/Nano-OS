@@ -58,6 +58,13 @@ fn boot(disk: &Path) -> Result<qemu::Run, String> {
     qemu::headless(None, &extra, TIMEOUT)
 }
 
+/// Un sistema que arranca bien se queda en la consola.
+fn leave(disk: &Path) -> Result<qemu::Run, String> {
+    let args = disk_args(disk, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    qemu::answer(&extra, &[(super::PROMPT, "exit")], TIMEOUT)
+}
+
 fn stage(disk: &Path, efi: Option<&[u8]>) -> Result<(), String> {
     let mut image = Image(read(disk)?);
     let volume = copy(&mut image, efi)?;
@@ -87,7 +94,7 @@ pub fn run(disk: &Path) -> Result<(), String> {
     // El pánico reinicia, y `-no-reboot` cierra QEMU.
     let run = boot(disk)?;
     expect(&run, 0, &["NANO loader.trial", "NANO PANIC"])?;
-    let run = boot(disk)?;
+    let run = leave(disk)?;
     expect(&run, QEMU_SUCCESS, &["NANO READY"])?;
     if run.serial.contains("NANO PANIC") {
         return Err("se volvió a probar un sistema que falló".into());
@@ -107,7 +114,7 @@ pub fn run(disk: &Path) -> Result<(), String> {
         .ok_or("sin prueba")?;
     image.0[at..at + SECTOR].copy_from_slice(&tried.encode());
     fs::write(disk, image.0).map_err(|e| e.to_string())?;
-    let run = boot(disk)?;
+    let run = leave(disk)?;
     expect(&run, QEMU_SUCCESS, &["NANO READY"])?;
     if run.serial.contains("NANO loader.trial") {
         return Err("se repitió la prueba".into());

@@ -173,6 +173,11 @@ pub unsafe fn enable_paging(root: u64) {
     }
 }
 
+pub fn idle() {
+    // SAFETY: esperar una interrupción no tiene otros efectos.
+    unsafe { asm!("wfi") };
+}
+
 pub fn counter() -> u64 {
     let value;
     // SAFETY: lectura del contador.

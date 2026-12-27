@@ -1,3 +1,4 @@
 [macro]
 name = desktop
 modules = desktop
+session = desktop

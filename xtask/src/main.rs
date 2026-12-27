@@ -704,9 +704,7 @@ fn boot_disk() -> Result<(), String> {
     }
     let args = install_tests::disk_args(&disk, "");
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = qemu::headless(None, &extra, TIMEOUT)?;
-    print!("{}", run.serial);
-    Ok(())
+    qemu::console(&extra)
 }
 
 fn main() -> ExitCode {

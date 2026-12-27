@@ -4,6 +4,7 @@
 //! Hay una sola pila de kernel y el kernel no es interrumpible: cambiar de
 //! proceso es sustituir el [`Frame`] de la interrupción y el CR3.
 
+use crate::console::{self, Keys};
 use crate::cpu::Frame;
 use crate::modules::{usb_input, virtio_gpu, virtio_input};
 use crate::paging::{Paging, Physical, Walk};
@@ -23,6 +24,7 @@ use nano_kernel::net::{PORT, Service};
 use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
 use nano_kernel::pe;
 use nano_kernel::process::{Scheduler, SendError, State};
+use nano_kernel::shell::{Command, Shell};
 
 /// Un proceso que consume más CPU se da por perdido (ticks de 10 ms): el
 /// arranque tiene que terminar.
@@ -36,6 +38,15 @@ const LOG_BYTES: u64 = 128;
 const MAX_DISPLAY: u64 = 16 << 20;
 /// Sin caché: es memoria del dispositivo (PWT y PCD).
 const UNCACHED: u64 = 0x18;
+
+/// La consola del kernel junto a los programas.
+#[derive(Default)]
+struct Terminal {
+    shell: Shell,
+    keys: Keys,
+    shown: bool,
+    quit: bool,
+}
 
 struct Process {
     name: &'static str,
@@ -63,6 +74,7 @@ struct Runtime {
     viewer: Option<usize>,
     decoder: Decoder,
     events: Queue,
+    terminal: Option<Terminal>,
     model: Option<&'static [u8]>,
     /// Proceso que abrió el modelo y en qué tick.
     reader: Option<(usize, u64)>,
@@ -95,6 +107,7 @@ pub unsafe fn run(
     net: Option<&'static mut Service>,
     display: Option<Display>,
     model: Option<&'static [u8]>,
+    console: bool,
 ) {
     let free_before = frames.free_bytes();
     let heap_before = heap::used_bytes();
@@ -113,6 +126,7 @@ pub unsafe fn run(
             viewer: None,
             decoder: Decoder::default(),
             events: Queue::default(),
+            terminal: console.then(Terminal::default),
             model,
             reader: None,
         });
@@ -149,10 +163,10 @@ pub unsafe fn run(
                 asm!("int 0x31");
                 // Nadie preparado: si alguien espera un dispositivo, dormir
                 // hasta que llegue algo.
-                if !runtime.waiting() {
+                if !runtime.waiting() && !runtime.console_open() {
                     break;
                 }
-                while !runtime.scheduler.any_ready() {
+                while !runtime.scheduler.any_ready() && !runtime.quit() {
                     runtime.poll();
                     crate::power::check_button();
                     crate::power::watch(true);
@@ -163,9 +177,13 @@ pub unsafe fn run(
                             core::hint::spin_loop();
                         }
                     }
-                    if !runtime.scheduler.any_ready() {
+                    runtime.console();
+                    if !runtime.scheduler.any_ready() && !runtime.quit() {
                         timer::idle();
                     }
+                }
+                if runtime.quit() {
+                    break;
                 }
             }
             *RUNTIME.0.get() = core::ptr::null_mut();
@@ -329,7 +347,9 @@ impl Runtime {
                 self.scheduler.wake(pid);
             }
         }
-        if let Some(pid) = self.viewer {
+        // Un programa terminado ya no recibe la entrada: es de la consola.
+        let alive = |&pid: &usize| self.scheduler.state(pid) != Some(State::Finished);
+        if let Some(pid) = self.viewer.filter(alive) {
             let absolute = vmmouse::poll(|event| self.events.push(event));
             ps2::poll(&mut self.decoder, &mut self.events, absolute);
             usb_input::poll(|event| self.events.push(event));
@@ -338,6 +358,69 @@ impl Runtime {
             if !self.events.is_empty() {
                 self.scheduler.wake(pid);
             }
+        }
+    }
+
+    /// ¿Atiende la consola? Cuando ningún programa tiene la pantalla.
+    fn console_open(&self) -> bool {
+        let gone = |pid| self.scheduler.state(pid) == Some(State::Finished);
+        self.terminal.is_some() && self.viewer.is_none_or(gone)
+    }
+
+    fn quit(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|t| t.quit)
+    }
+
+    /// Lo tecleado en la consola, sin esperar.
+    fn console(&mut self) {
+        if !self.console_open() {
+            return;
+        }
+        let Some(mut terminal) = self.terminal.take() else {
+            return;
+        };
+        if !terminal.shown {
+            terminal.shown = true;
+            // El programa que tenía la pantalla ha terminado: se recupera.
+            if self.viewer.is_some()
+                && let Some(screen) = self.display
+            {
+                // SAFETY: el kernel la mapeó al arrancar.
+                unsafe { console::mirror(screen) };
+            }
+            let _ = writeln!(Serial, "NANO shell=ready");
+            terminal.shell.prompt(&mut Serial);
+        }
+        while let Some(byte) = terminal.keys.key() {
+            if let Some(command) = terminal.shell.feed(byte, &mut Serial) {
+                self.execute(command);
+                if command == Command::Exit {
+                    terminal.quit = true;
+                    break;
+                }
+                terminal.shell.prompt(&mut Serial);
+            }
+        }
+        self.terminal = Some(terminal);
+    }
+
+    fn execute(&mut self, command: Command) {
+        match command {
+            Command::Memory => {
+                // SAFETY: solo se lee; las llamadas no corren a la vez.
+                let free = unsafe { (*self.frame_allocator).free_bytes() };
+                let _ = writeln!(Serial, "NANO mem.free_kib={}", free / 1024);
+            }
+            Command::Services => {
+                let running = |pid: &usize| self.scheduler.state(*pid) != Some(State::Finished);
+                for pid in (1..=self.processes.len()).filter(running) {
+                    let name = self.processes[pid - 1].name;
+                    let _ = writeln!(Serial, "  {pid} {name}");
+                }
+            }
+            Command::Reboot => crate::cpu::reboot(),
+            Command::Poweroff => crate::power::off(),
+            Command::Exit => {}
         }
     }
 
@@ -380,6 +463,7 @@ impl Runtime {
             let _ = writeln!(Serial, "NANO input=partial no mouse");
         }
         vmmouse::init();
+        console::unmirror();
         self.viewer = Some(pid);
         let _ = writeln!(
             Serial,

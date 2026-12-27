@@ -32,6 +32,7 @@ pub mod pe;
 pub mod process;
 pub mod rndis;
 pub mod rtc;
+pub mod shell;
 pub mod tablet;
 pub mod virtio;
 

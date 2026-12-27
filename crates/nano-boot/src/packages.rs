@@ -25,6 +25,8 @@ pub const PROFILES: &[u8; 11] = b"PROFILES   ";
 pub const CATALOG: &[u8; 11] = b"CATALOG    ";
 pub const DRIVERS: &[u8; 11] = b"DRIVERS    ";
 pub const MODEL: &[u8; 11] = b"MODEL      ";
+/// Presente en los sistemas que acaban en la consola: `console` o `desktop`.
+pub const SESSION: &[u8; 11] = b"SESSION    ";
 /// Versión del kernel instalado: tres u16.
 pub const KERNEL: &[u8; 11] = b"KERNEL     ";
 
@@ -178,6 +180,8 @@ pub struct Contents<'a> {
     pub catalog: &'a [u8],
     /// Lo elegido: macromódulos o módulos, separados por espacios.
     pub profiles: Vec<u8>,
+    /// Vacía si ningún perfil elegido abre nada.
+    pub session: &'static str,
     /// Vacío si ningún módulo lo usa. Prestado: no cabe en el heap.
     pub model: &'a [u8],
     /// Paquetes de controladores que el disco carga al arrancar.
@@ -282,6 +286,7 @@ fn with_volume(
         (PROFILES, contents.profiles.as_slice()),
         (MODEL, contents.model),
         (KERNEL, contents.kernel.as_slice()),
+        (SESSION, contents.session.as_bytes()),
     ] {
         if !data.is_empty() {
             files.push((name, data));
@@ -409,6 +414,7 @@ fn try_install(
             bundle,
             catalog: &[],
             profiles: Vec::new(),
+            session: "",
             model: model().unwrap_or_default(),
             drivers,
             kernel: own_version(),
@@ -417,11 +423,13 @@ fn try_install(
         let published = published.ok_or(Failure::BadCatalog)?;
         let names = names(selection)?;
         let needs_model;
-        (selected, needs_model) = select(&accepted, &catalog(published)?, &names)?;
+        let parsed = catalog(published)?;
+        (selected, needs_model) = select(&accepted, &parsed, &names)?;
         Contents {
             bundle: &selected,
             catalog: published,
             profiles: names.join(" ").into_bytes(),
+            session: parsed.session(&names).unwrap_or_default(),
             model: if needs_model {
                 model().ok_or(Failure::MissingModel)?
             } else {
@@ -467,13 +475,14 @@ fn try_remove(
                 return Err(Failure::UnknownProfile);
             }
             let published = fat::read(old, CATALOG).ok_or(Failure::BadCatalog)?;
-            let bundle = fat::read(old, PACKAGES).ok_or(Failure::NoPackages)?;
-            let (selected, needs_model) =
-                select(&all_signed(bundle)?, &catalog(published)?, &selection)?;
+            let bundle = fat::read(old, PACKAGES).unwrap_or_default();
+            let parsed = catalog(published)?;
+            let (selected, needs_model) = select(&all_signed(bundle)?, &parsed, &selection)?;
             let contents = Contents {
                 bundle: &selected,
                 catalog: published,
                 profiles: selection.join(" ").into_bytes(),
+                session: parsed.session(&selection).unwrap_or_default(),
                 model: if needs_model {
                     fat::read(old, MODEL).ok_or(Failure::MissingModel)?
                 } else {

@@ -44,6 +44,9 @@ pub const NETWORK: [&str; 4] = [
     "virtio-net-pci,netdev=n0",
 ];
 
+/// El indicador de la consola del sistema instalado.
+pub const PROMPT: &str = "nano> ";
+
 fn converse(
     iso: &Path,
     disk: &Path,
@@ -141,7 +144,17 @@ pub fn run() -> Result<(), String> {
     )?;
     let args = disk_args(&disk, "");
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = qemu::headless(None, &extra, TIMEOUT)?;
+    let typed = [
+        (PROMPT, "help"),
+        (PROMPT, "services"),
+        (PROMPT, "memory"),
+        (PROMPT, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    contains(
+        &run.serial,
+        &["commands: help", "  1 logger", "NANO mem.free_kib="],
+    )?;
     // El controlador descargado quedó en el disco.
     expect(
         &run,
@@ -302,6 +315,20 @@ pub fn run() -> Result<(), String> {
     expect(&run, QEMU_SUCCESS, &["NANO READY"])?;
     contains(&run.serial, &["NANO package name=beacon"])?;
     println!("ok setup::installs-from-the-medium");
+
+    // Solo la consola: ningún programa.
+    let blank = blank_disk("disk-core.img")?;
+    let serial = converse(&online, &blank, true, &answers("core"), true)?;
+    contains(&serial, &["NANO install=ok disk=0"])?;
+    let args = disk_args(&blank, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let typed = [(PROMPT, "services"), (PROMPT, "exit")];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    contains(&run.serial, &["NANO shell=ready", "NANO READY"])?;
+    if run.serial.contains("NANO process.spawn") {
+        return Err("el perfil core arrancó programas".into());
+    }
+    println!("ok setup::core-is-only-the-console");
 
     // Las tarjetas cableadas que sabe emular QEMU, y la de USB.
     for (model, module) in [

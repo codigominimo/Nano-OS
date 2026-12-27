@@ -119,6 +119,7 @@ A macromodule (`crates/macro-modules/<name>.nmm`) only lists modules:
 [macro]
 name = server
 modules = httpd
+session = console       # what the system opens: console or desktop
 ```
 
 Service code is still in `crates/nano-user/src/bin`. A driver included in the ISO lives in `crates/nano-boot/src/modules`, and the version and dependencies in its manifest must match the kernel's; a repository driver has its own crate next to the manifest.
@@ -192,6 +193,18 @@ Built into the kernel, x86-64 only:
 
 The watchdog is a repository driver (table above). Tested in QEMU, not on real hardware.
 
+## Profiles and console
+
+| Profile | What it installs | Opens |
+|---|---|---|
+| `core` | only the kernel and the drivers | the console |
+| `server` | `httpd` | the console |
+| `desktop` | `desktop` | the desktop |
+
+Several can be chosen at once; `desktop` wins over the console. The console (`nano> `) is part of the kernel and takes `help`, `services`, `memory`, `reboot`, `poweroff` and `exit`, over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
+
+On ARM64 and RISC-V the installed system is always the console, over the serial port only: those kernels do not run programs yet and have no screen or keyboard, so there is no `server` or `desktop` there, and `reboot` is not available. `gaming` is not defined yet.
+
 ## What it does not do yet
 
 - **The repository is trusted by its key, not by certificates.** Downloads use TLS 1.3 against the P-256 key fixed at build time, so a public server such as GitHub cannot be used directly. See [HTTPS](#https).
@@ -202,4 +215,5 @@ The watchdog is a repository driver (table above). Tested in QEMU, not on real h
 - The `ai` macromodule needs the model on the medium: the base ISO cannot install it.
 - No SSH: `server` is just the static HTTP server.
 - Signing and TLS use public development keys unless `NANO_SIGNING_KEY` and `NANO_TLS_KEY` are set.
+- Profiles cannot be added after installing, and there are no per-profile offline ISOs yet.
 - Not tested on real hardware.

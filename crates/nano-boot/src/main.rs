@@ -91,6 +91,7 @@ static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
     selection: &[],
     removal: None,
     display: None,
+    console: false,
     model: None,
     catalog: None,
     setup: None,
@@ -115,6 +116,8 @@ struct Handoff {
     /// Macromódulo que quitar del disco.
     removal: Option<&'static [u8]>,
     display: Option<uefi::Display>,
+    /// El sistema instalado acaba en la consola.
+    console: bool,
     model: Option<&'static [u8]>,
     catalog: Option<&'static [u8]>,
     /// Repositorio; presente en el medio que abre el instalador.
@@ -168,6 +171,7 @@ pub unsafe extern "efiapi" fn efi_main(
         let removal = file("\\EFI\\NANO\\REMOVE");
         let display = uefi::display(services);
         let model = file("\\EFI\\NANO\\MODEL");
+        let console = file("\\EFI\\NANO\\SESSION").is_some();
 
         let map = &mut *MAP.0.get();
         let map = match uefi::exit_boot_services(services, image, map) {
@@ -198,6 +202,7 @@ pub unsafe extern "efiapi" fn efi_main(
             removal,
             display,
             model,
+            console,
             catalog,
             setup,
             drivers,
@@ -345,9 +350,12 @@ extern "efiapi" fn run() -> ! {
         packages::remove(&mut frames, &mut disks, name);
     } else {
         let programs = programs(&handoff);
-        if !programs.is_empty() {
-            // La pantalla pasa a los programas.
-            console::unmirror();
+        if !programs.is_empty() || handoff.console {
+            // La pantalla pasa a los programas; con consola, sigue copiando
+            // hasta que uno la pida.
+            if !handoff.console {
+                console::unmirror();
+            }
             // SAFETY: tablas propias activas, temporizador listo e IDT cargada.
             unsafe {
                 process::run(
@@ -357,6 +365,7 @@ extern "efiapi" fn run() -> ! {
                     service,
                     screen,
                     handoff.model,
+                    handoff.console,
                 )
             };
         }

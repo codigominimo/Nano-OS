@@ -1,3 +1,4 @@
 [macro]
 name = server
 modules = httpd
+session = console

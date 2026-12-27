@@ -53,6 +53,26 @@ pub fn unmirror() {
     unsafe { *MIRROR.0.get() = None };
 }
 
+/// Lee del puerto serie o de un teclado sin ocupar la pantalla.
+pub struct Keys(Console);
+
+impl Default for Keys {
+    fn default() -> Self {
+        Self(Console {
+            screen: None,
+            column: 0,
+            row: 0,
+            keyboard: Decoder::default(),
+        })
+    }
+}
+
+impl Keys {
+    pub fn key(&mut self) -> Option<u8> {
+        self.0.key()
+    }
+}
+
 /// Fuera de `MIRROR` mientras dibuja: un fallo al dibujar no vuelve a entrar.
 pub fn echo(text: &str) {
     // SAFETY: acceso único, ver `Mirror`.
@@ -121,6 +141,11 @@ impl Console {
         let Some(screen) = self.screen else {
             return;
         };
+        // Retroceso: el espacio que le sigue borra el signo.
+        if byte == 8 {
+            self.column = self.column.saturating_sub(1);
+            return;
+        }
         if byte == b'\n' || self.column >= screen.width / CELL_X {
             (self.column, self.row) = (0, self.row + 1);
             // Sin desplazamiento: se empieza otra pantalla.
@@ -156,6 +181,10 @@ impl Console {
             return Some(if byte == b'\r' { b'\n' } else { byte });
         }
         let status = inb(0x64);
+        // Un byte del ratón sin recoger taparía al teclado.
+        if status & 0x21 == 0x21 {
+            inb(0x60);
+        }
         // Hay un byte y no es del ratón.
         if status & 0x21 == 0x01
             && let Some(Event::Key(key)) = self.keyboard.keyboard(inb(0x60))

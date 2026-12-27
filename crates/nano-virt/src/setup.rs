@@ -38,7 +38,7 @@ fn clean(platform: &mut Platform, source: &[u8]) -> Option<&'static [u8]> {
     let (short, long) = arch::BOOT_FILE;
     let efi = fat::read(source, short)?;
     let repository = fat::read(source, b"REPO       ")?;
-    let files: [fat::File; 1] = [(b"REPO       ", repository)];
+    let files: [fat::File; 2] = [(b"REPO       ", repository), (b"SESSION    ", b"console")];
     let size = fat::volume_bytes(efi, &files)?;
     let at = platform
         .frames

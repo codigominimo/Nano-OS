@@ -91,7 +91,7 @@ pub fn check_button() {
     }
 }
 
-fn off() -> ! {
+pub fn off() -> ! {
     watch(false);
     let state = state();
     if let Some((first, second)) = state.off {
