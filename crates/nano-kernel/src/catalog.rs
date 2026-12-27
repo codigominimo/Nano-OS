@@ -276,6 +276,29 @@ pub fn split_signed(data: &[u8]) -> Option<(&[u8], &[u8; SIGNATURE_BYTES])> {
     Some((text, signature.first_chunk()?))
 }
 
+/// Lo que queda instalado tras añadir o quitar `names`. `None` si no cambia
+/// nada o si se quita algo que no está. Sin ningún perfil queda `core`.
+pub fn change<'a>(installed: &'a str, add: bool, names: &[&'a str]) -> Option<Vec<&'a str>> {
+    let before: Vec<&str> = installed.split_whitespace().collect();
+    let mut after = before.clone();
+    if add {
+        for &name in names {
+            if !after.contains(&name) {
+                after.push(name);
+            }
+        }
+    } else {
+        if names.iter().any(|name| !before.contains(name)) {
+            return None;
+        }
+        after.retain(|name| !names.contains(name));
+        if after.is_empty() {
+            after.push("core");
+        }
+    }
+    (after != before).then_some(after)
+}
+
 impl Catalog {
     fn index(&self, name: &str) -> Option<usize> {
         self.items.iter().position(|i| i.manifest.name == name)
@@ -461,5 +484,15 @@ modules = httpd
         assert!(split_signed(&[0; 63]).is_none());
         let data = [1; 70];
         assert_eq!(split_signed(&data).unwrap().0.len(), 6);
+    }
+
+    #[test]
+    fn adds_and_removes_profiles() {
+        let new = |add, names: &[&'static str]| change("server desktop", add, names);
+        assert_eq!(new(true, &["ai"]), Some(vec!["server", "desktop", "ai"]));
+        assert_eq!(new(true, &["server"]), None);
+        assert_eq!(new(false, &["desktop"]), Some(vec!["server"]));
+        assert_eq!(new(false, &["desktop", "server"]), Some(vec!["core"]));
+        assert_eq!(new(false, &["ai"]), None);
     }
 }

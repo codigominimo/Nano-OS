@@ -42,7 +42,7 @@ pub fn kernel(qemu: &str, args: &[&str], kernel: &Path, timeout: Duration) -> Re
     let mut command = Command::new(sibling(qemu)?);
     command
         .args(args)
-        .args(["-m", "256", "-display", "none", "-monitor", "none"])
+        .args(["-m", "256", "-display", "none"])
         .args(["-nic", "none", "-no-reboot", "-serial", "stdio"])
         .arg("-kernel")
         .arg(kernel);
@@ -54,10 +54,32 @@ pub fn kernel(qemu: &str, args: &[&str], kernel: &Path, timeout: Duration) -> Re
 pub fn firmware(
     qemu: &str,
     args: &[&str],
-    [code, vars]: [&str; 2],
+    code: [&str; 2],
     steps: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<Run, String> {
+    let command = virt(qemu, args, code)?;
+    if steps.is_empty() {
+        collect(command, timeout)
+    } else {
+        dialogue(command, steps, true, timeout)
+    }
+}
+
+/// Como [`serve`], en una máquina `virt`.
+pub fn firmware_serve(
+    qemu: &str,
+    args: &[&str],
+    code: [&str; 2],
+    ready: &str,
+    wanted: &[&str],
+    timeout: Duration,
+    client: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
+    converse_with(virt(qemu, args, code)?, ready, wanted, timeout, client)
+}
+
+fn virt(qemu: &str, args: &[&str], [code, vars]: [&str; 2]) -> Result<Command, String> {
     let program = sibling(qemu)?;
     let share = program.parent().unwrap_or(Path::new(".")).join("share");
     let copy = crate::root().join("build").join(vars);
@@ -71,17 +93,15 @@ pub fn firmware(
     let mut command = Command::new(program);
     command
         .args(args)
-        .args(["-m", "256", "-display", "none", "-monitor", "none"])
+        .args(["-m", "256", "-display", "none"])
         .args(["-nic", "none", "-no-reboot", "-serial", "stdio"])
         .args(["-drive", &pflash(0, &share.join(code), ",readonly=on")])
         .args(["-drive", &pflash(1, &copy, "")]);
-    if steps.is_empty() {
-        collect(command, timeout)
-    } else {
-        dialogue(command, steps, true, timeout)
+    if !args.contains(&"-monitor") {
+        command.args(["-monitor", "none"]);
     }
+    Ok(command)
 }
-
 fn find_firmware(qemu: &Path) -> Result<PathBuf, String> {
     if let Some(path) = env::var_os("NANO_OVMF") {
         return Ok(path.into());
@@ -312,8 +332,18 @@ pub fn serve(
     timeout: Duration,
     client: impl FnOnce() -> Result<(), String>,
 ) -> Result<String, String> {
+    converse_with(uefi(iso, extra)?, ready, wanted, timeout, client)
+}
+
+fn converse_with(
+    command: Command,
+    ready: &str,
+    wanted: &[&str],
+    timeout: Duration,
+    client: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
     let start = Instant::now();
-    let (mut child, receiver) = spawn(uefi(iso, extra)?)?;
+    let (mut child, receiver) = spawn(command)?;
     let mut serial = String::new();
     let wait_for = |serial: &mut String, markers: &[&str]| {
         while !markers.iter().all(|m| serial.contains(m)) {

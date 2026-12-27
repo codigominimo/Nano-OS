@@ -203,7 +203,19 @@ The watchdog is a repository driver (table above). Tested in QEMU, not on real h
 
 Several can be chosen at once; `desktop` wins over the console. The console (`nano> `) is part of the kernel and takes `help`, `services`, `memory`, `reboot`, `poweroff` and `exit`, over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
 
-On ARM64 and RISC-V the installed system is always the console, over the serial port only: those kernels do not run programs yet and have no screen or keyboard, so there is no `server` or `desktop` there, and `reboot` is not available. `gaming` is not defined yet.
+The desktop has a bar with a launcher for three windows: a terminal, notes (open at start) and information. Windows are dragged by their title, raised with a click and closed with their button; the one on top takes the keyboard. The terminal runs the console commands (`exit` closes the desktop). `Esc` closes the desktop and leaves the console.
+
+Profiles can be changed later without reinstalling: boot the installer and answer `add desktop` or `remove server` instead of a list. The kernel on the disk is kept, so the medium must carry the same version (run `update` first otherwise); on x86-64 the change is tried on the next boot and rolled back if it fails. Removing every profile leaves `core`. On ARM64 and RISC-V the rewrite is not atomic.
+
+On ARM64 and RISC-V the installer asks which profiles to install: `core` (the default), `server` and `desktop`; the profiles are recorded on the installed disk. `httpd`, `desktop` and `logger` run as user programs, taken from the installed disk if the medium carried them and otherwise downloaded from the signed repository on every boot. The console is on the serial port and, with `virtio-gpu`, on screen; it takes a `virtio` keyboard, and the desktop also a `virtio` mouse or tablet. There is no PS/2 or USB input, nor any other display, on those machines. `gaming` is not defined yet.
+
+## Offline media
+
+```powershell
+cargo xtask iso server
+```
+
+The profile is `base` (no packages: they are downloaded), `core`, `server` or `desktop`. It writes `build/nanoos-server-offline.iso` for x86-64 and `build/nanoos-server-offline-arm64.img` and `-riscv64.img` (FAT disks, not ISOs) for the other two, all from the same manifests. With them the installation needs no network. The medium also serves `add` and `remove` on an installed disk. There is no offline medium for `ai` (its model is not packaged) or `gaming`.
 
 ## What it does not do yet
 
@@ -215,5 +227,4 @@ On ARM64 and RISC-V the installed system is always the console, over the serial 
 - The `ai` macromodule needs the model on the medium: the base ISO cannot install it.
 - No SSH: `server` is just the static HTTP server.
 - Signing and TLS use public development keys unless `NANO_SIGNING_KEY` and `NANO_TLS_KEY` are set.
-- Profiles cannot be added after installing, and there are no per-profile offline ISOs yet.
 - Not tested on real hardware.

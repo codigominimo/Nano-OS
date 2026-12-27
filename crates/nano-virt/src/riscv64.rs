@@ -1,7 +1,7 @@
 //! `virt` de RISC-V: modo supervisor sobre OpenSBI, UART 16550, temporizador
 //! SBI y salida por el dispositivo de pruebas.
 
-use crate::{BREAKPOINT_SEEN, Fault, TICKS};
+use crate::{BREAKPOINT_SEEN, Fault, TICKS, Trap};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 use nano_kernel::paging39::Arch;
@@ -13,6 +13,7 @@ pub const ELF_MACHINE: u16 = nano_kernel::elf::RISCV;
 /// Nombre corto y largo del ejecutable de arranque.
 pub const BOOT_FILE: (&[u8; 11], Option<&str>) = (b"BOOTRI~1EFI", Some("BOOTRISCV64.EFI"));
 pub const DRIVER_PACKAGE: u16 = nano_kernel::package::ARCH_RISCV64_DRIVER;
+pub const PROGRAM_PACKAGE: u16 = nano_kernel::package::ARCH_RISCV64;
 
 /// Hace visible a la búsqueda de instrucciones el código y los mapeos nuevos.
 pub fn sync_code(_start: u64, _length: u64) {
@@ -82,8 +83,214 @@ trap_entry:
     addi sp, sp, 128
     csrrw sp, sscratch, sp
     sret
+
+// run_user(contexto) -> scause.
+    .balign 4
+    .global run_user
+run_user:
+    csrci sstatus, 2
+    sd ra, 256(a0)
+    sd sp, 264(a0)
+    sd gp, 272(a0)
+    sd tp, 280(a0)
+    sd s0, 288(a0)
+    sd s1, 296(a0)
+    sd s2, 304(a0)
+    sd s3, 312(a0)
+    sd s4, 320(a0)
+    sd s5, 328(a0)
+    sd s6, 336(a0)
+    sd s7, 344(a0)
+    sd s8, 352(a0)
+    sd s9, 360(a0)
+    sd s10, 368(a0)
+    sd s11, 376(a0)
+    la t0, user_trap
+    csrw stvec, t0
+    csrw sscratch, a0
+    ld t0, 248(a0)
+    csrw sepc, t0
+    li t0, 0x100
+    csrc sstatus, t0
+    li t0, 0x20
+    csrs sstatus, t0
+    ld x1, 0(a0)
+    ld x2, 8(a0)
+    ld x3, 16(a0)
+    ld x4, 24(a0)
+    ld x5, 32(a0)
+    ld x6, 40(a0)
+    ld x7, 48(a0)
+    ld x8, 56(a0)
+    ld x9, 64(a0)
+    ld x11, 80(a0)
+    ld x12, 88(a0)
+    ld x13, 96(a0)
+    ld x14, 104(a0)
+    ld x15, 112(a0)
+    ld x16, 120(a0)
+    ld x17, 128(a0)
+    ld x18, 136(a0)
+    ld x19, 144(a0)
+    ld x20, 152(a0)
+    ld x21, 160(a0)
+    ld x22, 168(a0)
+    ld x23, 176(a0)
+    ld x24, 184(a0)
+    ld x25, 192(a0)
+    ld x26, 200(a0)
+    ld x27, 208(a0)
+    ld x28, 216(a0)
+    ld x29, 224(a0)
+    ld x30, 232(a0)
+    ld x31, 240(a0)
+    ld a0, 72(a0)
+    sret
+
+    .balign 4
+user_trap:
+    csrrw a0, sscratch, a0
+    sd x1, 0(a0)
+    sd x2, 8(a0)
+    sd x3, 16(a0)
+    sd x4, 24(a0)
+    sd x5, 32(a0)
+    sd x6, 40(a0)
+    sd x7, 48(a0)
+    sd x8, 56(a0)
+    sd x9, 64(a0)
+    sd x11, 80(a0)
+    sd x12, 88(a0)
+    sd x13, 96(a0)
+    sd x14, 104(a0)
+    sd x15, 112(a0)
+    sd x16, 120(a0)
+    sd x17, 128(a0)
+    sd x18, 136(a0)
+    sd x19, 144(a0)
+    sd x20, 152(a0)
+    sd x21, 160(a0)
+    sd x22, 168(a0)
+    sd x23, 176(a0)
+    sd x24, 184(a0)
+    sd x25, 192(a0)
+    sd x26, 200(a0)
+    sd x27, 208(a0)
+    sd x28, 216(a0)
+    sd x29, 224(a0)
+    sd x30, 232(a0)
+    sd x31, 240(a0)
+    csrr t0, sscratch
+    sd t0, 72(a0)
+    csrr t0, sepc
+    sd t0, 248(a0)
+    la t0, trap_entry
+    csrw stvec, t0
+    la t0, __trap_stack_top
+    csrw sscratch, t0
+    ld ra, 256(a0)
+    ld sp, 264(a0)
+    ld gp, 272(a0)
+    ld tp, 280(a0)
+    ld s0, 288(a0)
+    ld s1, 296(a0)
+    ld s2, 304(a0)
+    ld s3, 312(a0)
+    ld s4, 320(a0)
+    ld s5, 328(a0)
+    ld s6, 336(a0)
+    ld s7, 344(a0)
+    ld s8, 352(a0)
+    ld s9, 360(a0)
+    ld s10, 368(a0)
+    ld s11, 376(a0)
+    csrr a0, scause
+    csrsi sstatus, 2
+    ret
     "#
 );
+
+unsafe extern "C" {
+    fn run_user(context: *mut Context) -> u64;
+}
+
+/// Registros de un proceso (`x1`-`x31` y el contador) y, detrás, los que el
+/// kernel conserva mientras él corre.
+#[repr(C, align(16))]
+pub struct Context {
+    registers: [u64; 31],
+    pc: u64,
+    kernel: [u64; 16],
+}
+
+/// Posición en `registers` de `a0`.
+const A0: usize = 9;
+
+impl Context {
+    pub fn new(entry: u64, stack: u64, argument: u64) -> Self {
+        let mut registers = [0; 31];
+        registers[1] = stack;
+        registers[A0] = argument;
+        Self {
+            registers,
+            pc: entry,
+            kernel: [0; 16],
+        }
+    }
+
+    /// Ejecuta el proceso hasta que vuelva al kernel.
+    pub fn run(&mut self) -> Trap {
+        // SAFETY: el contexto tiene la forma que espera `run_user` y las
+        // tablas del proceso están activas.
+        let cause = unsafe { run_user(self) };
+        if cause == (1 << 63) | 5 {
+            tick();
+            return Trap::Timer;
+        }
+        // `ecall` desde modo usuario.
+        if cause == 8 {
+            self.pc += 4;
+            let r = &self.registers;
+            return Trap::Call {
+                number: r[A0 + 7],
+                arguments: [r[A0], r[A0 + 1], r[A0 + 2]],
+            };
+        }
+        let address: u64;
+        // SAFETY: registro de la excepción que acaba de ocurrir.
+        unsafe { asm!("csrr {}, stval", out(reg) address) };
+        Trap::Fault { address, cause }
+    }
+
+    pub fn set_result(&mut self, value: u64) {
+        self.registers[A0] = value;
+    }
+
+    /// Que repita la última llamada.
+    pub fn retry(&mut self) {
+        self.pc -= 4;
+    }
+}
+
+/// Cambia el espacio de direcciones.
+pub fn set_root(root: u64) {
+    // SAFETY: todas las raíces contienen las tablas del kernel.
+    unsafe { enable_paging(root) };
+}
+
+pub fn reboot() -> ! {
+    // SAFETY: el dispositivo de pruebas reinicia la máquina.
+    unsafe { (TEST_DEVICE as *mut u32).write_volatile(0x7777) };
+    loop {
+        // SAFETY: esperar no tiene efectos.
+        unsafe { asm!("wfi") };
+    }
+}
+
+fn tick() {
+    TICKS.store(TICKS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    arm(counter() + INTERVAL.load(Ordering::Relaxed));
+}
 
 static INTERVAL: AtomicU64 = AtomicU64::new(0);
 
@@ -208,9 +415,7 @@ extern "C" fn nano_trap() {
         asm!("csrr {}, sepc", out(reg) pc);
     }
     if cause == (1 << 63) | 5 {
-        TICKS.store(TICKS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-        arm(counter() + INTERVAL.load(Ordering::Relaxed));
-        return;
+        return tick();
     }
     if cause == 3 {
         BREAKPOINT_SEEN.store(true, Ordering::Relaxed);

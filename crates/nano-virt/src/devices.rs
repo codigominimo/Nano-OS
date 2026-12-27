@@ -2,15 +2,18 @@
 //! el kernel reparte aquí las direcciones de los dispositivos. La red y la
 //! aleatoriedad van enlazadas; el disco llega del repositorio.
 
-use crate::{Physical, arch, fail, println, repo, setup};
+use crate::{Physical, arch, fail, println, repo, screen, setup};
+use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_driver::Block;
 use nano_driver::virtio::{Bus, Part, Transport};
 use nano_driver::virtio_net;
+use nano_kernel::fat;
 use nano_kernel::fdt::PciHost;
 use nano_kernel::memory::FrameAllocator;
-use nano_kernel::net::Nic;
+use nano_kernel::net::{Nic, Service};
 use nano_kernel::netcfg::{self, Config};
 use nano_kernel::pci::{self, ConfigSpace};
 
@@ -186,6 +189,14 @@ fn check(platform: &mut Platform) {
     }
 }
 
+/// Lo que queda para los programas tras poner en marcha los dispositivos.
+#[derive(Default)]
+pub struct Started {
+    pub net: Option<Service>,
+    /// Nombre e imagen de los programas de los perfiles elegidos.
+    pub programs: Vec<(String, Vec<u8>)>,
+}
+
 /// Con la paginación activa: pone en marcha lo que reconozca y pide al
 /// repositorio los controladores de lo demás.
 pub fn start(
@@ -195,7 +206,7 @@ pub fn start(
     khz: u64,
     repository: &str,
     volume: Option<&[u8]>,
-) {
+) -> Started {
     let mut platform = Platform {
         ecam: Ecam(found.ecam),
         frames,
@@ -217,6 +228,14 @@ pub fn start(
                 Ok(_) => {}
                 Err(reason) => println!("NANO module.virtio-net=failed {reason}"),
             }
+        } else if device.vendor == 0x1AF4 && device.id == 0x1050 {
+            if let Err(reason) = screen::open_display(&mut platform, device) {
+                println!("NANO module.virtio-gpu=failed {reason}");
+            }
+        } else if device.vendor == 0x1AF4 && device.id == 0x1052 {
+            if let Err(reason) = screen::open_input(&mut platform, device) {
+                println!("NANO module.virtio-input=failed {reason}");
+            }
         } else if device.vendor == 0x1AF4 && matches!(device.id, 0x1005 | 0x1044) {
             if let Err(reason) = random(&mut platform, device) {
                 println!("NANO module.virtio-rng=failed {reason}");
@@ -225,19 +244,49 @@ pub fn start(
             others.push(device);
         }
     }
-    if repository.is_empty() {
-        println!("NANO repository=absent");
-        return;
-    }
-    let Some((mut card, config)) = link else {
-        println!("NANO repository=unreachable no network");
-        return;
+    let file = |name| volume.and_then(|v| fat::read(v, name));
+    let local = repo::Local {
+        catalog: file(b"CATALOG    "),
+        packages: file(b"PACKAGES   ").unwrap_or_default(),
     };
-    if let Err(reason) = repo::load(&mut platform, &mut card, config, repository, &others) {
-        println!("NANO repository=failed {reason}");
+    if local.catalog.is_none() {
+        if repository.is_empty() {
+            println!("NANO repository=absent");
+            return Started::default();
+        }
+        if link.is_none() {
+            println!("NANO repository=unreachable no network");
+            return Started::default();
+        }
     }
-    if let Some(volume) = volume {
-        setup::install(&mut platform, volume);
+    // Los perfiles que se eligieron al instalar.
+    let profiles = volume
+        .and_then(|v| fat::read(v, b"PROFILES   "))
+        .and_then(|text| core::str::from_utf8(text).ok())
+        .unwrap_or_default();
+    let selection: Vec<&str> = profiles.split_whitespace().collect();
+    let mut programs = Vec::new();
+    let online = link
+        .as_mut()
+        .filter(|_| !repository.is_empty())
+        .map(|(card, config)| repo::Online {
+            nic: card,
+            network: *config,
+            repository,
+        });
+    let connected = online.is_some();
+    match repo::load(&mut platform, local, online, &others, &selection) {
+        Ok(loaded) => {
+            programs = loaded.programs;
+            if let Some(volume) = volume {
+                setup::install(&mut platform, volume, &loaded.catalog, connected);
+            }
+        }
+        Err(reason) => println!("NANO repository=failed {reason}"),
     }
     check(&mut platform);
+    Started {
+        net: link.map(|(card, config)| Service::new(Box::new(card), config.ip)),
+        programs,
+    }
 }

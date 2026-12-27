@@ -55,37 +55,58 @@ impl Shell {
     }
 
     fn run(&mut self, out: &mut impl Write) -> Option<Command> {
-        let command = match self.line[..self.length].trim_ascii() {
-            b"memory" => Some(Command::Memory),
-            b"services" => Some(Command::Services),
-            b"reboot" => Some(Command::Reboot),
-            b"poweroff" => Some(Command::Poweroff),
-            b"exit" => Some(Command::Exit),
-            b"" => None,
-            b"help" => {
-                let _ = writeln!(
-                    out,
-                    "{}: help memory services reboot poweroff exit",
-                    tr!("commands", "órdenes")
-                );
-                None
-            }
-            _ => {
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    tr!(
-                        "unknown command; try help",
-                        "orden desconocida; prueba help"
-                    )
-                );
-                None
-            }
-        };
+        let command = parse(&self.line[..self.length], out);
         if command.is_none() {
             self.prompt(out);
         }
         command
+    }
+}
+
+/// La orden de `line`; lo que no necesita a la plataforma se responde aquí.
+pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
+    match line.trim_ascii() {
+        b"memory" => Some(Command::Memory),
+        b"services" => Some(Command::Services),
+        b"reboot" => Some(Command::Reboot),
+        b"poweroff" => Some(Command::Poweroff),
+        b"exit" => Some(Command::Exit),
+        b"" => None,
+        b"help" => {
+            let _ = writeln!(
+                out,
+                "{}: help memory services reboot poweroff exit",
+                tr!("commands", "órdenes")
+            );
+            None
+        }
+        _ => {
+            let _ = writeln!(
+                out,
+                "{}",
+                tr!(
+                    "unknown command; try help",
+                    "orden desconocida; prueba help"
+                )
+            );
+            None
+        }
+    }
+}
+
+/// Respuesta a una orden pedida por un programa; lo que no cabe se corta.
+pub struct Output<'a> {
+    pub buffer: &'a mut [u8],
+    pub length: usize,
+}
+
+impl Write for Output<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let room = &mut self.buffer[self.length..];
+        let taken = text.len().min(room.len());
+        room[..taken].copy_from_slice(&text.as_bytes()[..taken]);
+        self.length += taken;
+        Ok(())
     }
 }
 

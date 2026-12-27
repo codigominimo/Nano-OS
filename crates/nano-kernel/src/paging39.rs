@@ -143,6 +143,77 @@ pub fn map_at(
     Ok(())
 }
 
+/// Mapea la página física `physical` en `address` para el modo usuario, donde
+/// el kernel no puede ejecutarla.
+pub fn map_user(
+    tables: &mut impl Tables,
+    arch: Arch,
+    root: u64,
+    address: u64,
+    physical: u64,
+    kind: Kind,
+) -> Result<(), MapError> {
+    map_at(tables, arch, root, address, physical, PAGE, kind)?;
+    let (table, index, entry) = walk(tables, arch, root, address).ok_or(MapError::Address)?;
+    let entry = match arch {
+        Arch::Sv39 => entry | 1 << 4,
+        Arch::Aarch64 => {
+            const EL0: u64 = 1 << 6;
+            const NOT_GLOBAL: u64 = 1 << 11;
+            const PXN: u64 = 1 << 53;
+            const UXN: u64 = 1 << 54;
+            let entry = entry | EL0 | NOT_GLOBAL | PXN;
+            if kind == Kind::Code {
+                entry & !UXN
+            } else {
+                entry
+            }
+        }
+    };
+    tables.write(table, index, entry);
+    Ok(())
+}
+
+/// La entrada de página de `address`: tabla, índice y valor.
+fn walk(
+    tables: &mut impl Tables,
+    arch: Arch,
+    root: u64,
+    address: u64,
+) -> Option<(u64, usize, u64)> {
+    let mut table = root;
+    for level in [2, 1] {
+        let index = (address >> (12 + 9 * level)) as usize & 511;
+        let entry = tables.read(table, index);
+        if !arch.is_table(entry) {
+            return None;
+        }
+        table = arch.address(entry);
+    }
+    let index = (address >> 12) as usize & 511;
+    let entry = tables.read(table, index);
+    (entry != 0).then_some((table, index, entry))
+}
+
+/// Dirección física de `address` si el usuario puede leerla, y si puede
+/// escribirla.
+pub fn lookup_user(
+    tables: &mut impl Tables,
+    arch: Arch,
+    root: u64,
+    address: u64,
+) -> Option<(u64, bool)> {
+    if address >= 1 << 39 {
+        return None;
+    }
+    let (_, _, entry) = walk(tables, arch, root, address)?;
+    let (user, writable) = match arch {
+        Arch::Sv39 => (entry & 1 << 4 != 0, entry & 1 << 2 != 0),
+        Arch::Aarch64 => (entry & 1 << 6 != 0, entry & 1 << 7 == 0),
+    };
+    user.then(|| (arch.address(entry) + address % PAGE, writable))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +254,22 @@ mod tests {
             assert_eq!(inside, Err(MapError::Taken));
             let odd = map(&mut memory, arch, 0, at + 1, PAGE, Kind::Data);
             assert_eq!(odd, Err(MapError::Address));
+        }
+    }
+
+    #[test]
+    fn user_pages_are_told_apart() {
+        for arch in [Arch::Sv39, Arch::Aarch64] {
+            let mut memory = Memory(vec![[0; 512]]);
+            let user = 0x20_0000_1000;
+            map_user(&mut memory, arch, 0, user, 0x7000, Kind::Code).unwrap();
+            map_user(&mut memory, arch, 0, user + PAGE, 0x8000, Kind::Data).unwrap();
+            map(&mut memory, arch, 0, 0x8000_0000, PAGE, Kind::Data).unwrap();
+            let mut at = |address| lookup_user(&mut memory, arch, 0, address);
+            assert_eq!(at(user + 5), Some((0x7005, false)));
+            assert_eq!(at(user + PAGE), Some((0x8000, true)));
+            assert_eq!(at(0x8000_0000), None);
+            assert_eq!(at(user + 2 * PAGE), None);
         }
     }
 

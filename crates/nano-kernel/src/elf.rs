@@ -63,6 +63,11 @@ pub fn flatten(file: &[u8], machine: u16) -> Option<(u64, Vec<u8>)> {
     Some((base, memory))
 }
 
+/// Un ejecutable de dirección fija de `machine`: sus segmentos y entrada.
+pub fn executable(file: &[u8], machine: u16) -> Option<Image<'_>> {
+    parse_type(file, machine, 2)
+}
+
 /// `None` si no es un ELF64 reubicable de `machine`.
 pub fn parse(file: &[u8], machine: u16) -> Option<Image<'_>> {
     parse_type(file, machine, 3)
@@ -118,7 +123,8 @@ impl Image<'_> {
         })
     }
 
-    fn content(&self, segment: Segment) -> Option<&[u8]> {
+    /// Los bytes del archivo que van al principio de `segment`.
+    pub fn content(&self, segment: Segment) -> Option<&[u8]> {
         let from = usize::try_from(segment.file_offset).ok()?;
         let length = usize::try_from(segment.file_size.min(segment.size)).ok()?;
         self.file.get(from..from.checked_add(length)?)

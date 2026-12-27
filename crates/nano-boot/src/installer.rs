@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use nano_abi::tr;
-use nano_kernel::catalog::{Catalog, Item};
+use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::fat;
 use nano_kernel::install::{Disk, SECTOR};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
@@ -360,8 +360,15 @@ impl Installer<'_> {
     }
 
     /// Lleva un disco instalado a las versiones del repositorio y conserva lo
-    /// que se eligió. El kernel solo cambia si se puede volver atrás. `Ok(false)` si no había nada que hacer.
-    fn update(&mut self, catalog: &[u8], parsed: &Catalog) -> Result<bool, Failure> {
+    /// que se eligió. El kernel solo cambia si se puede volver atrás. Con
+    /// `change` se añaden o quitan perfiles y el kernel se conserva.
+    /// `Ok(false)` si no había nada que hacer.
+    fn update(
+        &mut self,
+        catalog: &[u8],
+        parsed: &Catalog,
+        change: Option<(bool, &[&str])>,
+    ) -> Result<bool, Failure> {
         let (disk, system) = packages::find_installed(self.disks)?;
         let question = format!(
             "{} {disk}. {}",
@@ -395,7 +402,13 @@ impl Installer<'_> {
                         let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
                         let chosen = core::str::from_utf8(file(packages::PROFILES))
                             .map_err(|_| Failure::UnknownProfile)?;
-                        let selection: Vec<&str> = chosen.split_whitespace().collect();
+                        let mut selection: Vec<&str> = chosen.split_whitespace().collect();
+                        if let Some((add, names)) = change {
+                            match catalog::change(chosen, add, names) {
+                                Some(after) => selection = after,
+                                None => return Ok(0),
+                            }
+                        }
                         if selection.is_empty() {
                             return Err(Failure::UnknownProfile);
                         }
@@ -421,7 +434,13 @@ impl Installer<'_> {
                             }
                         }
                         let had = packages::read_version(file(packages::KERNEL));
-                        let (version, kernel) = if trial {
+                        // El kernel instalado ha de entender los paquetes nuevos.
+                        if change.is_some()
+                            && packages::version_bytes(had) != packages::own_version()
+                        {
+                            return Err(Failure::NewerMedium);
+                        }
+                        let (version, kernel) = if trial && change.is_none() {
                             let size = self.download("/kernel.npk", published)?;
                             let (version, kernel) = packages::kernel(&published[..size])?;
                             if version < had {
@@ -431,7 +450,8 @@ impl Installer<'_> {
                         } else {
                             (had, efi)
                         };
-                        if bundle == file(packages::PACKAGES)
+                        if selection.join(" ") == chosen
+                            && bundle == file(packages::PACKAGES)
                             && kernel == efi
                             && version == had
                             && self.drivers == file(packages::DRIVERS)
@@ -465,7 +485,7 @@ impl Installer<'_> {
             say!(
                 self.console,
                 "{}",
-                tr!("Nothing to update.", "Nada que actualizar.")
+                tr!("Nothing to change.", "Nada que cambiar.")
             );
             say!(self.console, "NANO update=unchanged disk={disk}");
             return Ok(false);
@@ -478,7 +498,8 @@ impl Installer<'_> {
                 "Se probará en el siguiente arranque."
             )
         );
-        say!(self.console, "NANO update=ok disk={disk}");
+        let done = if change.is_some() { "change" } else { "update" };
+        say!(self.console, "NANO {done}=ok disk={disk}");
         Ok(true)
     }
 
@@ -529,13 +550,21 @@ impl Installer<'_> {
         self.list_disks();
         self.offer(&catalog);
         let line = self.ask(tr!(
-            "\nWhat to install (names separated by spaces, or update):",
-            "\nQué instalar (nombres separados por espacios, o actualizar):"
+            "\nWhat to install (names separated by spaces; or update, add NAMES, remove NAMES):",
+            "\nQué instalar (nombres separados por espacios; o actualizar, anadir NOMBRES, quitar NOMBRES):"
         ));
         if line.eq_ignore_ascii_case(tr!("update", "actualizar")) {
-            return self.update(&data, &catalog);
+            return self.update(&data, &catalog, None);
         }
-        let selection: Vec<&str> = line.split_whitespace().collect();
+        let mut selection: Vec<&str> = line.split_whitespace().collect();
+        let adds = |word: &str| word.eq_ignore_ascii_case(tr!("add", "anadir"));
+        let removes = |word: &str| word.eq_ignore_ascii_case(tr!("remove", "quitar"));
+        if let Some(&word) = selection.first()
+            && (adds(word) || removes(word))
+        {
+            selection.remove(0);
+            return self.update(&data, &catalog, Some((adds(word), &selection)));
+        }
         if selection.is_empty() {
             return Ok(false);
         }

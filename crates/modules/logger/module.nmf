@@ -2,5 +2,5 @@
 name = logger
 version = 0.1.0
 kind = service
-arch = x86_64
+arch = x86_64 aarch64 riscv64
 abi = 4

@@ -41,7 +41,7 @@ fn get(port: u16, path: &str) -> Result<String, String> {
     exchange().map_err(|e| format!("GET {path}: {e}"))
 }
 
-fn check_site(port: u16) -> Result<(), String> {
+pub fn check_site(port: u16) -> Result<(), String> {
     let big = "n".repeat(3000);
     // La página se repite: el servidor sigue tras cada conexión.
     for (path, status, body) in [

@@ -1,4 +1,4 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt|iso>`.
 
 mod ai_tests;
 mod gui_tests;
@@ -107,6 +107,29 @@ fn compile(package: &str, extra: &[&str], binary: &str) -> Result<Vec<u8>, Strin
 
 fn compile_program(name: &str) -> Result<Vec<u8>, String> {
     compile("nano-user", &["--bin", name], name)
+}
+
+/// Un programa como ELF para `aarch64` o `riscv64`.
+fn compile_elf_program(name: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let target = match arch {
+        "aarch64" => "aarch64-unknown-none-softfloat",
+        _ => "riscv64imac-unknown-none-elf",
+    };
+    cargo(&[
+        "rustc",
+        "--package",
+        "nano-user",
+        "--bin",
+        name,
+        "--release",
+        "--target",
+        target,
+    ])?;
+    let directory = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"));
+    let path = directory.join(target).join("release").join(name);
+    fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn build(name: &str, feature: Option<&str>, initrd: Initrd) -> Result<Artifacts, String> {
@@ -707,6 +730,41 @@ fn boot_disk() -> Result<(), String> {
     qemu::console(&extra)
 }
 
+/// Perfiles con ISO propia; `base` es la mínima, que descarga lo demás.
+const ISO_PROFILES: [&str; 4] = ["base", "core", "server", "desktop"];
+
+/// `cargo xtask iso <perfil>`: medios de instalación con los paquetes del
+/// perfil dentro, para las tres arquitecturas.
+fn isos(profile: &str) -> Result<(), String> {
+    if !ISO_PROFILES.contains(&profile) {
+        return Err(format!("uso: cargo xtask iso <{}>", ISO_PROFILES.join("|")));
+    }
+    let repository = setup_tests::host(REPOSITORY_PORT);
+    let (name, packages) = if profile == "base" {
+        ("nanoos-base".to_string(), None)
+    } else {
+        let programs = repo::programs(profile, nano_kernel::module::Arch::X86_64)?;
+        let programs: Vec<&str> = programs.to_vec();
+        (
+            format!("nanoos-{profile}-offline"),
+            Some(bundle(&programs)?),
+        )
+    };
+    println!(
+        "{}",
+        setup_tests::medium(&name, repository, packages)?.display()
+    );
+    for machine in ["arm64", "riscv64"] {
+        let medium = match profile {
+            "base" => None,
+            _ => Some(profile),
+        };
+        let path = virt::medium(machine, &setup_tests::host(REPOSITORY_PORT), medium)?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let task = env::args().nth(1).unwrap_or_default();
     let result = match task.as_str() {
@@ -731,6 +789,7 @@ fn main() -> ExitCode {
             installer(&selection.join(" ")).map(|iso| println!("{}", iso.display()))
         }
         "serve" => serve(),
+        "iso" => isos(&env::args().nth(2).unwrap_or_default()),
         "desktop" => desktop(),
         "ai" => ai(),
         "virt" => {
@@ -741,7 +800,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt>".into())
+            Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt|iso>".into())
         }
     };
     match result {

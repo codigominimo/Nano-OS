@@ -180,6 +180,25 @@ pub fn run() -> Result<(), String> {
     }
     println!("ok setup::update-does-nothing-when-current");
 
+    // Sin reinstalar: se añade un perfil, arranca con él y se quita.
+    let change = |command| {
+        [
+            ("What to install", command),
+            ("to continue:", "YES"),
+            ("press Enter to reboot", ""),
+        ]
+    };
+    let serial = converse(&online, &disk, true, &change("add desktop"), true)?;
+    contains(&serial, &["NANO change=ok disk=0"])?;
+    let serial = net_tests::serve(&disk, &["desktop ready", "logger http 200"])?;
+    contains(&serial, &["name=desktop"])?;
+    let serial = converse(&online, &disk, true, &change("remove desktop"), true)?;
+    contains(&serial, &["NANO change=ok disk=0"])?;
+    let serial = net_tests::serve(&disk, &["logger http 200", "NANO shell=ready"])?;
+    if serial.contains("name=desktop") {
+        return Err("el escritorio sigue instalado".into());
+    }
+    println!("ok setup::adds-and-removes-a-profile");
     repo::publish_newer(&directory, "httpd", Version(0, 1, 1))?;
     let newer = [
         ("What to install", "update"),
@@ -304,6 +323,25 @@ pub fn run() -> Result<(), String> {
     let serial = converse(&unknown, &blank, true, &without, false)?;
     contains(&serial, &["NANO install=failed Resolve("])?;
     println!("ok setup::reports-an-unknown-name");
+
+    let programs = repo::programs("server", nano_kernel::module::Arch::X86_64)?;
+    let server = medium(
+        "nanoos-server-offline",
+        host(port),
+        Some(bundle(&programs)?),
+    )?;
+    let alone = blank_disk("disk-setup-offline.img")?;
+    let serial = converse(&server, &alone, false, &answers("server"), true)?;
+    contains(&serial, &["NANO install=ok disk=0"])?;
+    let args = disk_args(&alone, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = qemu::answer(&extra, &[(PROMPT, "services"), (PROMPT, "exit")], TIMEOUT)?;
+    expect(
+        &run,
+        QEMU_SUCCESS,
+        &["name=httpd no network", "  1 logger", "NANO READY"],
+    )?;
+    println!("ok setup::installs-a-profile-offline");
 
     let packages = bundle(&["logger", "beacon"])?;
     let local = medium("nano-setup-local", host(port), Some(packages))?;

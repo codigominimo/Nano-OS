@@ -6,7 +6,7 @@ use crate::net_tests::free_port;
 use crate::setup_tests::{NETWORK, host, medium};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, png, qemu, repo, root};
 use nano_abi::input::Event;
-use nano_gui::{Desktop, ESCAPE, TITLE_HEIGHT, WINDOW_WIDTH};
+use nano_gui::{Desktop, ESCAPE, TITLE_HEIGHT, Window};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -162,6 +162,12 @@ impl Monitor {
         }
     }
 
+    fn click(&mut self, desktop: &mut Desktop, (x, y): (i32, i32)) -> Result<(), String> {
+        self.move_to(desktop, x, y, 0)?;
+        self.button(desktop, 1)?;
+        self.button(desktop, 0)
+    }
+
     /// Mueve el ratón en pasos que caben en un paquete PS/2.
     fn move_to(
         &mut self,
@@ -232,7 +238,7 @@ fn save(name: &str, image: &Image) -> Result<(), String> {
     fs::write(&path, png::encode(width, height, &half)).map_err(|e| e.to_string())
 }
 
-fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
+pub fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
     let mut monitor = Monitor::connect(port)?;
     monitor.absolute = absolute.map(Qmp::connect).transpose()?;
     let first = monitor.screen()?;
@@ -252,7 +258,7 @@ fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
     }
     monitor.shows(&desktop, "teclado")?;
 
-    let (x, y) = desktop.window.ok_or("sin ventana")?;
+    let (x, y) = desktop.window(Window::Notes).ok_or("sin ventana")?;
     monitor.move_to(&mut desktop, x + 50, y + TITLE_HEIGHT / 2, 0)?;
     monitor.shows(&desktop, "ratón")?;
     monitor.button(&mut desktop, 1)?;
@@ -260,15 +266,30 @@ fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
     monitor.button(&mut desktop, 0)?;
     save("desktop", &monitor.shows(&desktop, "arrastre")?)?;
 
-    let (x, y) = desktop.window.ok_or("sin ventana")?;
-    monitor.move_to(&mut desktop, x + WINDOW_WIDTH - 12, y + 12, 0)?;
-    monitor.button(&mut desktop, 1)?;
-    monitor.button(&mut desktop, 0)?;
-    if desktop.window.is_some() {
+    let close = desktop.close_button(Window::Notes).ok_or("sin ventana")?;
+    monitor.click(&mut desktop, close)?;
+    if desktop.window(Window::Notes).is_some() {
         return Err("el modelo no cerró la ventana".into());
     }
     monitor.shows(&desktop, "cierre")?;
 
+    // El lanzador abre el terminal, que contesta el kernel.
+    let button = desktop.launcher(Window::Terminal);
+    monitor.click(&mut desktop, button)?;
+    for key in ["h", "e", "l", "p", "ret"] {
+        monitor.command(&format!("sendkey {key}"))?;
+    }
+    for key in *b"help\n" {
+        desktop.handle(Event::Key(key));
+    }
+    let mut answer = String::new();
+    nano_kernel::shell::parse(b"help", &mut answer);
+    desktop.output(answer.as_bytes());
+    save("desktop-terminal", &monitor.shows(&desktop, "terminal")?)?;
+
+    let button = desktop.launcher(Window::Info);
+    monitor.click(&mut desktop, button)?;
+    monitor.shows(&desktop, "información")?;
     monitor.command("sendkey esc")?;
     desktop.handle(Event::Key(ESCAPE));
     // Al cerrarse el escritorio queda la consola, con el mismo teclado.

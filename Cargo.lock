@@ -736,6 +736,7 @@ dependencies = [
 name = "nano-driver"
 version = "0.1.0"
 dependencies = [
+ "nano-abi",
  "nano-kernel",
 ]
 
@@ -870,6 +871,7 @@ dependencies = [
  "ed25519-dalek",
  "nano-abi",
  "nano-driver",
+ "nano-gui",
  "nano-kernel",
 ]
 

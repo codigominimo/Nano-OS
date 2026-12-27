@@ -9,6 +9,8 @@ pub mod disk;
 pub mod scsi;
 pub mod virtio;
 pub mod virtio_blk;
+pub mod virtio_gpu;
+pub mod virtio_input;
 pub mod virtio_net;
 
 use core::ffi::c_void;

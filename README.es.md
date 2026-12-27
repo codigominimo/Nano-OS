@@ -13,8 +13,10 @@ Sistema operativo propio, minimalista y modular, escrito en Rust. No es una dist
 | Controladores del repositorio firmado | disco | disco |
 | Discos | virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID | virtio, SATA, NVMe, SD/eMMC, SCSI/SAS/RAID |
 | Red | virtio, Intel, Realtek, PCnet, vmxnet3, USB (CDC-ECM, RNDIS) | virtio |
-| Teclado, ratón y pantalla | PS/2, USB (con concentradores y tabletas), virtio, ratón de VMware, virtio-gpu | no |
-| Procesos, servidor HTTP, escritorio, IA | sí | no |
+| Teclado, ratón y pantalla | PS/2, USB (con concentradores y tabletas), virtio, ratón de VMware, virtio-gpu | virtio, virtio-gpu |
+| Procesos y servidor HTTP | sí | sí |
+| Escritorio | sí | sí |
+| IA | sí | no |
 
 El sistema está en inglés y con teclado estadounidense. `NANO_LANG=es` compila los instaladores y el escritorio en castellano (los diagnósticos siguen en inglés) y `NANO_KEYBOARD=es`, la distribución española (solo signos ASCII).
 

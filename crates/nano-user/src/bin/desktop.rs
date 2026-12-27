@@ -3,8 +3,9 @@
 #![no_main]
 
 use core::fmt::Write;
-use nano_gui::{Action, Desktop, Rect};
-use nano_user::{Line, Screen, display_open, input_wait, log, program, send};
+use nano_abi::OUTPUT_BYTES;
+use nano_gui::{Action, Desktop, Rect, Window};
+use nano_user::{Line, Screen, command, display_open, input_wait, log, program, send};
 
 program!(main);
 
@@ -14,6 +15,14 @@ fn draw(desktop: &Desktop, screen: &mut Screen, area: Rect) {
         for x in columns.clone() {
             screen.put(x as u32, y as u32, desktop.color(x, y));
         }
+    }
+}
+
+fn name(window: Window) -> &'static str {
+    match window {
+        Window::Terminal => "terminal",
+        Window::Notes => "notes",
+        Window::Info => "info",
     }
 }
 
@@ -42,17 +51,33 @@ fn main(_pid: u64) -> u64 {
         let mut line = Line::default();
         let _ = match action {
             Action::None => continue,
-            Action::Moved => {
-                let (x, y) = desktop.window.unwrap_or_default();
+            Action::Moved(window) => {
+                let (x, y) = desktop.window(window).unwrap_or_default();
                 write!(line, "window moved {x} {y}")
             }
+            Action::Opened(window) => write!(line, "window opened {}", name(window)),
             Action::Typed => write!(
                 line,
                 "text {}",
                 core::str::from_utf8(desktop.text()).unwrap_or_default()
             ),
-            Action::Closed => write!(line, "window closed"),
-            Action::Quit => {
+            Action::Closed(_) => write!(line, "window closed"),
+            Action::Command if desktop.command() != b"exit" => {
+                let typed = desktop.command();
+                let written = write!(
+                    line,
+                    "command {}",
+                    core::str::from_utf8(typed).unwrap_or_default()
+                );
+                let mut output = [0; OUTPUT_BYTES];
+                let dirty = match command(typed, &mut output) {
+                    Ok(length) => desktop.output(&output[..length]),
+                    Err(_) => desktop.output(b"not available"),
+                };
+                draw(&desktop, &mut screen, dirty);
+                written
+            }
+            Action::Command | Action::Quit => {
                 log("desktop closed");
                 return 0;
             }

@@ -1,0 +1,570 @@
+//! Programas en modo usuario en ARM64 y RISC-V. El kernel entra en uno con
+//! `Context::run`, que vuelve en cada llamada, interrupción o fallo; no hay
+//! interrupciones dentro del kernel. Las llamadas son las de `nano_abi`.
+
+use crate::arch::{self, Context};
+use crate::{Physical, Serial, TICKS, Trap, println, screen};
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+use core::sync::atomic::Ordering;
+use nano_abi::input::pack;
+use nano_abi::{
+    MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES, USER_BASE, USER_END, call, error,
+};
+use nano_kernel::elf;
+use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
+use nano_kernel::net::{PORT, Service};
+use nano_kernel::paging39::{self, Kind, Tables};
+use nano_kernel::process::{Scheduler, SendError, State};
+use nano_kernel::shell::{self, Command, Output, Shell};
+
+const STACK_PAGES: u64 = 8;
+/// Dónde ve un proceso la pantalla: lejos de su imagen y de su pila.
+const DISPLAY_BASE: u64 = USER_BASE + (256 << 20);
+/// Límite de memoria de la imagen de un programa.
+const MAX_IMAGE: u64 = 1 << 20;
+const LOG_BYTES: u64 = 128;
+/// Ticks de CPU que puede gastar un programa sin recibir trabajo.
+const TICK_BUDGET: u32 = 100;
+
+/// Tablas de un proceso: sus marcos se anotan para devolverlos.
+struct Owned<'a, 'b> {
+    frames: &'a mut FrameAllocator<'b>,
+    owned: &'a mut Vec<u64>,
+}
+
+impl Owned<'_, '_> {
+    fn frame(&mut self) -> Option<u64> {
+        let frame = self.frames.alloc()?;
+        // SAFETY: marco recién reservado y mapeado en identidad.
+        unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
+        self.owned.push(frame);
+        Some(frame)
+    }
+}
+
+impl Tables for Owned<'_, '_> {
+    fn read(&mut self, table: u64, index: usize) -> u64 {
+        Physical {
+            frames: &mut *self.frames,
+            count: 0,
+        }
+        .read(table, index)
+    }
+
+    fn write(&mut self, table: u64, index: usize, entry: u64) {
+        Physical {
+            frames: &mut *self.frames,
+            count: 0,
+        }
+        .write(table, index, entry);
+    }
+
+    fn alloc(&mut self) -> Option<u64> {
+        self.frame()
+    }
+}
+
+struct Process {
+    name: String,
+    root: u64,
+    frames: Vec<u64>,
+    context: Box<Context>,
+}
+
+/// Espacio de direcciones con la imagen y la pila.
+fn load(
+    frames: &mut FrameAllocator,
+    owned: &mut Vec<u64>,
+    kernel_root: u64,
+    pid: u64,
+    file: &[u8],
+) -> Result<(u64, Box<Context>), &'static str> {
+    let image = elf::executable(file, arch::ELF_MACHINE).ok_or("not a program for this machine")?;
+    let mut memory = Owned { frames, owned };
+    let root = memory.frame().ok_or("out of memory")?;
+    // Lo del kernel se comparte; el usuario va en una entrada libre.
+    for index in 0..512 {
+        let entry = memory.read(kernel_root, index);
+        memory.write(root, index, entry);
+    }
+    let map = |memory: &mut Owned, address: u64, kind: Kind| {
+        let frame = memory.frame().ok_or("out of memory")?;
+        paging39::map_user(memory, arch::PAGING, root, address, frame, kind)
+            .map_err(|_| "could not map")?;
+        Ok::<u64, &'static str>(frame)
+    };
+
+    for segment in image.segments() {
+        let start = segment.address.checked_sub(USER_BASE);
+        let end = start.and_then(|s| s.checked_add(segment.size));
+        if !segment.address.is_multiple_of(PAGE_SIZE)
+            || end.is_none_or(|end| end > MAX_IMAGE)
+            || (segment.write && segment.execute)
+        {
+            return Err("invalid segment");
+        }
+        let kind = match (segment.write, segment.execute) {
+            (true, _) => Kind::Data,
+            (false, true) => Kind::Code,
+            (false, false) => Kind::ReadOnly,
+        };
+        let data = image.content(segment).ok_or("segment outside the file")?;
+        for offset in (0..segment.size).step_by(PAGE_SIZE as usize) {
+            let frame = map(&mut memory, segment.address + offset, kind)?;
+            let chunk = data.get(offset as usize..).unwrap_or_default();
+            let chunk = &chunk[..chunk.len().min(PAGE_SIZE as usize)];
+            // SAFETY: el marco es propio y el trozo no pasa de una página.
+            unsafe {
+                core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame as *mut u8, chunk.len());
+            }
+            if segment.execute {
+                arch::sync_code(frame, PAGE_SIZE);
+            }
+        }
+    }
+    // La página bajo la pila queda sin mapear.
+    for page in 1..=STACK_PAGES {
+        map(&mut memory, USER_END - page * PAGE_SIZE, Kind::Data)?;
+    }
+    if !(USER_BASE..USER_BASE + MAX_IMAGE).contains(&image.entry) {
+        return Err("invalid entry point");
+    }
+    Ok((
+        root,
+        Box::new(Context::new(image.entry, USER_END - 16, pid)),
+    ))
+}
+
+/// Copia entre el kernel y el proceso comprobando cada página. Nunca usa la
+/// dirección del usuario.
+fn user_copy(
+    frames: &mut FrameAllocator,
+    root: u64,
+    address: u64,
+    buffer: &mut [u8],
+    write: bool,
+) -> bool {
+    let Some(end) = address.checked_add(buffer.len() as u64) else {
+        return false;
+    };
+    if address < USER_BASE || end > USER_END {
+        return false;
+    }
+    let mut tables = Physical { frames, count: 0 };
+    let mut done = 0;
+    while done < buffer.len() {
+        let at = address + done as u64;
+        let Some((physical, writable)) = paging39::lookup_user(&mut tables, arch::PAGING, root, at)
+        else {
+            return false;
+        };
+        if write && !writable {
+            return false;
+        }
+        let length = (buffer.len() - done).min((PAGE_SIZE - at % PAGE_SIZE) as usize);
+        let user = physical as *mut u8;
+        let kernel = buffer[done..done + length].as_mut_ptr();
+        // SAFETY: el marco es del proceso y está mapeado en identidad.
+        unsafe {
+            if write {
+                core::ptr::copy_nonoverlapping(kernel, user, length);
+            } else {
+                core::ptr::copy_nonoverlapping(user, kernel, length);
+            }
+        }
+        done += length;
+    }
+    true
+}
+
+/// Lo que hay que hacer con el proceso tras atender su llamada.
+enum Next {
+    Return(u64),
+    /// Que repita la llamada cuando despierte.
+    Wait,
+    Yield(u64),
+    End,
+}
+
+struct Runtime<'a, 'b> {
+    frames: &'a mut FrameAllocator<'b>,
+    processes: Vec<Process>,
+    scheduler: Scheduler,
+    net: Option<Service>,
+    /// El proceso que atiende la red.
+    listener: Option<usize>,
+    /// El proceso que tiene la pantalla.
+    viewer: Option<usize>,
+    khz: u64,
+}
+
+impl Runtime<'_, '_> {
+    fn poll(&mut self) {
+        if let Some(net) = &mut self.net {
+            net.poll(arch::counter() / self.khz / 10);
+            if net.request().is_some()
+                && let Some(pid) = self.listener
+            {
+                self.scheduler.wake(pid);
+            }
+        }
+        let viewer = self.viewer.filter(|&pid| self.alive(pid));
+        screen::poll(self.khz * 1000, viewer.is_some());
+        if let Some(pid) = viewer
+            && screen::has_events()
+        {
+            self.scheduler.wake(pid);
+        }
+    }
+
+    fn alive(&self, pid: usize) -> bool {
+        self.scheduler.state(pid) != Some(State::Finished)
+    }
+
+    /// Mapea la pantalla en el proceso, que pasa a ser su dueño.
+    fn open_display(&mut self, pid: usize) -> Option<screen::Display> {
+        let display = screen::display()?;
+        if self.viewer == Some(pid) {
+            return Some(display);
+        }
+        if self.viewer.is_some_and(|other| self.alive(other)) {
+            return None;
+        }
+        let bytes = u64::from(display.stride) * u64::from(display.height) * 4;
+        let process = &mut self.processes[pid - 1];
+        let mut memory = Owned {
+            frames: &mut *self.frames,
+            owned: &mut process.frames,
+        };
+        for offset in (0..bytes).step_by(PAGE_SIZE as usize) {
+            paging39::map_user(
+                &mut memory,
+                arch::PAGING,
+                process.root,
+                DISPLAY_BASE + offset,
+                display.base + offset,
+                Kind::Data,
+            )
+            .ok()?;
+        }
+        screen::unmirror();
+        self.viewer = Some(pid);
+        println!(
+            "NANO display={}x{} pid={pid}",
+            display.width, display.height
+        );
+        Some(display)
+    }
+
+    fn call(&mut self, pid: usize, number: u64, [first, second, third]: [u64; 3]) -> Next {
+        let root = self.processes[pid - 1].root;
+        let frames = &mut *self.frames;
+        let result = match number {
+            call::VERSION => nano_abi::VERSION,
+            call::EXIT => {
+                let name = &self.processes[pid - 1].name;
+                println!("NANO process.exit pid={pid} name={name} code={first}");
+                return Next::End;
+            }
+            call::LOG => {
+                let mut text = [0; LOG_BYTES as usize];
+                let text = &mut text[..second.min(LOG_BYTES) as usize];
+                if !user_copy(frames, root, first, text, false) {
+                    error::BAD_ADDRESS
+                } else {
+                    // Sin caracteres de control: no puede fingir líneas del kernel.
+                    let name = &self.processes[pid - 1].name;
+                    let _ = write!(Serial, "NANO process.log pid={pid} name={name} ");
+                    for &byte in text.iter() {
+                        let shown = (0x20..0x7F).contains(&byte);
+                        let _ = Serial.write_char(if shown { char::from(byte) } else { '?' });
+                    }
+                    let _ = Serial.write_char('\n');
+                    0
+                }
+            }
+            call::YIELD => return Next::Yield(0),
+            call::SEND => {
+                let mut data = [0; MESSAGE_BYTES];
+                if third > MESSAGE_BYTES as u64 {
+                    error::TOO_BIG
+                } else if third != 0
+                    && !user_copy(frames, root, second, &mut data[..third as usize], false)
+                {
+                    error::BAD_ADDRESS
+                } else {
+                    let to = usize::try_from(first).unwrap_or(0);
+                    match self.scheduler.send(pid, to, &data[..third as usize]) {
+                        Ok(()) => 0,
+                        Err(SendError::NoProcess) => error::NO_PROCESS,
+                        Err(SendError::TooBig) => error::TOO_BIG,
+                        Err(SendError::Full) => error::FULL,
+                    }
+                }
+            }
+            call::RECEIVE => {
+                // Se valida antes de sacar el mensaje, para no perderlo.
+                let mut current = [0; MESSAGE_BYTES];
+                if !user_copy(frames, root, first, &mut current, false)
+                    || !user_copy(frames, root, first, &mut current, true)
+                {
+                    error::BAD_ADDRESS
+                } else if let Some(mut message) = self.scheduler.receive(pid) {
+                    let data = &mut message.data[..message.length];
+                    user_copy(frames, root, first, data, true);
+                    ((message.from as u64) << 32) | message.length as u64
+                } else {
+                    return Next::Wait;
+                }
+            }
+            call::NET_RECEIVE => {
+                if self.net.is_none() || self.listener.is_some_and(|owner| owner != pid) {
+                    error::NO_NETWORK
+                } else {
+                    let mut buffer = [0; REQUEST_BYTES];
+                    let buffer = &mut buffer[..second.min(REQUEST_BYTES as u64) as usize];
+                    if !user_copy(frames, root, first, buffer, false)
+                        || !user_copy(frames, root, first, buffer, true)
+                    {
+                        error::BAD_ADDRESS
+                    } else {
+                        if self.listener.replace(pid).is_none() {
+                            println!("NANO net.listening port={PORT} pid={pid}");
+                        }
+                        if let Some(request) = self.net.as_ref().and_then(Service::request) {
+                            let length = request.len().min(buffer.len());
+                            buffer[..length].copy_from_slice(&request[..length]);
+                            user_copy(frames, root, first, &mut buffer[..length], true);
+                            self.scheduler.refill(pid);
+                            length as u64
+                        } else {
+                            self.scheduler.block(pid);
+                            return Next::Wait;
+                        }
+                    }
+                }
+            }
+            call::NET_REPLY => {
+                let mut response = [0; RESPONSE_BYTES];
+                match &mut self.net {
+                    Some(net) if self.listener == Some(pid) => {
+                        if second > RESPONSE_BYTES as u64 {
+                            error::TOO_BIG
+                        } else if !user_copy(
+                            frames,
+                            root,
+                            first,
+                            &mut response[..second as usize],
+                            false,
+                        ) {
+                            error::BAD_ADDRESS
+                        } else if net.reply(&response[..second as usize]) {
+                            0
+                        } else {
+                            error::NOT_CONNECTED
+                        }
+                    }
+                    _ => error::NO_NETWORK,
+                }
+            }
+            call::DISPLAY_OPEN => {
+                let mut info = [0; 16];
+                // Se valida el búfer antes de quedarse la pantalla.
+                if !user_copy(frames, root, first, &mut info, false)
+                    || !user_copy(frames, root, first, &mut info, true)
+                {
+                    error::BAD_ADDRESS
+                } else if let Some(d) = self.open_display(pid) {
+                    // Siempre azul, verde, rojo.
+                    let values = [d.width, d.height, d.stride, 1];
+                    for (out, value) in info.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                        *out = value.to_le_bytes();
+                    }
+                    user_copy(self.frames, root, first, &mut info, true);
+                    DISPLAY_BASE
+                } else {
+                    error::NO_DISPLAY
+                }
+            }
+            call::INPUT_WAIT => {
+                if self.viewer != Some(pid) {
+                    error::NO_DISPLAY
+                } else {
+                    self.poll();
+                    if let Some(event) = screen::event() {
+                        self.scheduler.refill(pid);
+                        pack(event)
+                    } else {
+                        self.scheduler.block(pid);
+                        return Next::Wait;
+                    }
+                }
+            }
+            call::COMMAND => {
+                let mut line = [0; 32];
+                let length = second.min(line.len() as u64) as usize;
+                let mut answer = [0; OUTPUT_BYTES];
+                if self.viewer != Some(pid) {
+                    error::NO_DISPLAY
+                } else if !user_copy(frames, root, first, &mut line[..length], false)
+                    || !user_copy(frames, root, third, &mut answer, false)
+                    || !user_copy(frames, root, third, &mut answer, true)
+                {
+                    error::BAD_ADDRESS
+                } else {
+                    answer = [0; OUTPUT_BYTES];
+                    let mut out = Output {
+                        buffer: &mut answer,
+                        length: 0,
+                    };
+                    if let Some(command) = shell::parse(&line[..length], &mut out) {
+                        self.execute(command, &mut out);
+                    }
+                    let written = out.length;
+                    user_copy(self.frames, root, third, &mut answer[..written], true);
+                    written as u64
+                }
+            }
+            call::MODEL_OPEN => error::NO_MODEL,
+            _ => error::NO_SUCH_CALL,
+        };
+        Next::Return(result)
+    }
+
+    fn step(&mut self, pid: usize, kernel_root: u64) {
+        let process = &mut self.processes[pid - 1];
+        arch::set_root(process.root);
+        let trap = process.context.run();
+        arch::set_root(kernel_root);
+        match trap {
+            Trap::Call { number, arguments } => match self.call(pid, number, arguments) {
+                Next::Return(value) | Next::Yield(value) => {
+                    self.processes[pid - 1].context.set_result(value);
+                }
+                Next::Wait => self.processes[pid - 1].context.retry(),
+                Next::End => self.scheduler.finish(pid),
+            },
+            Trap::Timer => {
+                self.poll();
+                if self.scheduler.tick(pid) > TICK_BUDGET {
+                    self.kill(pid, format_args!("reason=budget"));
+                }
+            }
+            Trap::Fault { address, cause } => {
+                self.kill(pid, format_args!("cause={cause:#x} address={address:#x}"))
+            }
+        }
+    }
+
+    fn kill(&mut self, pid: usize, reason: core::fmt::Arguments) {
+        let name = &self.processes[pid - 1].name;
+        println!("NANO process.killed pid={pid} name={name} {reason}");
+        self.scheduler.finish(pid);
+    }
+
+    fn execute(&mut self, command: Command, out: &mut impl Write) {
+        match command {
+            Command::Memory => {
+                let free = self.frames.free_bytes() / 1024;
+                let _ = writeln!(out, "NANO mem.free_kib={free}");
+            }
+            Command::Services => {
+                for pid in 1..=self.processes.len() {
+                    if self.scheduler.state(pid) != Some(State::Finished) {
+                        let _ = writeln!(out, "  {pid} {}", self.processes[pid - 1].name);
+                    }
+                }
+            }
+            Command::Reboot => arch::reboot(),
+            Command::Poweroff | Command::Exit => {}
+        }
+    }
+}
+
+/// Ejecuta `programs` y atiende la consola hasta que se pida terminar.
+pub fn run(
+    frames: &mut FrameAllocator,
+    kernel_root: u64,
+    programs: &[(String, Vec<u8>)],
+    net: Option<Service>,
+    frequency: u64,
+) {
+    let mut runtime = Runtime {
+        frames,
+        processes: Vec::new(),
+        scheduler: Scheduler::default(),
+        net,
+        listener: None,
+        viewer: None,
+        khz: (frequency / 1000).max(1),
+    };
+    for (name, image) in programs {
+        let pid = runtime.processes.len() + 1;
+        let mut owned = Vec::new();
+        match load(runtime.frames, &mut owned, kernel_root, pid as u64, image) {
+            Ok((root, context)) => {
+                runtime.scheduler.spawn();
+                runtime.processes.push(Process {
+                    name: name.clone(),
+                    root,
+                    frames: owned,
+                    context,
+                });
+                println!("NANO process.spawn pid={pid} name={name}");
+            }
+            Err(reason) => {
+                for frame in owned {
+                    let _ = runtime.frames.free(frame);
+                }
+                println!("NANO process.rejected name={name} {reason}");
+            }
+        }
+    }
+
+    // El temporizador reparte el procesador y despierta las esperas.
+    arch::timer_start(frequency / crate::HZ);
+    let mut shell = Shell::default();
+    let mut shown = false;
+    let mut seen = TICKS.load(Ordering::Relaxed);
+    loop {
+        if let Some(pid) = runtime.scheduler.schedule() {
+            runtime.step(pid, kernel_root);
+            continue;
+        }
+        runtime.poll();
+        let open = runtime.viewer.is_none_or(|pid| !runtime.alive(pid));
+        if open && !shown {
+            shown = true;
+            // El programa que tenía la pantalla ha terminado: se recupera.
+            if runtime.viewer.is_some() {
+                screen::mirror();
+            }
+            println!("NANO shell=ready");
+            shell.prompt(&mut Serial);
+        }
+        if open && let Some(byte) = screen::key() {
+            if let Some(command) = shell.feed(byte, &mut Serial) {
+                runtime.execute(command, &mut Serial);
+                if matches!(command, Command::Exit | Command::Poweroff) {
+                    break;
+                }
+                shell.prompt(&mut Serial);
+            }
+            continue;
+        }
+        // Dormir hasta el siguiente tick.
+        while TICKS.load(Ordering::Relaxed) == seen && !runtime.scheduler.any_ready() {
+            arch::idle();
+        }
+        seen = TICKS.load(Ordering::Relaxed);
+    }
+    arch::timer_stop();
+    for process in &runtime.processes {
+        for &frame in &process.frames {
+            let _ = runtime.frames.free(frame);
+        }
+    }
+}

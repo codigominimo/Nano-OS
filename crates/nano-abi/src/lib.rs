@@ -1,8 +1,10 @@
 //! Contrato entre el kernel y los programas de usuario. Solo números: no expone
 //! tipos de Rust.
 //!
-//! Llamada: `int 0x30` con el número en `rax` y argumentos en `rdi` y `rsi`; el
-//! resultado vuelve en `rax`. Los demás registros se conservan.
+//! Llamada en x86-64: `int 0x30` con el número en `rax`, argumentos en `rdi`,
+//! `rsi` y `rdx`, y el resultado en `rax`. En ARM64, `svc #0` con el número en
+//! `x8` y lo demás en `x0`-`x2`; en RISC-V, `ecall` con `a7` y `a0`-`a2`. Los
+//! demás registros se conservan.
 #![no_std]
 
 /// Los textos que ve el usuario salen en inglés; `NANO_LANG=es` compila en
@@ -20,8 +22,15 @@ macro_rules! tr {
 
 pub const VERSION: u64 = 4;
 /// Los programas se enlazan y cargan a partir de aquí (entrada 128 de la PML4).
+#[cfg(target_arch = "x86_64")]
 pub const USER_BASE: u64 = 0x4000_0000_0000;
+#[cfg(target_arch = "x86_64")]
 pub const USER_END: u64 = USER_BASE + (1 << 39);
+/// En ARM64 y RISC-V las direcciones tienen 39 bits.
+#[cfg(not(target_arch = "x86_64"))]
+pub const USER_BASE: u64 = 0x20_0000_0000;
+#[cfg(not(target_arch = "x86_64"))]
+pub const USER_END: u64 = USER_BASE + (1 << 30);
 /// Dónde aparece la pantalla en el proceso que la abre.
 pub const DISPLAY_BASE: u64 = USER_BASE + 0x1000_0000;
 
@@ -83,7 +92,14 @@ pub const RESPONSE_BYTES: usize = 4096;
 /// Tamaño máximo de un mensaje.
 pub const MESSAGE_BYTES: usize = 64;
 
+/// Lo que puede ocupar la respuesta a una orden.
+pub const OUTPUT_BYTES: usize = 256;
+
 pub mod call {
+    /// `rdi`, `rsi`: una orden de la consola; `rdx`: búfer de
+    /// [`super::OUTPUT_BYTES`] para la respuesta, cuya longitud devuelve. Solo
+    /// para quien tiene la pantalla.
+    pub const COMMAND: u64 = 11;
     /// `rdi`: dónde escribir la longitud (`u64`). Mapea el modelo, de solo
     /// lectura, y devuelve su dirección, [`super::MODEL_BASE`].
     pub const MODEL_OPEN: u64 = 10;

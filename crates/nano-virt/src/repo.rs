@@ -4,13 +4,14 @@
 
 use crate::devices::Platform;
 use crate::{Physical, arch, println};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::fmt::Write;
 use ed25519_dalek::{Signature, VerifyingKey};
 use nano_driver::virtio::Bus;
 use nano_driver::{Block, Entry, Host, OK, PciDevice, VERSION, Watchdog};
-use nano_kernel::catalog::{self, Item};
+use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::https;
 use nano_kernel::module::{Kind, Version};
 use nano_kernel::net::Nic;
@@ -254,33 +255,86 @@ fn run(
     Ok(active)
 }
 
-/// Pide el catálogo y carga los controladores que necesitan `devices`.
+pub struct Loaded {
+    pub catalog: Catalog,
+    pub programs: Vec<(String, Vec<u8>)>,
+}
+
+/// Lo que trae el propio volumen: un medio o un sistema sin conexión.
+#[derive(Clone, Copy, Default)]
+pub struct Local<'a> {
+    pub catalog: Option<&'a [u8]>,
+    pub packages: &'a [u8],
+}
+
+/// Cómo llegar al repositorio.
+pub struct Online<'a> {
+    pub nic: &'a mut dyn Nic,
+    pub network: Config,
+    pub repository: &'a str,
+}
+
+/// De dónde salen el catálogo y los paquetes: primero el volumen.
+struct Source<'a> {
+    local: Local<'a>,
+    client: Option<Client<'a>>,
+}
+
+impl Source<'_> {
+    fn catalog(&mut self) -> Result<&[u8], &'static str> {
+        match (self.local.catalog, &mut self.client) {
+            (Some(data), _) => Ok(data),
+            (None, Some(client)) => client.download("/catalog"),
+            (None, None) => Err("no catalog"),
+        }
+    }
+
+    /// El paquete y de dónde viene.
+    fn package(&mut self, name: &str, code: u16) -> Result<(&[u8], &'static str), &'static str> {
+        if let Some(data) = package::find(self.local.packages, name, code) {
+            return Ok((data, "medium"));
+        }
+        let client = self.client.as_mut().ok_or("not on this volume")?;
+        let mut path = String::new();
+        let _ = write!(path, "/{name}.{}.npk", arch::NAME);
+        Ok((client.download(&path)?, "repository"))
+    }
+}
+
+/// Pide el catálogo, carga los controladores que necesitan `devices` y trae
+/// los programas de `selection`.
 pub fn load(
     platform: &mut Platform,
-    nic: &mut dyn Nic,
-    network: Config,
-    repository: &str,
+    local: Local,
+    online: Option<Online>,
     devices: &[pci::Device],
-) -> Result<(), &'static str> {
-    let (server, port) = endpoint(repository).ok_or("invalid repository address")?;
-    let frames = platform
-        .frames
-        .alloc_contiguous(MAX_BYTES / PAGE as usize)
-        .ok_or("out of memory to download")?;
-    let mut client = Client {
-        nic,
-        to: Endpoint {
-            network,
-            server,
-            port,
-        },
-        port: 49152 + (arch::counter() as u16 % 8000),
-        // SAFETY: marcos contiguos propios, mapeados en identidad.
-        buffer: unsafe { core::slice::from_raw_parts_mut(frames as *mut u8, MAX_BYTES) },
-        khz: platform.tsc_khz().max(1),
+    selection: &[&str],
+) -> Result<Loaded, &'static str> {
+    let client = match online {
+        None => None,
+        Some(online) => {
+            let (server, port) = endpoint(online.repository).ok_or("invalid repository address")?;
+            let frames = platform
+                .frames
+                .alloc_contiguous(MAX_BYTES / PAGE as usize)
+                .ok_or("out of memory to download")?;
+            Some(Client {
+                nic: online.nic,
+                to: Endpoint {
+                    network: online.network,
+                    server,
+                    port,
+                },
+                port: 49152 + (arch::counter() as u16 % 8000),
+                // SAFETY: marcos contiguos propios, mapeados en identidad.
+                buffer: unsafe { core::slice::from_raw_parts_mut(frames as *mut u8, MAX_BYTES) },
+                khz: platform.tsc_khz().max(1),
+            })
+        }
     };
+    let mut source = Source { local, client };
 
-    let data = client.download("/catalog")?;
+    let data = source.catalog()?;
     let (text, signature) = catalog::split_signed(data).ok_or("invalid catalog")?;
     if !signed(text, signature) {
         return Err("catalog with an invalid signature");
@@ -290,7 +344,7 @@ pub fn load(
     let catalog = catalog::parse(text).map_err(|_| "invalid catalog")?;
     let plan = catalog
         .plan(
-            &[],
+            selection,
             devices,
             arch::MODULE_ARCH,
             nano_abi::VERSION as u16,
@@ -302,26 +356,55 @@ pub fn load(
         .filter(|i: &&&Item| i.manifest.kind == Kind::Driver && !i.builtin)
         .map(|i| (i.manifest.name, i.manifest.version))
         .collect();
+    let programs: Vec<(&str, Version)> = plan
+        .iter()
+        .filter(|i| i.manifest.kind != Kind::Driver && !i.builtin)
+        .map(|i| (i.manifest.name, i.manifest.version))
+        .collect();
 
     let mut base = BASE;
     for (name, version) in wanted {
-        let mut path = alloc::string::String::new();
-        let _ = write!(path, "/{name}.{}.npk", arch::NAME);
+        let mut origin = "";
         // Uno que falle no impide cargar los demás.
-        let result = client.download(&path).and_then(|data| {
-            let found = package::driver(data, arch::DRIVER_PACKAGE, signed)
-                .map_err(|_| "paquete rechazado")?;
-            if found.name != name || found.version != version {
-                return Err("the package is not the one in the catalog");
-            }
-            let (entry, next) = place(platform, found.data, base)?;
-            base = next;
-            run(platform, entry, devices)
-        });
+        let result = source
+            .package(name, arch::DRIVER_PACKAGE)
+            .and_then(|(data, from)| {
+                origin = from;
+                let found = package::driver(data, arch::DRIVER_PACKAGE, signed)
+                    .map_err(|_| "paquete rechazado")?;
+                if found.name != name || found.version != version {
+                    return Err("the package is not the one in the catalog");
+                }
+                let (entry, next) = place(platform, found.data, base)?;
+                base = next;
+                run(platform, entry, devices)
+            });
         match result {
-            Ok(active) => println!("NANO module.{name}=active devices={active} source=repository"),
+            Ok(active) => {
+                println!("NANO module.{name}=active devices={active} source={origin}")
+            }
             Err(reason) => println!("NANO module.{name}=failed {reason}"),
         }
     }
-    Ok(())
+    let mut loaded = Vec::new();
+    for (name, version) in programs {
+        let result = source
+            .package(name, arch::PROGRAM_PACKAGE)
+            .and_then(|(data, _)| {
+                let found = package::driver(data, arch::PROGRAM_PACKAGE, signed)
+                    .map_err(|_| "rejected package")?;
+                if found.name != name || found.version != version {
+                    return Err("the package is not the one in the catalog");
+                }
+                Ok(found.data.to_vec())
+            });
+        match result {
+            Ok(image) => loaded.push((String::from(name), image)),
+            Err(reason) => println!("NANO package.rejected name={name} {reason}"),
+        }
+    }
+    Ok(Loaded {
+        catalog,
+        programs: loaded,
+    })
 }

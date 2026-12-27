@@ -1,7 +1,7 @@
 //! `virt` de AArch64: EL1, PL011, GICv2, temporizador genérico y salida por
 //! semihosting.
 
-use crate::{BREAKPOINT_SEEN, Fault, TICKS};
+use crate::{BREAKPOINT_SEEN, Fault, TICKS, Trap};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, Ordering};
 use nano_kernel::paging39::Arch;
@@ -13,6 +13,7 @@ pub const ELF_MACHINE: u16 = nano_kernel::elf::AARCH64;
 /// Nombre corto y largo del ejecutable de arranque.
 pub const BOOT_FILE: (&[u8; 11], Option<&str>) = (b"BOOTAA64EFI", None);
 pub const DRIVER_PACKAGE: u16 = nano_kernel::package::ARCH_AARCH64_DRIVER;
+pub const PROGRAM_PACKAGE: u16 = nano_kernel::package::ARCH_AARCH64;
 
 /// Hace visible a la búsqueda de instrucciones el código recién escrito.
 pub fn sync_code(start: u64, length: u64) {
@@ -64,9 +65,95 @@ _start:
 vectors:
     vector 0
     vector 1
-    .rept 14
+    .rept 6
     vector 2
     .endr
+    // Desde modo usuario, `SP_EL1` apunta al contexto del proceso.
+    .balign 0x80
+    stp x0, x1, [sp]
+    mov x0, #0
+    b user_exit
+    .balign 0x80
+    stp x0, x1, [sp]
+    mov x0, #1
+    b user_exit
+    .rept 6
+    vector 2
+    .endr
+
+// run_user(contexto) -> clase: 0 excepción, 1 interrupción.
+    .global run_user
+run_user:
+    msr daifset, #2
+    add x1, x0, #272
+    stp x19, x20, [x1]
+    stp x21, x22, [x1, #16]
+    stp x23, x24, [x1, #32]
+    stp x25, x26, [x1, #48]
+    stp x27, x28, [x1, #64]
+    stp x29, x30, [x1, #80]
+    mov x2, sp
+    str x2, [x1, #96]
+    msr spsel, #1
+    mov sp, x0
+    ldp x2, x3, [sp, #248]
+    msr sp_el0, x2
+    msr elr_el1, x3
+    ldr x2, [sp, #264]
+    msr spsr_el1, x2
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x8, x9, [sp, #64]
+    ldp x10, x11, [sp, #80]
+    ldp x12, x13, [sp, #96]
+    ldp x14, x15, [sp, #112]
+    ldp x16, x17, [sp, #128]
+    ldp x18, x19, [sp, #144]
+    ldp x20, x21, [sp, #160]
+    ldp x22, x23, [sp, #176]
+    ldp x24, x25, [sp, #192]
+    ldp x26, x27, [sp, #208]
+    ldp x28, x29, [sp, #224]
+    ldr x30, [sp, #240]
+    ldp x0, x1, [sp]
+    eret
+
+user_exit:
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x8, x9, [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    stp x16, x17, [sp, #128]
+    stp x18, x19, [sp, #144]
+    stp x20, x21, [sp, #160]
+    stp x22, x23, [sp, #176]
+    stp x24, x25, [sp, #192]
+    stp x26, x27, [sp, #208]
+    stp x28, x29, [sp, #224]
+    str x30, [sp, #240]
+    mrs x2, sp_el0
+    mrs x3, elr_el1
+    stp x2, x3, [sp, #248]
+    mrs x2, spsr_el1
+    str x2, [sp, #264]
+    add x1, sp, #272
+    ldr x2, =__trap_stack_top
+    mov sp, x2
+    msr spsel, #0
+    ldp x19, x20, [x1]
+    ldp x21, x22, [x1, #16]
+    ldp x23, x24, [x1, #32]
+    ldp x25, x26, [x1, #48]
+    ldp x27, x28, [x1, #64]
+    ldp x29, x30, [x1, #80]
+    ldr x2, [x1, #96]
+    mov sp, x2
+    msr daifclr, #2
+    ret
 
 trap_common:
     stp x2, x3, [sp, #16]
@@ -93,6 +180,100 @@ trap_common:
     eret
     "#
 );
+
+unsafe extern "C" {
+    fn run_user(context: *mut Context) -> u64;
+}
+
+/// Registros de un proceso (`x0`-`x30`, pila, contador y estado) y, detrás,
+/// los que el kernel conserva mientras él corre.
+#[repr(C, align(16))]
+pub struct Context {
+    registers: [u64; 31],
+    stack: u64,
+    pc: u64,
+    state: u64,
+    kernel: [u64; 14],
+}
+
+impl Context {
+    pub fn new(entry: u64, stack: u64, argument: u64) -> Self {
+        let mut registers = [0; 31];
+        registers[0] = argument;
+        Self {
+            registers,
+            stack,
+            pc: entry,
+            // EL0 con las interrupciones abiertas.
+            state: 0,
+            kernel: [0; 14],
+        }
+    }
+
+    /// Ejecuta el proceso hasta que vuelva al kernel.
+    pub fn run(&mut self) -> Trap {
+        // SAFETY: el contexto tiene la forma que espera `run_user` y las
+        // tablas del proceso están activas.
+        if unsafe { run_user(self) } == 1 {
+            interrupt();
+            return Trap::Timer;
+        }
+        let (syndrome, address): (u64, u64);
+        // SAFETY: registros de la excepción que acaba de ocurrir.
+        unsafe {
+            asm!("mrs {}, esr_el1", out(reg) syndrome);
+            asm!("mrs {}, far_el1", out(reg) address);
+        }
+        match syndrome >> 26 {
+            // `svc`: `pc` ya apunta a la instrucción siguiente.
+            0x15 => Trap::Call {
+                number: self.registers[8],
+                arguments: [self.registers[0], self.registers[1], self.registers[2]],
+            },
+            0x20 | 0x24 => Trap::Fault {
+                address,
+                cause: syndrome,
+            },
+            _ => Trap::Fault {
+                address: self.pc,
+                cause: syndrome,
+            },
+        }
+    }
+
+    pub fn set_result(&mut self, value: u64) {
+        self.registers[0] = value;
+    }
+
+    /// Que repita la última llamada.
+    pub fn retry(&mut self) {
+        self.pc -= 4;
+    }
+}
+
+/// Cambia el espacio de direcciones.
+pub fn set_root(root: u64) {
+    // SAFETY: todas las raíces contienen las tablas del kernel.
+    unsafe {
+        asm!("dsb ish", "msr ttbr0_el1, {}", "isb", "tlbi vmalle1", "dsb ish", "isb", in(reg) root);
+    }
+}
+
+pub fn reboot() -> ! {
+    // PSCI SYSTEM_RESET; en las máquinas `virt` sin EL2 propio va por `hvc`.
+    // SAFETY: el firmware reinicia la máquina.
+    unsafe { asm!("hvc #0", in("x0") 0x8400_0009_u64, options(noreturn)) };
+}
+
+/// Atiende la interrupción pendiente.
+fn interrupt() {
+    let id = read32(GICC + 0x0C);
+    if id & 0x3FF == TIMER_IRQ {
+        TICKS.store(TICKS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        arm(INTERVAL.load(Ordering::Relaxed));
+    }
+    write32(GICC + 0x10, id);
+}
 
 static INTERVAL: AtomicU64 = AtomicU64::new(0);
 
@@ -243,13 +424,7 @@ pub unsafe fn store(address: u64) {
 #[unsafe(no_mangle)]
 extern "C" fn nano_trap(kind: u64) {
     if kind == 1 {
-        let id = read32(GICC + 0x0C);
-        if id & 0x3FF == TIMER_IRQ {
-            TICKS.store(TICKS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-            arm(INTERVAL.load(Ordering::Relaxed));
-        }
-        write32(GICC + 0x10, id);
-        return;
+        return interrupt();
     }
     let (syndrome, address, pc): (u64, u64, u64);
     // SAFETY: registros de la excepción en curso.

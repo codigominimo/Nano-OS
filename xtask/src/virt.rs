@@ -1,6 +1,9 @@
 //! ARM64 y RISC-V en las máquinas `virt`: la misma batería básica en ambas.
 
-use crate::{QEMU_FAILURE, QEMU_SUCCESS, TIMEOUT, cargo, cargo_env, expect, pe, qemu, repo, root};
+use crate::gui_tests::drive;
+use crate::net_tests::{check_site, free_port, net_args};
+use crate::{QEMU_FAILURE, QEMU_SUCCESS, cargo, cargo_env, expect, pe, qemu, repo, root};
+use nano_kernel::module::Arch;
 use nano_kernel::{elf, fat};
 use std::env;
 use std::fs;
@@ -35,6 +38,9 @@ pub const MACHINES: [Machine; 2] = [
         args: &["-machine", "virt", "-bios", "default"],
     },
 ];
+
+/// Emulado sin aceleración y con varias descargas cifradas: más margen.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(360);
 
 fn build(machine: &Machine, feature: Option<&str>) -> Result<PathBuf, String> {
     let mut args = vec![
@@ -97,16 +103,46 @@ fn uefi_disk(machine: &Machine, files: &[fat::File]) -> Result<PathBuf, String> 
 /// El disco de instalación de `machine`: arranca por UEFI e instala en el primer
 /// disco vacío usando el repositorio de `repository` (dirección:puerto).
 fn setup_disk(machine: &Machine, repository: &str) -> Result<PathBuf, String> {
+    offline_disk(machine, repository, None)
+}
+
+/// El medio de instalación; con `profile`, lleva lo necesario para no descargar.
+fn offline_disk(
+    machine: &Machine,
+    repository: &str,
+    profile: Option<&str>,
+) -> Result<PathBuf, String> {
     let address = format!("{repository}\n");
-    let disk = uefi_disk(
-        machine,
-        &[(b"REPO       ", address.as_bytes()), (b"INSTALL    ", b"1")],
-    )?;
-    let out = root().join(format!("build/nano-setup-{}.img", machine.name));
+    let carried = match profile {
+        Some(profile) => {
+            let (arch, suffix) = match machine.name {
+                "arm64" => (Arch::Aarch64, "aarch64"),
+                _ => (Arch::Riscv64, "riscv64"),
+            };
+            Some(repo::carried(profile, arch, suffix)?)
+        }
+        None => None,
+    };
+    let mut files: Vec<fat::File> =
+        vec![(b"REPO       ", address.as_bytes()), (b"INSTALL    ", b"1")];
+    if let Some((catalog, packages)) = &carried {
+        files.push((b"CATALOG    ", catalog));
+        files.push((b"PACKAGES   ", packages));
+    }
+    let disk = uefi_disk(machine, &files)?;
+    let name = profile.map_or_else(
+        || format!("nano-setup-{}.img", machine.name),
+        |p| format!("nanoos-{p}-offline-{}.img", machine.name),
+    );
+    let out = root().join("build").join(name);
     fs::copy(&disk, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(out)
 }
 
+/// El medio de `name` para `cargo xtask iso`.
+pub fn medium(name: &str, repository: &str, profile: Option<&str>) -> Result<PathBuf, String> {
+    offline_disk(find(name)?, repository, profile)
+}
 /// `cargo xtask virt <arm64|riscv64> media a.b.c.d:puerto`.
 pub fn media(name: &str, repository: &str) -> Result<(), String> {
     let machine = find(name)?;
@@ -136,7 +172,88 @@ fn uefi_run(
         "arm64" => ["edk2-aarch64-code.fd", "edk2-arm-vars.fd"],
         _ => ["edk2-riscv-code.fd", "edk2-riscv-vars.fd"],
     };
-    qemu::firmware(machine.qemu, &args, code, steps, TIMEOUT)
+    qemu::firmware(machine.qemu, &args, code, steps, SLOW)
+}
+
+/// Instala el perfil de escritorio en un disco vacío, arranca de él y lo maneja
+/// con el teclado y la tableta virtio: las capturas han de ser las del modelo.
+fn uefi_desktop(
+    machine: &Machine,
+    source: &Path,
+    disks: &[&str],
+    target: &Path,
+    network: &[&str],
+) -> Result<(), String> {
+    fs::write(target, vec![0; 16 << 20]).map_err(|e| e.to_string())?;
+    let steps = [
+        ("What to install", "desktop"),
+        ("Target disk", "2"),
+        ("Type YES to continue:", "YES"),
+    ];
+    let run = uefi_run(machine, source, disks, &steps)?;
+    expect(&run, QEMU_SUCCESS, &["NANO install=ok disk=2"])
+        .map_err(|e| format!("{} instalar: {e}", machine.name))?;
+
+    let (monitor, qmp) = (free_port()?, free_port()?);
+    let consoles = [monitor, qmp].map(|p| format!("tcp:127.0.0.1:{p},server,nowait"));
+    let extra = [
+        "-monitor",
+        &consoles[0],
+        "-qmp",
+        &consoles[1],
+        "-device",
+        "virtio-gpu-pci",
+        "-device",
+        "virtio-keyboard-pci",
+        "-device",
+        "virtio-tablet-pci",
+    ];
+    uefi_serve(
+        machine,
+        target,
+        &extra,
+        "desktop ready",
+        &["desktop closed", "NANO shell=ready", "NANO READY"],
+        |_| drive(monitor, Some(qmp)),
+    )
+    .map_err(|e| format!("{} escritorio: {e}", machine.name))?;
+
+    let run = uefi_run(machine, target, network, &[("nano> ", "exit")])?;
+    expect(&run, QEMU_SUCCESS, &["no screen", "NANO shell=ready"])
+        .map_err(|e| format!("{} sin pantalla: {e}", machine.name))?;
+    Ok(())
+}
+
+/// Arranca de `disk` con red y los dispositivos `extra`; cuando aparece
+/// `ready`, `client` actúa desde fuera. Devuelve la consola.
+fn uefi_serve(
+    machine: &Machine,
+    disk: &Path,
+    extra: &[&str],
+    ready: &str,
+    wanted: &[&str],
+    client: impl FnOnce(u16) -> Result<(), String>,
+) -> Result<String, String> {
+    let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
+    let port = free_port()?;
+    let network = net_args(port);
+    let mut args = machine.args.to_vec();
+    args[1] = "virt,acpi=off";
+    args.extend(["-drive", &drive]);
+    args.extend(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
+    args.extend(["-device", "virtio-rng-pci"]);
+    args.extend(network.iter().map(String::as_str));
+    args.extend(extra);
+    // Con `restrict` no se llega al repositorio del anfitrión.
+    let open: Vec<String> = args.iter().map(|a| a.replace("restrict=on,", "")).collect();
+    let args: Vec<&str> = open.iter().map(String::as_str).collect();
+    let code = match machine.name {
+        "arm64" => ["edk2-aarch64-code.fd", "edk2-arm-vars.fd"],
+        _ => ["edk2-riscv-code.fd", "edk2-riscv-vars.fd"],
+    };
+    qemu::firmware_serve(machine.qemu, &args, code, ready, wanted, SLOW, || {
+        client(port)
+    })
 }
 
 /// Desde un disco de arranque con la marca de instalar, escribe otro vacío y
@@ -178,11 +295,15 @@ fn installs(machine: &Machine) -> Result<(), String> {
         "virtio-blk-pci,drive=d0",
     ];
     let blank = [&disks[..], &network].concat();
+    const WHAT: &str = "What to install";
     const DISK: &str = "Target disk";
     const CONFIRM: &str = "Type YES to continue:";
     let empty = vec![0; 16 << 20];
     // Elegir el disco con datos o no confirmar no escribe en ninguno.
-    for steps in [&[(DISK, "1")][..], &[(DISK, "2"), (CONFIRM, "no")]] {
+    for steps in [
+        &[(WHAT, "server"), (DISK, "1")][..],
+        &[(WHAT, "server"), (DISK, "2"), (CONFIRM, "no")],
+    ] {
         let run = uefi_run(machine, &source, &blank, steps)?;
         expect(
             &run,
@@ -196,7 +317,17 @@ fn installs(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::writes-nothing-without-confirmation", machine.name);
 
-    let run = uefi_run(machine, &source, &blank, &[(DISK, "2"), (CONFIRM, "YES")])?;
+    // Lo que aún no existe para esta máquina no se ofrece a medias.
+    let run = uefi_run(machine, &source, &blank, &[(WHAT, "ai")])?;
+    expect(
+        &run,
+        QEMU_SUCCESS,
+        &["NANO install=failed profile not available"],
+    )
+    .map_err(|e| format!("{} perfil: {e}", machine.name))?;
+
+    let steps = [(WHAT, "server"), (DISK, "2"), (CONFIRM, "YES")];
+    let run = uefi_run(machine, &source, &blank, &steps)?;
     for wanted in [
         "NANO install.skipped disk=1 NotEmpty",
         "NANO install=ok disk=2",
@@ -209,7 +340,11 @@ fn installs(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::installs-to-empty-disk", machine.name);
 
-    let typed = [("nano> ", "memory"), ("nano> ", "exit")];
+    let typed = [
+        ("nano> ", "services"),
+        ("nano> ", "memory"),
+        ("nano> ", "exit"),
+    ];
     let run = uefi_run(machine, &target, &network, &typed)?;
     expect(
         &run,
@@ -217,6 +352,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
         &[
             "NANO module.virtio-blk=active devices=1 source=repository",
             "NANO shell=ready",
+            "  2 httpd",
             "NANO mem.free_kib=",
             "NANO READY",
         ],
@@ -226,6 +362,49 @@ fn installs(machine: &Machine) -> Result<(), String> {
         return Err(format!("{}: lo instalado vuelve a instalar", machine.name));
     }
     println!("ok {}::boots-from-installed-disk", machine.name);
+
+    uefi_serve(
+        machine,
+        &target,
+        &[],
+        "NANO net.listening",
+        &["logger http 200", "logger http 404"],
+        check_site,
+    )
+    .map_err(|e| format!("{} server: {e}", machine.name))?;
+    println!("ok {}::serves-http", machine.name);
+
+    // Sobre lo instalado: se añade el escritorio y se quita el servidor.
+    for (command, services) in [("add desktop", "httpd"), ("remove server", "desktop")] {
+        let steps = [(WHAT, command), (CONFIRM, "YES")];
+        let run = uefi_run(machine, &source, &blank, &steps)?;
+        expect(&run, QEMU_SUCCESS, &["NANO change=ok", "NANO READY"])
+            .map_err(|e| format!("{} {command}: {e}", machine.name))?;
+        let run = uefi_run(machine, &target, &network, &[("nano> ", "exit")])?;
+        expect(&run, QEMU_SUCCESS, &[services, "NANO shell=ready"])
+            .map_err(|e| format!("{} tras {command}: {e}", machine.name))?;
+    }
+    println!("ok {}::adds-and-removes-a-profile", machine.name);
+
+    // Medio sin conexión: instala y arranca sin tarjeta de red.
+    let offline = offline_disk(machine, "10.0.2.2:1", Some("server"))?;
+    let steps = [(WHAT, "server"), (DISK, "2"), (CONFIRM, "YES")];
+    fs::write(&target, &empty).map_err(|e| e.to_string())?;
+    let run = uefi_run(machine, &offline, &disks, &steps)?;
+    expect(&run, QEMU_SUCCESS, &["source=medium", "NANO install=ok"])
+        .map_err(|e| format!("{} instalar sin red: {e}", machine.name))?;
+    let typed = [("nano> ", "services"), ("nano> ", "exit")];
+    let run = uefi_run(machine, &target, &[], &typed)?;
+    expect(
+        &run,
+        QEMU_SUCCESS,
+        &["name=httpd no network", "  1 logger", "NANO READY"],
+    )
+    .map_err(|e| format!("{} arrancar sin red: {e}", machine.name))?;
+    println!("ok {}::installs-offline", machine.name);
+
+    uefi_desktop(machine, &source, &blank, &target, &network)?;
+    println!("ok {}::desktop-keyboard-and-pointer", machine.name);
     Ok(())
 }
 
@@ -255,7 +434,7 @@ fn boots_from_uefi(machine: &Machine) -> Result<(), String> {
 }
 fn boot(machine: &Machine, feature: Option<&str>) -> Result<qemu::Run, String> {
     let kernel = build(machine, feature)?;
-    qemu::kernel(machine.qemu, machine.args, &kernel, TIMEOUT)
+    qemu::kernel(machine.qemu, machine.args, &kernel, SLOW)
 }
 
 fn find(name: &str) -> Result<&'static Machine, String> {
@@ -292,7 +471,7 @@ fn disk(machine: &Machine) -> Result<(), String> {
     args.extend(["-device", "virtio-net-pci,netdev=n0"]);
     args.extend(["-append", &repository]);
     let kernel = build(machine, Some("selftest-disk-write"))?;
-    let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
+    let run = qemu::kernel(machine.qemu, &args, &kernel, SLOW)?;
     for wanted in [
         "NANO module.virtio-rng=active",
         "NANO net.ip=10.0.2.15 source=dhcp",
@@ -325,7 +504,7 @@ fn disk(machine: &Machine) -> Result<(), String> {
     bad[middle] ^= 1;
     fs::write(&package, bad).map_err(|e| e.to_string())?;
     fs::write(&path, &image).map_err(|e| e.to_string())?;
-    let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
+    let run = qemu::kernel(machine.qemu, &args, &kernel, SLOW)?;
     let rejected = "NANO module.virtio-blk=failed paquete rechazado";
     expect(&run, QEMU_SUCCESS, &[rejected, "NANO READY"])
         .map_err(|e| format!("{} alterado: {e}", machine.name))?;
@@ -382,7 +561,7 @@ fn other_disks(machine: &Machine) -> Result<(), String> {
         args.extend(["-device", "virtio-rng-pci"]);
         args.extend(["-append", &repository]);
         let kernel = build(machine, Some("selftest-disk-write"))?;
-        let run = qemu::kernel(machine.qemu, &args, &kernel, TIMEOUT)?;
+        let run = qemu::kernel(machine.qemu, &args, &kernel, SLOW)?;
         let loaded = format!("NANO module.{module}=active devices=1 source=repository");
         for wanted in [
             loaded.as_str(),

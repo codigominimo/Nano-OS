@@ -2,12 +2,16 @@
 //! de los manifiestos y un paquete por módulo. El servidor es una herramienta
 //! del equipo anfitrión; el sistema no lleva servidor.
 
-use crate::{compile, compile_driver, compile_elf_driver, compile_program, root, sign, tls};
+use crate::{
+    compile, compile_driver, compile_elf_driver, compile_elf_program, compile_program, root, sign,
+    tls,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
 use nano_kernel::module::{Arch, Kind, Version};
 use nano_kernel::package::{
-    ARCH_AARCH64_DRIVER, ARCH_RISCV64_DRIVER, ARCH_X86_64, ARCH_X86_64_KERNEL,
+    ARCH_AARCH64, ARCH_AARCH64_DRIVER, ARCH_RISCV64, ARCH_RISCV64_DRIVER, ARCH_X86_64,
+    ARCH_X86_64_KERNEL,
 };
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -75,6 +79,38 @@ pub fn packaged_drivers() -> Result<Vec<(&'static str, Version)>, String> {
         .collect())
 }
 
+/// Los programas que instala un perfil en `arch`, sin controladores.
+pub fn programs(profile: &str, arch: Arch) -> Result<Vec<&'static str>, String> {
+    let catalog = parsed()?;
+    let plan = catalog
+        .plan(&[profile], &[], arch, nano_abi::VERSION as u16, 1)
+        .map_err(|e| format!("{profile}: {e:?}"))?;
+    Ok(plan
+        .iter()
+        .filter(|i| !i.builtin && i.manifest.kind != Kind::Driver)
+        .map(|i| i.manifest.name)
+        .collect())
+}
+
+/// El catálogo y los paquetes que un medio `virt` lleva para no descargar:
+/// todos los controladores de la arquitectura y los programas del perfil.
+pub fn carried(profile: &str, arch: Arch, suffix: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let out = generate()?;
+    let read = |name: String| fs::read(out.join(&name)).map_err(|e| format!("{name}: {e}"));
+    let mut names = programs(profile, arch)?;
+    for item in parsed()?.items {
+        let manifest = item.manifest;
+        if manifest.kind == Kind::Driver && !item.builtin && manifest.archs.contains(&arch) {
+            names.push(manifest.name);
+        }
+    }
+    let mut bundle = Vec::new();
+    for name in names {
+        bundle.extend(read(format!("{name}.{suffix}.npk"))?);
+    }
+    Ok((read("catalog".into())?, bundle))
+}
+
 /// Genera `build/repo` con el catálogo y los paquetes.
 pub fn generate() -> Result<PathBuf, String> {
     let key = sign::key()?;
@@ -93,6 +129,16 @@ pub fn generate() -> Result<PathBuf, String> {
         let program = compile_program(name)?;
         let package = sign::driver_for(&key, name, manifest.version, ARCH_X86_64, &program);
         write(&format!("{name}.npk"), &package)?;
+        for (arch, suffix, code) in [
+            (Arch::Aarch64, "aarch64", ARCH_AARCH64),
+            (Arch::Riscv64, "riscv64", ARCH_RISCV64),
+        ] {
+            if manifest.archs.contains(&arch) {
+                let elf = compile_elf_program(name, suffix)?;
+                let package = sign::driver_for(&key, name, manifest.version, code, &elf);
+                write(&format!("{name}.{suffix}.npk"), &package)?;
+            }
+        }
     }
     for (name, version) in packaged_drivers()? {
         let package = sign::driver(&key, name, version, &compile_driver(name)?);

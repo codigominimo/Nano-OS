@@ -1,6 +1,7 @@
 //! Biblioteca mínima de los programas de usuario: llamadas al sistema.
 #![no_std]
 
+#[cfg(target_arch = "x86_64")]
 #[path = "../../nano-boot/src/intrinsics.rs"]
 mod intrinsics;
 
@@ -8,6 +9,7 @@ use core::arch::asm;
 pub use nano_abi::{MESSAGE_BYTES, REQUEST_BYTES, call, error};
 
 /// Define el punto de entrada: `program!(main)` con `fn main(pid: u64) -> u64`.
+#[cfg(target_arch = "x86_64")]
 #[macro_export]
 macro_rules! program {
     ($main:ident) => {
@@ -18,12 +20,25 @@ macro_rules! program {
     };
 }
 
+/// Define el punto de entrada: `program!(main)` con `fn main(pid: u64) -> u64`.
+#[cfg(not(target_arch = "x86_64"))]
+#[macro_export]
+macro_rules! program {
+    ($main:ident) => {
+        #[unsafe(no_mangle)]
+        extern "C" fn _start(pid: u64) -> ! {
+            $crate::exit($main(pid))
+        }
+    };
+}
+
 /// # Safety
 /// Los punteros que se pasen deben ser válidos para la llamada.
 pub unsafe fn syscall(number: u64, first: u64, second: u64, third: u64) -> u64 {
     let result;
-    // SAFETY: el kernel conserva todos los registros salvo `rax`.
+    // SAFETY: el kernel conserva todos los registros salvo el del resultado.
     unsafe {
+        #[cfg(target_arch = "x86_64")]
         asm!(
             "int 0x30",
             inlateout("rax") number => result,
@@ -31,10 +46,25 @@ pub unsafe fn syscall(number: u64, first: u64, second: u64, third: u64) -> u64 {
             in("rsi") second,
             in("rdx") third,
         );
+        #[cfg(target_arch = "aarch64")]
+        asm!(
+            "svc #0",
+            in("x8") number,
+            inlateout("x0") first => result,
+            in("x1") second,
+            in("x2") third,
+        );
+        #[cfg(target_arch = "riscv64")]
+        asm!(
+            "ecall",
+            in("a7") number,
+            inlateout("a0") first => result,
+            in("a1") second,
+            in("a2") third,
+        );
     }
     result
 }
-
 pub fn exit(code: u64) -> ! {
     // SAFETY: sin punteros; no retorna.
     unsafe { syscall(call::EXIT, code, 0, 0) };
@@ -137,6 +167,23 @@ pub fn input_wait() -> Result<nano_abi::input::Event, u64> {
     // SAFETY: sin punteros.
     let value = unsafe { syscall(call::INPUT_WAIT, 0, 0, 0) };
     nano_abi::input::unpack(value).ok_or(value)
+}
+
+/// Ejecuta una orden de la consola y deja en `output` lo que responde.
+pub fn command(line: &[u8], output: &mut [u8; nano_abi::OUTPUT_BYTES]) -> Result<usize, u64> {
+    // SAFETY: `line` es legible y `output` mide lo que pide la llamada.
+    let value = unsafe {
+        syscall(
+            call::COMMAND,
+            line.as_ptr() as u64,
+            line.len() as u64,
+            output.as_mut_ptr() as u64,
+        )
+    };
+    usize::try_from(value)
+        .ok()
+        .filter(|&length| length <= output.len())
+        .ok_or(value)
 }
 
 /// El modelo que trae el medio de arranque.

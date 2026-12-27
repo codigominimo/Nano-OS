@@ -11,7 +11,9 @@ mod arch;
 mod devices;
 #[path = "../../nano-boot/src/heap.rs"]
 mod heap;
+mod process;
 mod repo;
+mod screen;
 mod setup;
 
 use alloc::boxed::Box;
@@ -24,7 +26,6 @@ use nano_kernel::fat;
 use nano_kernel::fdt::{self, Machine};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion, PAGE_SIZE, RegionKind};
 use nano_kernel::paging39::{self, BLOCK, Kind, PAGE, Tables};
-use nano_kernel::shell::{Command, Shell};
 use nano_kernel::{BOOT_INFO_VERSION, BootInfo};
 
 const HZ: u64 = 100;
@@ -77,6 +78,7 @@ pub struct Serial;
 impl Write for Serial {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         s.bytes().for_each(arch::put);
+        screen::echo(s);
         Ok(())
     }
 }
@@ -100,6 +102,13 @@ pub enum Fault {
     Write,
     Execute,
     Other,
+}
+
+/// Por qué un programa ha vuelto al kernel.
+pub enum Trap {
+    Call { number: u64, arguments: [u64; 3] },
+    Timer,
+    Fault { address: u64, cause: u64 },
 }
 
 /// Toda excepción inesperada acaba aquí.
@@ -148,6 +157,7 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     let volume = machine.boot_volume.map(|(at, length)| unsafe {
         core::slice::from_raw_parts(at as *const u8, length as usize)
     });
+    let mut started = devices::Started::default();
     if let Some((_, found)) = &pci {
         let khz = arch::timer_frequency(machine.timebase) / 1000;
         // El volumen manda sobre los argumentos de arranque.
@@ -157,55 +167,18 @@ extern "C" fn kernel_main(argument: u64) -> ! {
             .map(str::trim)
             .or_else(|| machine.argument("nano.repo"))
             .unwrap_or_default();
-        devices::start(found, &mut frames, root, khz, repository, volume);
+        started = devices::start(found, &mut frames, root, khz, repository, volume);
     }
     selftest();
-    // El sistema instalado se queda en la consola.
+    // El sistema instalado ejecuta sus programas y se queda en la consola.
     if volume.and_then(|v| fat::read(v, b"SESSION    ")).is_some() {
-        console(&frames, arch::timer_frequency(machine.timebase));
+        let frequency = arch::timer_frequency(machine.timebase);
+        let net = started.net;
+        process::run(&mut frames, root, &started.programs, net, frequency);
     }
-
     println!("NANO mem.free_kib={}", frames.free_bytes() / 1024);
     println!("NANO READY");
     arch::exit(SUCCESS)
-}
-
-/// La consola, por el puerto serie. Vuelve cuando se pide terminar.
-fn console(frames: &FrameAllocator, frequency: u64) {
-    let mut shell = Shell::default();
-    println!("NANO shell=ready");
-    shell.prompt(&mut Serial);
-    // El temporizador despierta al procesador para mirar la entrada.
-    arch::timer_start(frequency / HZ);
-    loop {
-        let Some(byte) = arch::get() else {
-            arch::idle();
-            continue;
-        };
-        let Some(command) = shell.feed(byte, &mut Serial) else {
-            continue;
-        };
-        match command {
-            Command::Memory => println!("NANO mem.free_kib={}", frames.free_bytes() / 1024),
-            Command::Services => println!(
-                "{}",
-                nano_abi::tr!(
-                    "no programs on this architecture yet",
-                    "esta arquitectura aún no ejecuta programas"
-                )
-            ),
-            Command::Reboot => println!(
-                "{}",
-                nano_abi::tr!(
-                    "reboot is not supported on this machine yet",
-                    "reiniciar aún no está disponible en esta máquina"
-                )
-            ),
-            Command::Poweroff | Command::Exit => break,
-        }
-        shell.prompt(&mut Serial);
-    }
-    arch::timer_stop();
 }
 
 fn read_machine(dtb: u64) -> (Machine, u64, u64) {

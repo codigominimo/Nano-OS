@@ -17,6 +17,9 @@ pub const ARCH_X86_64_DRIVER: u16 = 0x0101;
 /// Kernel x86-64: su contenido es la versión de las dos ABI (dos u16) y la
 /// aplicación UEFI.
 pub const ARCH_X86_64_KERNEL: u16 = 0x0102;
+/// Programas de ARM64 y RISC-V.
+pub const ARCH_AARCH64: u16 = 0x0200;
+pub const ARCH_RISCV64: u16 = 0x0300;
 pub const ARCH_AARCH64_DRIVER: u16 = 0x0201;
 pub const ARCH_RISCV64_DRIVER: u16 = 0x0301;
 const MAX_PACKAGES: usize = 16;
@@ -106,6 +109,42 @@ fn split(bundle: &[u8]) -> Option<Raw<'_>> {
         signature,
         rest: &bundle[end + SIGNATURE_BYTES..],
     })
+}
+
+/// Arquitectura que declara un paquete ya separado.
+fn arch_of(raw: &Raw) -> u16 {
+    u16::from_le_bytes([raw.signed[30], raw.signed[31]])
+}
+
+/// Los paquetes de un lote, enteros y sin verificar: quien los use comprueba la
+/// firma.
+fn each(mut bundle: &[u8]) -> impl Iterator<Item = (&str, u16, &[u8])> {
+    core::iter::from_fn(move || {
+        let raw = split(bundle)?;
+        let whole = &bundle[..bundle.len() - raw.rest.len()];
+        bundle = raw.rest;
+        Some((raw.name, arch_of(&raw), whole))
+    })
+}
+
+/// El paquete `name` de la arquitectura `arch`, sin verificar.
+pub fn find<'a>(bundle: &'a [u8], name: &str, arch: u16) -> Option<&'a [u8]> {
+    each(bundle)
+        .find(|&(found, of, _)| found == name && of == arch)
+        .map(|(_, _, whole)| whole)
+}
+
+/// Copia en `out` los paquetes de `first` y, de `second`, los que no estén ya.
+/// Devuelve lo que ocupan, o `None` si no caben.
+pub fn merge(first: &[u8], second: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut length = 0;
+    let others = each(second).filter(|&(name, arch, _)| find(first, name, arch).is_none());
+    for (_, _, whole) in each(first).chain(others) {
+        out.get_mut(length..length + whole.len())?
+            .copy_from_slice(whole);
+        length += whole.len();
+    }
+    Some(length)
 }
 
 /// Revisa cada paquete del lote. `verify` recibe la parte firmada y la firma.
@@ -252,5 +291,29 @@ mod tests {
         long[32] = 0xFF;
         assert_eq!(reason(&long), [Some(Reason::Format)]);
         assert_eq!(reason(b"basura"), [Some(Reason::Format)]);
+    }
+
+    #[test]
+    fn merges_without_repeating() {
+        // Cabecera, contenido y firma; aquí no se verifican.
+        fn one(name: u8, arch: u16, byte: u8) -> Vec<u8> {
+            let mut out = MAGIC.to_vec();
+            out.push(name);
+            out.resize(30, 0);
+            out.extend(arch.to_le_bytes());
+            out.extend(1_u32.to_le_bytes());
+            out.push(byte);
+            out.resize(out.len() + SIGNATURE_BYTES, 0);
+            out
+        }
+        let first = one(b'a', 1, 1);
+        let second = [one(b'a', 1, 2), one(b'b', 1, 3)].concat();
+        let mut out = [0; 512];
+        let length = merge(&first, &second, &mut out).unwrap();
+        let out = &out[..length];
+        assert_eq!(out, [first.clone(), one(b'b', 1, 3)].concat());
+        assert_eq!(find(out, "a", 1), Some(&first[..]));
+        assert_eq!(find(out, "a", 2), None);
+        assert_eq!(merge(&first, &second, &mut [0; 8]), None);
     }
 }

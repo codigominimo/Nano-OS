@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
+use nano_abi::OUTPUT_BYTES;
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
 use nano_kernel::input::{Decoder, Queue};
@@ -24,7 +25,7 @@ use nano_kernel::net::{PORT, Service};
 use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
 use nano_kernel::pe;
 use nano_kernel::process::{Scheduler, SendError, State};
-use nano_kernel::shell::{Command, Shell};
+use nano_kernel::shell::{self, Command, Output, Shell};
 
 /// Un proceso que consume más CPU se da por perdido (ticks de 10 ms): el
 /// arranque tiene que terminar.
@@ -393,7 +394,7 @@ impl Runtime {
         }
         while let Some(byte) = terminal.keys.key() {
             if let Some(command) = terminal.shell.feed(byte, &mut Serial) {
-                self.execute(command);
+                self.execute(command, &mut Serial);
                 if command == Command::Exit {
                     terminal.quit = true;
                     break;
@@ -404,18 +405,18 @@ impl Runtime {
         self.terminal = Some(terminal);
     }
 
-    fn execute(&mut self, command: Command) {
+    fn execute(&mut self, command: Command, out: &mut impl Write) {
         match command {
             Command::Memory => {
                 // SAFETY: solo se lee; las llamadas no corren a la vez.
                 let free = unsafe { (*self.frame_allocator).free_bytes() };
-                let _ = writeln!(Serial, "NANO mem.free_kib={}", free / 1024);
+                let _ = writeln!(out, "NANO mem.free_kib={}", free / 1024);
             }
             Command::Services => {
                 let running = |pid: &usize| self.scheduler.state(*pid) != Some(State::Finished);
                 for pid in (1..=self.processes.len()).filter(running) {
                     let name = self.processes[pid - 1].name;
-                    let _ = writeln!(Serial, "  {pid} {name}");
+                    let _ = writeln!(out, "  {pid} {name}");
                 }
             }
             Command::Reboot => crate::cpu::reboot(),
@@ -730,6 +731,31 @@ pub fn syscall(frame: &mut Frame) {
                     runtime.save(frame);
                     return runtime.resume(frame);
                 }
+            }
+        }
+        call::COMMAND => {
+            let mut line = [0; 32];
+            let length = second.min(line.len() as u64) as usize;
+            let mut answer = [0; OUTPUT_BYTES];
+            if runtime.viewer != Some(pid) {
+                error::NO_DISPLAY
+            } else if !user_copy(root, first, &mut line[..length], false)
+                || !user_copy(root, third, &mut answer, false)
+                || !user_copy(root, third, &mut answer, true)
+            {
+                error::BAD_ADDRESS
+            } else {
+                answer = [0; OUTPUT_BYTES];
+                let mut out = Output {
+                    buffer: &mut answer,
+                    length: 0,
+                };
+                if let Some(command) = shell::parse(&line[..length], &mut out) {
+                    runtime.execute(command, &mut out);
+                }
+                let written = out.length;
+                user_copy(root, third, &mut answer[..written], true);
+                written as u64
             }
         }
         call::MODEL_OPEN => {
