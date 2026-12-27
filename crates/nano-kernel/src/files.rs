@@ -2,7 +2,7 @@
 //! los volúmenes FAT32 de todos los discos, numerados: `/0`, `/1`…
 
 use crate::install::Disk;
-use crate::{ext4, fat32};
+use crate::{exfat, ext4, fat32};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
@@ -56,11 +56,26 @@ impl From<ext4::Error> for Error {
     }
 }
 
+impl From<exfat::Error> for Error {
+    fn from(error: exfat::Error) -> Self {
+        match error {
+            exfat::Error::Disk => Error::Disk,
+            exfat::Error::Corrupt => Error::Corrupt,
+            exfat::Error::NotFound => Error::NotFound,
+            exfat::Error::BadName => Error::BadName,
+            exfat::Error::Full => Error::Full,
+            exfat::Error::IsDirectory => Error::IsDirectory,
+            exfat::Error::ReadOnly => Error::ReadOnly,
+        }
+    }
+}
+
 /// Un volumen de cualquiera de los formatos.
 #[derive(Clone, Copy)]
 enum Volume {
     Fat(fat32::Volume),
     Ext(ext4::Volume),
+    Exfat(exfat::Volume),
 }
 
 struct Entry {
@@ -74,6 +89,7 @@ impl Volume {
         match self {
             Volume::Fat(_) => "FAT32",
             Volume::Ext(v) => v.kind(),
+            Volume::Exfat(_) => "exFAT",
         }
     }
 
@@ -81,6 +97,7 @@ impl Volume {
         match self {
             Volume::Fat(v) => v.bytes(),
             Volume::Ext(v) => v.bytes(),
+            Volume::Exfat(v) => v.bytes(),
         }
     }
 
@@ -106,6 +123,16 @@ impl Volume {
                     })
                     .collect()
             }
+            Volume::Exfat(v) => {
+                let entries = v.list(disk, path)?.into_iter();
+                entries
+                    .map(|e| Entry {
+                        name: e.name,
+                        directory: e.directory,
+                        size: e.size,
+                    })
+                    .collect()
+            }
         })
     }
 
@@ -121,6 +148,7 @@ impl Volume {
                 (data, u64::from(size))
             }
             Volume::Ext(v) => v.read(disk, path, limit)?,
+            Volume::Exfat(v) => v.read(disk, path, limit)?,
         })
     }
 
@@ -128,6 +156,7 @@ impl Volume {
         match self {
             Volume::Fat(v) => Ok(v.write(disk, path, data)?),
             Volume::Ext(v) => Ok(v.write(disk, path, data)?),
+            Volume::Exfat(v) => Ok(v.write(disk, path, data)?),
         }
     }
 
@@ -135,13 +164,14 @@ impl Volume {
         match self {
             Volume::Fat(v) => Ok(v.remove(disk, path)?),
             Volume::Ext(v) => Ok(v.remove(disk, path)?),
+            Volume::Exfat(v) => Ok(v.remove(disk, path)?),
         }
     }
 
     /// Si dos rutas son el mismo archivo: FAT no distingue mayúsculas.
     fn same(&self, a: &str, b: &str) -> bool {
         match self {
-            Volume::Fat(_) => a.eq_ignore_ascii_case(b),
+            Volume::Fat(_) | Volume::Exfat(_) => a.eq_ignore_ascii_case(b),
             Volume::Ext(_) => a == b,
         }
     }
@@ -261,6 +291,7 @@ impl Files {
             for start in partitions(disk) {
                 let volume = fat32::open(disk, start)
                     .map(Volume::Fat)
+                    .or_else(|| exfat::open(disk, start).map(Volume::Exfat))
                     .or_else(|| ext4::open(disk, start).map(Volume::Ext));
                 found.extend(volume.map(|volume| (index, volume)));
             }
