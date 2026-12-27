@@ -1,6 +1,7 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt|iso>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|app|virt|iso>`.
 
 mod ai_tests;
+mod apps;
 mod gui_tests;
 mod image;
 mod install_tests;
@@ -825,6 +826,7 @@ fn main() -> ExitCode {
         "iso" => isos(&env::args().nth(2).unwrap_or_default()),
         "desktop" => desktop(),
         "ai" => ai(),
+        "app" => apps::command(&env::args().skip(2).collect::<Vec<_>>()),
         "virt" => {
             let arg = |n| env::args().nth(n).unwrap_or_default();
             match arg(3).as_str() {
@@ -833,7 +835,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|virt|iso>".into())
+            Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|app|virt|iso>".into())
         }
     };
     match result {

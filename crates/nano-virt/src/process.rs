@@ -13,6 +13,7 @@ use nano_abi::input::pack;
 use nano_abi::{
     MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES, USER_BASE, USER_END, call, error,
 };
+use nano_kernel::app::{self, Exit, Job};
 use nano_kernel::elf;
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
@@ -202,6 +203,10 @@ struct Runtime<'a, 'b> {
     khz: u64,
     /// Los discos, para las órdenes de archivos.
     files: Files,
+    kernel_root: u64,
+    /// La aplicación en primer plano y el hueco de proceso que usan.
+    job: Option<Job>,
+    slot: Option<usize>,
 }
 
 impl Runtime<'_, '_> {
@@ -265,11 +270,37 @@ impl Runtime<'_, '_> {
     fn call(&mut self, pid: usize, number: u64, [first, second, third]: [u64; 3]) -> Next {
         let root = self.processes[pid - 1].root;
         let frames = &mut *self.frames;
+        let application = self.job.as_ref().is_some_and(|job| job.pid == pid);
+        if application && !app::allowed(number) {
+            return Next::Return(error::DENIED);
+        }
         let result = match number {
             call::VERSION => nano_abi::VERSION,
+            call::WRITE if application => {
+                let mut text = [0; app::WRITE_BYTES];
+                let text = &mut text[..second.min(app::WRITE_BYTES as u64) as usize];
+                if !user_copy(frames, root, first, text, false) {
+                    error::BAD_ADDRESS
+                } else {
+                    if let Some(job) = &mut self.job {
+                        job.write(text, &mut Serial, OUTPUT_BYTES);
+                    }
+                    text.len() as u64
+                }
+            }
+            call::ARGS if application => {
+                let args = self.job.as_ref().map_or(&[][..], |job| &job.args);
+                let mut args = args[..args.len().min(second as usize)].to_vec();
+                if user_copy(frames, root, first, &mut args, true) {
+                    args.len() as u64
+                } else {
+                    error::BAD_ADDRESS
+                }
+            }
             call::EXIT => {
                 let name = &self.processes[pid - 1].name;
                 println!("NANO process.exit pid={pid} name={name} code={first}");
+                self.ended(pid, Exit::Code(first));
                 return Next::End;
             }
             call::LOG => {
@@ -423,8 +454,29 @@ impl Runtime<'_, '_> {
                         buffer: &mut answer,
                         length: 0,
                     };
-                    if let Some(command) = shell::parse(&line[..length], &mut out) {
-                        self.execute(command, &mut out);
+                    // Al repetirse la llamada, la aplicación sigue o ya acabó.
+                    let waiting = self.job.as_ref().filter(|job| job.caller == Some(pid));
+                    if let Some(job) = waiting {
+                        if job.status.is_none() {
+                            self.scheduler.block(pid);
+                            return Next::Wait;
+                        }
+                        let job = self.reap();
+                        if let Some(job) = job {
+                            let _ = out.write_str(core::str::from_utf8(&job.output).unwrap_or("?"));
+                            job.report(&mut out);
+                        }
+                    } else {
+                        match shell::parse(&line[..length], &mut out) {
+                            Some(Command::Run(run)) => {
+                                if self.start(run.bytes(), Some(pid), &mut out) {
+                                    self.scheduler.block(pid);
+                                    return Next::Wait;
+                                }
+                            }
+                            Some(command) => self.execute(command, &mut out),
+                            None => {}
+                        }
                     }
                     let written = out.length;
                     user_copy(self.frames, root, third, &mut answer[..written], true);
@@ -466,6 +518,79 @@ impl Runtime<'_, '_> {
         let name = &self.processes[pid - 1].name;
         println!("NANO process.killed pid={pid} name={name} {reason}");
         self.scheduler.finish(pid);
+        self.ended(pid, Exit::Killed);
+    }
+
+    /// Anota el final de la aplicación y despierta a quien la esperaba.
+    fn ended(&mut self, pid: usize, status: Exit) {
+        if let Some(job) = self.job.as_mut().filter(|job| job.pid == pid) {
+            job.status = Some(status);
+            if let Some(caller) = job.caller {
+                self.scheduler.wake(caller);
+            }
+        }
+    }
+
+    /// Recoge la aplicación terminada y devuelve su memoria.
+    fn reap(&mut self) -> Option<Job> {
+        let job = self.job.take()?;
+        for frame in core::mem::take(&mut self.processes[job.pid - 1].frames) {
+            let _ = self.frames.free(frame);
+        }
+        Some(job)
+    }
+
+    /// Carga desde un disco la aplicación de `line` y la deja lista.
+    fn start(&mut self, line: &[u8], caller: Option<usize>, out: &mut dyn Write) -> bool {
+        if self.job.is_some() {
+            let _ = writeln!(out, "busy");
+            return false;
+        }
+        let Some((name, args, file)) = app::fetch(&mut self.files, line, arch::ELF_MACHINE, out)
+        else {
+            return false;
+        };
+        let pid = self.slot.unwrap_or(self.processes.len() + 1);
+        let mut owned = Vec::new();
+        let loaded = load(self.frames, &mut owned, self.kernel_root, pid as u64, &file);
+        let (root, context) = match loaded {
+            Ok(loaded) => loaded,
+            Err(reason) => {
+                for frame in owned {
+                    let _ = self.frames.free(frame);
+                }
+                let _ = writeln!(out, "{name}: {reason}");
+                return false;
+            }
+        };
+        let process = Process {
+            name: name.clone(),
+            root,
+            frames: owned,
+            context,
+        };
+        if self.slot.replace(pid).is_some() {
+            self.processes[pid - 1] = process;
+            self.scheduler.reuse(pid);
+        } else {
+            self.processes.push(process);
+            self.scheduler.spawn();
+        }
+        println!("NANO process.spawn pid={pid} name={name}");
+        self.job = Some(Job {
+            pid,
+            name,
+            args,
+            caller,
+            output: Vec::new(),
+            status: None,
+        });
+        true
+    }
+
+    /// ¿Hay una aplicación de la consola sin recoger?
+    fn foreground(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.caller.is_none())
     }
 
     fn execute(&mut self, command: Command, out: &mut impl Write) {
@@ -484,7 +609,19 @@ impl Runtime<'_, '_> {
             Command::Reboot => arch::reboot(),
             Command::Poweroff | Command::Exit => {}
             Command::File(line) => self.files.run(line.bytes(), out),
+            Command::Run(line) => {
+                self.start(line.bytes(), None, &mut Adapter(out));
+            }
         }
+    }
+}
+
+/// `start` escribe en un `dyn Write`.
+struct Adapter<'a, W: Write>(&'a mut W);
+
+impl<W: Write> Write for Adapter<'_, W> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        self.0.write_str(text)
     }
 }
 
@@ -506,6 +643,9 @@ pub fn run(
         viewer: None,
         khz: (frequency / 1000).max(1),
         files: Files::new(disks),
+        kernel_root,
+        job: None,
+        slot: None,
     };
     for (name, image) in programs {
         let pid = runtime.processes.len() + 1;
@@ -551,14 +691,25 @@ pub fn run(
             println!("NANO shell=ready");
             shell.prompt(&mut Serial);
         }
-        if open && let Some(byte) = screen::key() {
+        if runtime.foreground() && runtime.job.as_ref().is_some_and(|j| j.status.is_some()) {
+            if let Some(job) = runtime.reap() {
+                job.report(&mut Serial);
+            }
+            shell.prompt(&mut Serial);
+        }
+        if open
+            && !runtime.foreground()
+            && let Some(byte) = screen::key()
+        {
             if let Some(command) = shell.feed(byte, &mut Serial) {
                 let ends = matches!(command, Command::Exit | Command::Poweroff);
                 runtime.execute(command, &mut Serial);
                 if ends {
                     break;
                 }
-                shell.prompt(&mut Serial);
+                if !runtime.foreground() {
+                    shell.prompt(&mut Serial);
+                }
             }
             continue;
         }

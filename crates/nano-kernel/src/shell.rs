@@ -20,6 +20,8 @@ pub enum Command {
     Exit,
     /// Una orden de archivos, entera: la ejecuta [crate::files::run].
     File(Line),
+    /// Una aplicación y sus argumentos.
+    Run(Line),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,15 +115,8 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
             None
         }
         _ => {
-            let _ = writeln!(
-                out,
-                "{}",
-                tr!(
-                    "unknown command; try help",
-                    "orden desconocida; prueba help"
-                )
-            );
-            None
+            let length = line.len().min(LINE_BYTES);
+            Some(Command::Run(Line(line[..length].to_vec())))
         }
     }
 }
@@ -159,7 +154,12 @@ mod tests {
             Some(Command::Memory)
         );
         shell.prompt(&mut out);
-        assert_eq!(type_in(&mut shell, &mut out, "what\n"), None);
+        // Lo que no es una orden propia se busca como aplicación.
+        assert_eq!(
+            type_in(&mut shell, &mut out, "hello 3\n"),
+            Some(Command::Run(Line(b"hello 3".to_vec())))
+        );
+        shell.prompt(&mut out);
         assert!(out.ends_with(PROMPT));
         assert_eq!(
             type_in(&mut shell, &mut out, " exit \r"),

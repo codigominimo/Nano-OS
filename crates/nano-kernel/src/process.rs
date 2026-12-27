@@ -57,6 +57,16 @@ impl Scheduler {
         self.processes.get_mut(pid.checked_sub(1)?)
     }
 
+    /// Vuelve a usar el hueco de un proceso terminado.
+    pub fn reuse(&mut self, pid: usize) {
+        if let Some(process) = self.get(pid)
+            && process.state == State::Finished
+        {
+            process.state = State::Ready;
+            process.ticks = 0;
+        }
+    }
+
     /// El proceso en ejecución; 0 si aún no se ha elegido ninguno.
     pub fn current(&self) -> usize {
         self.current

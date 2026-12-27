@@ -4,6 +4,7 @@
 
 pub const AARCH64: u16 = 183;
 pub const RISCV: u16 = 243;
+pub const X86_64: u16 = 62;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -95,7 +96,7 @@ fn parse_type(file: &[u8], machine: u16, kind: u16) -> Option<Image<'_>> {
     })
 }
 
-impl Image<'_> {
+impl<'a> Image<'a> {
     fn of_type(&self, wanted: u32) -> impl Iterator<Item = Segment> + '_ {
         let (entries, _) = self.headers.as_chunks::<PHDR_BYTES>();
         entries.iter().filter_map(move |entry| {
@@ -116,6 +117,20 @@ impl Image<'_> {
         self.of_type(LOAD)
     }
 
+    /// El valor de la nota de ese nombre y tipo.
+    pub fn note(&self, name: &[u8], kind: u32) -> Option<&[u8]> {
+        const NOTE: u32 = 4;
+        self.of_type(NOTE).find_map(|segment| {
+            let from = usize::try_from(segment.file_offset).ok()?;
+            let length = usize::try_from(segment.file_size).ok()?;
+            let data = self.file.get(from..from.checked_add(length)?)?;
+            let value = 12 + name.len().next_multiple_of(4);
+            (word(data, 0)? as usize == name.len() && word(data, 8)? == kind).then_some(())?;
+            (data.get(12..12 + name.len())? == name).then_some(())?;
+            data.get(value..value.checked_add(word(data, 4)? as usize)?)
+        })
+    }
+
     /// Bytes que ocupa la imagen desde su base.
     pub fn size(&self) -> Option<u64> {
         self.segments().try_fold(0, |end: u64, s| {
@@ -124,7 +139,7 @@ impl Image<'_> {
     }
 
     /// Los bytes del archivo que van al principio de `segment`.
-    pub fn content(&self, segment: Segment) -> Option<&[u8]> {
+    pub fn content(&self, segment: Segment) -> Option<&'a [u8]> {
         let from = usize::try_from(segment.file_offset).ok()?;
         let length = usize::try_from(segment.file_size.min(segment.size)).ok()?;
         self.file.get(from..from.checked_add(length)?)

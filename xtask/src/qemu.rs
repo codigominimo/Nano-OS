@@ -27,7 +27,7 @@ fn find_qemu() -> Result<PathBuf, String> {
 }
 
 /// El QEMU de otra arquitectura, junto al de x86-64.
-fn sibling(name: &str) -> Result<PathBuf, String> {
+pub fn sibling(name: &str) -> Result<PathBuf, String> {
     let name = format!("{name}{}", env::consts::EXE_SUFFIX);
     let beside = find_qemu()?.with_file_name(&name);
     env::split_paths(&env::var_os("PATH").unwrap_or_default())

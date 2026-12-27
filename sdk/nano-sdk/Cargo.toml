@@ -1,0 +1,16 @@
+[package]
+name = "nano-sdk"
+description = "API para escribir aplicaciones de Nano OS"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+# Permite que el `build.rs` de cada aplicación reciba el guion de enlazado.
+links = "nano_sdk"
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[dependencies]
+nano-abi = { path = "../../crates/nano-abi" }

@@ -21,6 +21,13 @@ macro_rules! tr {
 }
 
 pub const VERSION: u64 = 4;
+/// ABI de las aplicaciones que se cargan desde disco, anotada en cada
+/// ejecutable. Añadir llamadas sube [`APP_ABI`]; un cambio incompatible sube
+/// también [`APP_ABI_MIN`].
+pub const APP_ABI: u32 = 1;
+pub const APP_ABI_MIN: u32 = 1;
+/// Lo más largo de los argumentos de una aplicación.
+pub const ARGS_BYTES: usize = LINE_BYTES;
 /// Los programas se enlazan y cargan a partir de aquí (entrada 128 de la PML4).
 #[cfg(target_arch = "x86_64")]
 pub const USER_BASE: u64 = 0x4000_0000_0000;
@@ -93,7 +100,7 @@ pub const RESPONSE_BYTES: usize = 4096;
 pub const MESSAGE_BYTES: usize = 64;
 
 /// Lo que puede ocupar la respuesta a una orden.
-pub const OUTPUT_BYTES: usize = 256;
+pub const OUTPUT_BYTES: usize = 1024;
 /// Lo más largo de una orden, como en la terminal de Linux.
 pub const LINE_BYTES: usize = 4096;
 
@@ -102,6 +109,11 @@ pub mod call {
     /// [`super::OUTPUT_BYTES`] para la respuesta, cuya longitud devuelve. Solo
     /// para quien tiene la pantalla.
     pub const COMMAND: u64 = 11;
+    /// `rdi`, `rsi`: texto y longitud, a la terminal de la aplicación. Devuelve
+    /// cuántos bytes aceptó.
+    pub const WRITE: u64 = 12;
+    /// `rdi`, `rsi`: búfer y capacidad. Copia los argumentos y devuelve cuántos.
+    pub const ARGS: u64 = 13;
     /// `rdi`: dónde escribir la longitud (`u64`). Mapea el modelo, de solo
     /// lectura, y devuelve su dirección, [`super::MODEL_BASE`].
     pub const MODEL_OPEN: u64 = 10;
@@ -132,6 +144,8 @@ pub mod call {
 }
 
 pub mod error {
+    /// La llamada no está permitida a este proceso.
+    pub const DENIED: u64 = u64::MAX - 9;
     pub const NO_MODEL: u64 = u64::MAX - 8;
     pub const NO_SUCH_CALL: u64 = u64::MAX;
     pub const BAD_ADDRESS: u64 = u64::MAX - 1;

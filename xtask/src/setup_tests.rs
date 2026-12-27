@@ -154,7 +154,7 @@ pub fn run() -> Result<(), String> {
     let run = qemu::answer(&extra, &typed, TIMEOUT)?;
     contains(
         &run.serial,
-        &["commands: help", "  1 logger", "NANO mem.free_kib="],
+        &["commands: ls", "  1 logger", "NANO mem.free_kib="],
     )?;
     // El controlador descargado quedó en el disco.
     expect(
@@ -226,7 +226,7 @@ pub fn run() -> Result<(), String> {
         &["--features", "selftest-early-panic"],
         "nano-boot",
     )?;
-    repo::publish_kernel(&directory, Version(0, 1, 1), &broken)?;
+    repo::publish_kernel(&directory, newer_kernel(1)?, &broken)?;
     converse(&online, &disk, true, &newer, true)?;
     let run = qemu::headless(
         None,
@@ -244,7 +244,7 @@ pub fn run() -> Result<(), String> {
     println!("ok setup::returns-from-a-bad-kernel");
 
     let good = compile("nano-boot", &[], "nano-boot")?;
-    repo::publish_kernel(&directory, Version(0, 1, 2), &good)?;
+    repo::publish_kernel(&directory, newer_kernel(2)?, &good)?;
     converse(&online, &disk, true, &newer, true)?;
     let serial = net_tests::serve(&disk, &["logger http 200"])?;
     contains(
@@ -430,4 +430,11 @@ pub fn run() -> Result<(), String> {
     .map_err(|e| format!("rndis: {e}"))?;
     println!("ok setup::installs-over-rndis");
     Ok(())
+}
+
+/// Una versión de kernel `patches` por encima de la de este árbol.
+fn newer_kernel(patches: u16) -> Result<Version, String> {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.').map(str::parse::<u16>);
+    let mut part = || parts.next().and_then(Result::ok).ok_or("versión del árbol");
+    Ok(Version(part()?, part()?, part()? + patches))
 }

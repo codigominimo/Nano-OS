@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/nano-abi",
+    "sdk/nano-sdk",
+    "sdk/examples/hello",
     "crates/nano-kernel",
     "crates/nano-boot",
     "crates/nano-user",

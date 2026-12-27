@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod aml;
+pub mod app;
 pub mod apple_spi;
 mod bitmap;
 pub mod bluetooth;

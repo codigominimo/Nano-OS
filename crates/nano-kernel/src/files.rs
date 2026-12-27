@@ -316,6 +316,28 @@ impl Files {
         }
     }
 
+    /// El archivo de la aplicación `name`: con `/` es una ruta; si no, se
+    /// busca en la carpeta `bin` de cada volumen.
+    pub fn program(&mut self, name: &str, limit: usize) -> Option<Vec<u8>> {
+        let paths: Vec<String> = match name.contains('/') {
+            true => alloc::vec![String::from(name)],
+            false => (0..self.volumes().len())
+                .map(|n| alloc::format!("/{n}/bin/{name}"))
+                .collect(),
+        };
+        paths.iter().find_map(|path| {
+            let (disk, volume, inside) = self.locate(path).ok()??;
+            let disk = self.disks[disk].as_mut();
+            let (data, size) = volume.read(disk, inside.as_bytes(), limit).ok()?;
+            // Cortado no vale: que falle como demasiado grande.
+            Some(if size > data.len() as u64 {
+                Vec::new()
+            } else {
+                data
+            })
+        })
+    }
+
     fn volumes(&mut self) -> Vec<(usize, Volume)> {
         let mut found = Vec::new();
         for (index, disk) in self.disks.iter_mut().enumerate() {

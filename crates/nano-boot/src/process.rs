@@ -12,6 +12,7 @@ use crate::serial::Serial;
 use crate::uefi::Display;
 use crate::{Exclusive, heap, ps2, timer, vmmouse};
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -19,6 +20,8 @@ use core::fmt::Write;
 use nano_abi::OUTPUT_BYTES;
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
+use nano_kernel::app::{self, Exit, Job};
+use nano_kernel::elf;
 use nano_kernel::input::{Decoder, Queue};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
@@ -51,7 +54,7 @@ struct Terminal {
 }
 
 struct Process {
-    name: &'static str,
+    name: String,
     root: u64,
     /// Todos sus marcos: tablas, código, datos y pila.
     frames: Vec<u64>,
@@ -82,6 +85,10 @@ struct Runtime {
     reader: Option<(usize, u64)>,
     /// Los discos, para las órdenes de archivos.
     files: Files,
+    paging: *const Paging,
+    /// La aplicación en primer plano y el hueco de proceso que usan.
+    job: Option<Job>,
+    slot: Option<usize>,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -136,6 +143,9 @@ pub unsafe fn run(
             model,
             reader: None,
             files: Files::new(disks),
+            paging,
+            job: None,
+            slot: None,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -144,7 +154,7 @@ pub unsafe fn run(
                 Ok((root, entry, stack)) => {
                     runtime.scheduler.spawn();
                     runtime.processes.push(Process {
-                        name: program,
+                        name: String::from(program),
                         root,
                         frames: owned,
                         context: Box::new(Frame::user(entry, stack, pid as u64)),
@@ -200,7 +210,7 @@ pub unsafe fn run(
         for index in 0..runtime.processes.len() {
             let pid = index + 1;
             if runtime.scheduler.state(pid) == Some(State::Blocked) {
-                let name = runtime.processes[index].name;
+                let name = &runtime.processes[index].name;
                 let _ = writeln!(
                     Serial,
                     "NANO process.killed pid={pid} name={name} reason=blocked"
@@ -215,7 +225,8 @@ pub unsafe fn run(
             runtime.exited, runtime.killed
         );
     }
-    let leaked = free_before - frames.free_bytes() + (heap::used_bytes() - heap_before) as u64;
+    let leaked =
+        free_before - frames.free_bytes() + heap::used_bytes().saturating_sub(heap_before) as u64;
     let _ = writeln!(Serial, "NANO processes.leaked_bytes={leaked}");
 }
 
@@ -251,35 +262,51 @@ fn load(
     owned: &mut Vec<u64>,
     file: &[u8],
 ) -> Result<(u64, u64, u64), &'static str> {
-    let image = pe::parse(file).ok_or("not a 64-bit PE image")?;
-    if image.base != USER_BASE || image.entry >= MAX_IMAGE {
-        return Err("invalid base or entry point");
-    }
+    // Los programas del sistema son PE; las aplicaciones de disco, ELF.
+    let (entry, sections) = if file.starts_with(b"\x7FELF") {
+        let image = app::check(file, elf::X86_64).map_err(|_| "invalid executable")?;
+        let sections = image.segments().filter(|s| s.size > 0).map(|s| {
+            let data = image.content(s).ok_or("section outside the file")?;
+            let address = s.address - USER_BASE;
+            Ok((address, s.size, data, s.write, s.execute))
+        });
+        let sections: Result<Vec<_>, &'static str> = sections.collect();
+        (image.entry - USER_BASE, sections?)
+    } else {
+        let image = pe::parse(file).ok_or("not a 64-bit PE image")?;
+        if image.base != USER_BASE || image.entry >= MAX_IMAGE {
+            return Err("invalid base or entry point");
+        }
+        let mut sections = Vec::new();
+        for s in image.sections() {
+            let end = s.address.saturating_add(s.size);
+            if !s.address.is_multiple_of(PAGE_SIZE)
+                || s.address == 0
+                || end > MAX_IMAGE
+                || (s.write && s.execute)
+            {
+                return Err("invalid section");
+            }
+            let data = file
+                .get(s.file_offset as usize..)
+                .and_then(|rest| rest.get(..s.file_size.min(s.size) as usize))
+                .ok_or("section outside the file")?;
+            sections.push((s.address, s.size, data, s.write, s.execute));
+        }
+        (image.entry, sections)
+    };
     let mut mapper = paging
         .fork(&mut Physical::owning(frames, owned))
         .map_err(|_| "out of memory")?;
 
-    for section in image.sections() {
-        let end = section.address.saturating_add(section.size);
-        if !section.address.is_multiple_of(PAGE_SIZE)
-            || section.address == 0
-            || end > MAX_IMAGE
-            || (section.write && section.execute)
-        {
-            return Err("invalid section");
-        }
-        let flags = match (section.write, section.execute) {
+    for (start, size, data, write, execute) in sections {
+        let flags = match (write, execute) {
             (true, _) => WRITE | NO_EXECUTE,
             (false, true) => 0,
             (false, false) => NO_EXECUTE,
         };
-        let initialized = section.file_size.min(section.size);
-        let data = file
-            .get(section.file_offset as usize..)
-            .and_then(|rest| rest.get(..initialized as usize))
-            .ok_or("section outside the file")?;
-        for offset in (0..section.size).step_by(PAGE_SIZE as usize) {
-            let address = USER_BASE + section.address + offset;
+        for offset in (0..size).step_by(PAGE_SIZE as usize) {
+            let address = USER_BASE + start + offset;
             let frame = map_user(&mut mapper, frames, owned, address, flags)?;
             let chunk = data.get(offset as usize..).unwrap_or_default();
             let chunk = &chunk[..chunk.len().min(PAGE_SIZE as usize)];
@@ -289,14 +316,13 @@ fn load(
             }
         }
     }
-
     // La página bajo la pila queda sin mapear.
     for page in 1..=STACK_PAGES {
         let address = USER_END - page * PAGE_SIZE;
         map_user(&mut mapper, frames, owned, address, WRITE | NO_EXECUTE)?;
     }
     // Como tras un `call` en la ABI Windows: hueco de sombra y retorno.
-    Ok((mapper.root(), USER_BASE + image.entry, USER_END - 40))
+    Ok((mapper.root(), USER_BASE + entry, USER_END - 40))
 }
 
 /// Copia entre el kernel y el proceso, página a página, comprobando que cada una
@@ -400,12 +426,26 @@ impl Runtime {
             let _ = writeln!(Serial, "NANO shell=ready");
             terminal.shell.prompt(&mut Serial);
         }
+        // Con una aplicación en primer plano no se atiende el teclado.
+        if let Some(job) = self.job.as_ref().filter(|job| job.caller.is_none()) {
+            if job.status.is_none() {
+                self.terminal = Some(terminal);
+                return;
+            }
+            if let Some(job) = self.reap() {
+                job.report(&mut Serial);
+            }
+            terminal.shell.prompt(&mut Serial);
+        }
         while let Some(byte) = terminal.keys.key() {
             if let Some(command) = terminal.shell.feed(byte, &mut Serial) {
                 let exit = command == Command::Exit;
                 self.execute(command, &mut Serial);
                 if exit {
                     terminal.quit = true;
+                    break;
+                }
+                if self.job.is_some() {
                     break;
                 }
                 terminal.shell.prompt(&mut Serial);
@@ -424,7 +464,7 @@ impl Runtime {
             Command::Services => {
                 let running = |pid: &usize| self.scheduler.state(*pid) != Some(State::Finished);
                 for pid in (1..=self.processes.len()).filter(running) {
-                    let name = self.processes[pid - 1].name;
+                    let name = &self.processes[pid - 1].name;
                     let _ = writeln!(out, "  {pid} {name}");
                 }
             }
@@ -432,7 +472,78 @@ impl Runtime {
             Command::Poweroff => crate::power::off(),
             Command::Exit => {}
             Command::File(line) => self.files.run(line.bytes(), out),
+            Command::Run(line) => {
+                self.start(line.bytes(), None, &mut Serial);
+            }
         }
+    }
+
+    /// Anota el final de la aplicación y despierta a quien la esperaba.
+    fn ended(&mut self, pid: usize, status: Exit) {
+        if let Some(job) = self.job.as_mut().filter(|job| job.pid == pid) {
+            job.status = Some(status);
+            if let Some(caller) = job.caller {
+                self.scheduler.wake(caller);
+            }
+        }
+    }
+
+    /// Recoge la aplicación terminada y devuelve su memoria.
+    fn reap(&mut self) -> Option<Job> {
+        let job = self.job.take()?;
+        // SAFETY: `run` no usa el asignador mientras hay procesos en marcha.
+        let frames = unsafe { &mut *self.frame_allocator };
+        release(
+            frames,
+            &core::mem::take(&mut self.processes[job.pid - 1].frames),
+        );
+        Some(job)
+    }
+
+    /// Carga desde un disco la aplicación de `line` y la deja lista.
+    fn start(&mut self, line: &[u8], caller: Option<usize>, out: &mut dyn Write) -> bool {
+        if self.job.is_some() {
+            let _ = writeln!(out, "busy");
+            return false;
+        }
+        let Some((name, args, file)) = app::fetch(&mut self.files, line, elf::X86_64, out) else {
+            return false;
+        };
+        let pid = self.slot.unwrap_or(self.processes.len() + 1);
+        let mut owned = Vec::new();
+        // SAFETY: como en `reap`; las tablas del kernel no se mueven.
+        let (frames, paging) = unsafe { (&mut *self.frame_allocator, &*self.paging) };
+        let (root, entry, stack) = match load(frames, paging, &mut owned, &file) {
+            Ok(loaded) => loaded,
+            Err(reason) => {
+                release(frames, &owned);
+                let _ = writeln!(out, "{name}: {reason}");
+                return false;
+            }
+        };
+        let process = Process {
+            name: name.clone(),
+            root,
+            frames: owned,
+            context: Box::new(Frame::user(entry, stack, pid as u64)),
+        };
+        if self.slot.replace(pid).is_some() {
+            self.processes[pid - 1] = process;
+            self.scheduler.reuse(pid);
+        } else {
+            self.processes.push(process);
+            self.scheduler.spawn();
+        }
+        let _ = writeln!(Serial, "NANO process.spawn pid={pid} name={name}");
+        self.job = Some(Job {
+            pid,
+            name,
+            args,
+            caller,
+            output: Vec::new(),
+            status: None,
+        });
+        true
     }
 
     /// Mapea la pantalla en el proceso en ejecución.
@@ -533,9 +644,10 @@ impl Runtime {
 
     fn kill(&mut self, frame: &mut Frame, reason: core::fmt::Arguments) {
         let pid = self.scheduler.current();
-        let name = self.processes[pid - 1].name;
+        let name = &self.processes[pid - 1].name;
         let _ = writeln!(Serial, "NANO process.killed pid={pid} name={name} {reason}");
         self.scheduler.finish(pid);
+        self.ended(pid, Exit::Killed);
         self.killed += 1;
         self.resume(frame);
     }
@@ -577,12 +689,38 @@ pub fn syscall(frame: &mut Frame) {
     let pid = runtime.scheduler.current();
     let (root, name) = {
         let process = &runtime.processes[pid - 1];
-        (process.root, process.name)
+        (process.root, process.name.clone())
     };
     let (first, second, third) = (frame.rdi, frame.rsi, frame.rdx);
 
+    let application = runtime.job.as_ref().is_some_and(|job| job.pid == pid);
+    if application && !app::allowed(frame.rax) {
+        frame.rax = error::DENIED;
+        return;
+    }
     frame.rax = match frame.rax {
         call::VERSION => nano_abi::VERSION,
+        call::WRITE if application => {
+            let mut text = [0; app::WRITE_BYTES];
+            let text = &mut text[..second.min(app::WRITE_BYTES as u64) as usize];
+            if !user_copy(root, first, text, false) {
+                error::BAD_ADDRESS
+            } else {
+                if let Some(job) = &mut runtime.job {
+                    job.write(text, &mut Serial, OUTPUT_BYTES);
+                }
+                text.len() as u64
+            }
+        }
+        call::ARGS if application => {
+            let args = runtime.job.as_ref().map_or(&[][..], |job| &job.args);
+            let mut args = args[..args.len().min(second as usize)].to_vec();
+            if user_copy(root, first, &mut args, true) {
+                args.len() as u64
+            } else {
+                error::BAD_ADDRESS
+            }
+        }
         call::EXIT => {
             let _ = writeln!(
                 Serial,
@@ -594,6 +732,7 @@ pub fn syscall(frame: &mut Frame) {
             }
             runtime.scheduler.finish(pid);
             runtime.exited += 1;
+            runtime.ended(pid, Exit::Code(first));
             return runtime.resume(frame);
         }
         call::LOG => {
@@ -760,8 +899,29 @@ pub fn syscall(frame: &mut Frame) {
                     buffer: &mut answer,
                     length: 0,
                 };
-                if let Some(command) = shell::parse(&line[..length], &mut out) {
-                    runtime.execute(command, &mut out);
+                // Al repetirse la llamada, la aplicación sigue o ya acabó.
+                let waiting = runtime.job.as_ref().filter(|job| job.caller == Some(pid));
+                let mut wait = false;
+                if let Some(job) = waiting {
+                    wait = job.status.is_none();
+                    if !wait && let Some(job) = runtime.reap() {
+                        let _ = out.write_str(core::str::from_utf8(&job.output).unwrap_or("?"));
+                        job.report(&mut out);
+                    }
+                } else {
+                    match shell::parse(&line[..length], &mut out) {
+                        Some(Command::Run(run)) => {
+                            wait = runtime.start(run.bytes(), Some(pid), &mut out);
+                        }
+                        Some(command) => runtime.execute(command, &mut out),
+                        None => {}
+                    }
+                }
+                if wait {
+                    runtime.scheduler.block(pid);
+                    frame.rip -= 2;
+                    runtime.save(frame);
+                    return runtime.resume(frame);
                 }
                 let written = out.length;
                 user_copy(root, third, &mut answer[..written], true);

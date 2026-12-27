@@ -46,17 +46,17 @@ fn seed_from_cpu() {
     }
     entropy::add(&data);
 }
+use nano_kernel::net_client::FetchError;
 use nano_kernel::netcfg::{self, Config};
 use nano_kernel::package::Package;
 use nano_kernel::pci;
 
 /// Paquetes reunidos para el disco; FAT12 no admite mucho más.
 const BUNDLE_BYTES: usize = 1536 * 1024;
-/// Espacio para recibir una respuesta HTTP.
-const RESPONSE_BYTES: usize = 512 * 1024;
+/// Espacio inicial para recibir una respuesta HTTP; al actualizar crece hasta
+/// que quepa lo publicado.
+const RESPONSE_BYTES: usize = 1024 * 1024;
 const CATALOG_BYTES: usize = 32 * 1024;
-/// Respuesta HTTP con el kernel.
-const KERNEL_BYTES: usize = 512 * 1024;
 /// Respuesta HTTP con un controlador; cabe en el heap.
 const DRIVER_BYTES: usize = 64 * 1024;
 
@@ -390,14 +390,13 @@ impl Installer<'_> {
         // Fuera de la lista mientras se descarga con el resto del instalador.
         let mut target = self.disks.remove(disk);
         let trial = nano_kernel::install::can_stage(target.as_mut());
-        let result =
-            packages::with_partition(frames, target.as_mut(), system, |frames, to, old| {
-                packages::with_memory(
-                    frames,
-                    BUNDLE_BYTES + RESPONSE_BYTES + KERNEL_BYTES,
-                    |frames, arena| {
+        let mut room = RESPONSE_BYTES;
+        let result = loop {
+            let result =
+                packages::with_partition(frames, target.as_mut(), system, |frames, to, old| {
+                    packages::with_memory(frames, BUNDLE_BYTES + 2 * room, |frames, arena| {
                         let (bundle, rest) = arena.split_at_mut(BUNDLE_BYTES);
-                        let (response, published) = rest.split_at_mut(RESPONSE_BYTES);
+                        let (response, published) = rest.split_at_mut(room);
                         let file = |name| fat::read(old, name).unwrap_or_default();
                         let efi = fat::read(old, b"BOOTX64 EFI").ok_or(Failure::NotInstalled)?;
                         let chosen = core::str::from_utf8(file(packages::PROFILES))
@@ -476,9 +475,14 @@ impl Installer<'_> {
                         };
                         packages::update_disk(frames, to, kernel, &contents)?;
                         Ok(1)
-                    },
-                )
-            });
+                    })
+                });
+            // Algo no cupo: se repite con el doble. El tope es la memoria.
+            match result {
+                Err(Failure::Network(FetchError::TooLarge)) => room *= 2,
+                other => break other,
+            }
+        };
         self.disks.insert(disk, target);
         self.frames = Some(frames);
         if result? == 0 {
