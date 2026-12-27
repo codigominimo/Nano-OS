@@ -400,12 +400,19 @@ impl Controller {
         let setup = u64::from(u32::from_le_bytes([kind, code, low, high]))
             | u64::from(index) << 32
             | u64::from(length) << 48;
-        let direction = if length == 0 { 0 } else { 3 };
+        let input = kind & 0x80 != 0;
+        let direction = match (length, input) {
+            (0, _) => 0,
+            (_, true) => 3,
+            (_, false) => 2,
+        };
         ring.push(setup, 8, SETUP << 10 | 1 << 6 | direction << 16);
         if length != 0 {
-            ring.push(buffer, u32::from(length), DATA << 10 | 1 << 16);
+            let way = u32::from(input) << 16;
+            ring.push(buffer, u32::from(length), DATA << 10 | way);
         }
-        let back = u32::from(length == 0) << 16;
+        // El estado viaja en sentido contrario a los datos.
+        let back = u32::from(length == 0 || !input) << 16;
         ring.push(0, 0, STATUS_STAGE << 10 | 1 << 5 | back);
         self.registers
             .write32(self.doorbells + u64::from(slot) * 4, 1);

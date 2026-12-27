@@ -151,7 +151,7 @@ None has been tested on real hardware. On a machine with disks, the installer wr
 
 ## What the base ISO contains
 
-Kernel, the virtio bus, network and randomness drivers, the Intel, Realtek, PCnet and vmxnet3 network cards, CDC-ECM USB adapters, USB (xHCI) and PS/2 keyboard and mouse, console (serial and screen), PCI/ACPI detection, network client and installer. No packages, HTTP server or desktop. No disk driver.
+Kernel, the virtio bus, network and randomness drivers, the Intel, Realtek, PCnet and vmxnet3 network cards, CDC-ECM and RNDIS USB network, USB (xHCI) and PS/2 keyboard and mouse, console (serial and screen), PCI/ACPI detection, network client and installer. No packages, HTTP server or desktop. No disk driver.
 
 | Network in the ISO | Cards | Tested on |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ Kernel, the virtio bus, network and randomness drivers, the Intel, Realtek, PCne
 | `realtek-net` | 8139C+, 8168/8111, 8125 and 8126 | QEMU: `rtl8139` |
 | `pcnet` | AMD PCnet-PCI (VirtualBox and old virtual machines) | QEMU: `pcnet` |
 | `vmxnet3` | VMware paravirtual | QEMU: `vmxnet3` |
-| `usb-input` | USB Ethernet adapters of the standard CDC-ECM class, directly or behind a hub | QEMU: `usb-net` |
+| `usb-input` | USB network: CDC-ECM adapters and RNDIS (Android phones sharing their connection), directly or behind a hub | QEMU: `usb-net`, in both modes |
 
 The I219, I225/I226 and every Realtek gigabit and 2.5 gigabit card are **untested**: QEMU does not emulate them. With several cards, the first one that gets an address is used; without a cable, each one delays the boot by a few seconds.
 
@@ -192,7 +192,7 @@ The watchdog is a repository driver (table above). Tested in QEMU, not on real h
 
 - **The repository is trusted by its key, not by certificates.** Downloads use TLS 1.3 against the P-256 key fixed at build time, so a public server such as GitHub cannot be used directly. See [HTTPS](#https).
 - The DHCP lease is not renewed. Only the first DNS server and IPv4 addresses are used. Neither is authenticated.
-- No Wi-Fi. Of USB network adapters only CDC-ECM: not the ones that need a vendor driver, nor RNDIS or CDC-NCM. Of hardware RAID only MegaRAID 1078 and 2108; no disks behind Intel VMD. SCSI controllers expose the first eight targets (LUN 0); storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
+- No Wi-Fi. Of USB network only CDC-ECM and RNDIS: not the adapters that need a vendor driver, nor CDC-NCM. A phone must already be sharing its connection when the machine is powered on. Of hardware RAID only MegaRAID 1078 and 2108; no disks behind Intel VMD. SCSI controllers expose the first eight targets (LUN 0); storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
 - Drivers cannot be loaded from USB.
 - Packages are not read from USB; "local packages" means included in the ISO itself.
 - The `ai` macromodule needs the model on the medium: the base ISO cannot install it.

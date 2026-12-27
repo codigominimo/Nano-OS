@@ -151,7 +151,7 @@ Ninguno se ha probado en hardware real. En un equipo con disco, el instalador es
 
 ## Qué incluye la ISO base
 
-Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red Intel, Realtek, PCnet y vmxnet3, los adaptadores USB CDC-ECM, teclado y ratón USB (xHCI) y PS/2, consola (serie y pantalla), detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
+Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red Intel, Realtek, PCnet y vmxnet3, la red USB CDC-ECM y RNDIS, teclado y ratón USB (xHCI) y PS/2, consola (serie y pantalla), detección de PCI/ACPI, cliente de red e instalador. Ningún paquete, servidor HTTP ni escritorio. Ningún controlador de disco.
 
 | Red en la ISO | Tarjetas | Probado en |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red
 | `realtek-net` | 8139C+, 8168/8111, 8125 y 8126 | QEMU: `rtl8139` |
 | `pcnet` | AMD PCnet-PCI (VirtualBox y máquinas virtuales antiguas) | QEMU: `pcnet` |
 | `vmxnet3` | paravirtual de VMware | QEMU: `vmxnet3` |
-| `usb-input` | adaptadores Ethernet USB de la clase estándar CDC-ECM, directos o tras un concentrador | QEMU: `usb-net` |
+| `usb-input` | red por USB: adaptadores CDC-ECM y RNDIS (móviles Android compartiendo conexión), directos o tras un concentrador | QEMU: `usb-net`, en los dos modos |
 
 Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han probado**: QEMU no las emula. Con varias tarjetas se usa la primera que consigue dirección; sin cable, cada una retrasa el arranque unos segundos.
 
@@ -192,7 +192,7 @@ El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU
 
 - **Se confía en el repositorio por su clave, no por certificados.** La descarga usa TLS 1.3 contra la clave P-256 fijada al compilar, así que no se puede usar directamente un servidor público como GitHub. Ver [HTTPS](#https).
 - La concesión DHCP no se renueva. Del DNS solo se usan el primer servidor y direcciones IPv4. Ninguno de los dos va autenticado.
-- No hay Wi-Fi. De adaptadores de red USB solo CDC-ECM: no los que piden un controlador del fabricante, ni RNDIS o CDC-NCM. De RAID por hardware solo MegaRAID 1078 y 2108; no hay discos tras Intel VMD. De las controladoras SCSI se ven los ocho primeros destinos (LUN 0); en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
+- No hay Wi-Fi. De red por USB solo CDC-ECM y RNDIS: no los adaptadores que piden un controlador del fabricante, ni CDC-NCM. El móvil debe estar ya compartiendo la conexión al encender el equipo. De RAID por hardware solo MegaRAID 1078 y 2108; no hay discos tras Intel VMD. De las controladoras SCSI se ven los ocho primeros destinos (LUN 0); en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.

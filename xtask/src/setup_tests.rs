@@ -335,5 +335,32 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("{model}: {e}"))?;
         println!("ok setup::installs-over-{model}");
     }
+
+    // La misma tarjeta USB de QEMU, hablando RNDIS.
+    let media = Media {
+        initrd: None,
+        packages: None,
+        install: None,
+        remove: None,
+        model: None,
+        setup: Some(host(port)),
+    };
+    let rndis = build_media("nano-setup-rndis", Some("selftest-rndis"), media)?.iso;
+    let disk = blank_disk("disk-nic.img")?;
+    let args = disk_args(&disk, "");
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend([NETWORK[0], NETWORK[1], "-device", "qemu-xhci"]);
+    extra.extend([NETWORK[2], "usb-net,netdev=n0"]);
+    let run = qemu::converse(&rndis, &extra, &answers("server"), true, TIMEOUT)?;
+    contains(
+        &run.serial,
+        &[
+            "NANO usb.network=rndis",
+            "NANO net.ip=10.0.2.15 source=dhcp",
+            "NANO install=ok disk=0",
+        ],
+    )
+    .map_err(|e| format!("rndis: {e}"))?;
+    println!("ok setup::installs-over-rndis");
     Ok(())
 }

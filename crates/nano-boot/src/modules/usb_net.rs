@@ -1,13 +1,15 @@
-//! Adaptadores Ethernet USB de la clase estándar CDC-ECM. Cuelga del
-//! controlador xHCI de `usb_input`, con una recepción siempre pedida.
+//! Red por USB: la clase estándar CDC-ECM y RNDIS, el de los móviles Android.
+//! Cuelga del controlador xHCI de `usb_input`, con una recepción siempre
+//! pedida.
 
 use super::{CONFIGURE_ENDPOINT, CONTROLLERS, Controller, NORMAL, Ring, SHORT_PACKET, SUCCESS};
-use super::{TRANSFER_EVENT, page, set, set64};
+use super::{TRANSFER_EVENT, page, set, set64, settle};
 use crate::modules::Platform;
 use crate::serial::Serial;
 use core::fmt::Write;
 use core::ptr::read_volatile;
 use nano_kernel::net::{FRAME_MAX, Nic};
+use nano_kernel::rndis;
 
 /// Búfer de recepción: de sobra para una trama.
 const BUFFER: u32 = 2048;
@@ -21,14 +23,25 @@ pub struct Adapter {
     input: (u32, Ring, u64),
     output: (u32, Ring, u64),
     packet: u32,
-    /// Longitud de la trama que espera en el búfer de entrada.
-    ready: Option<usize>,
+    /// Envuelve cada trama en su cabecera.
+    rndis: bool,
+    /// Bytes recibidos y por dónde se va leyendo.
+    ready: Option<(usize, usize)>,
 }
 
-/// Lo que hace falta de la configuración con interfaz ECM.
+/// Cómo se habla con el adaptador.
+#[derive(Clone, Copy)]
+enum Protocol {
+    /// La cadena del descriptor con la MAC.
+    Ecm(u8),
+    /// La interfaz por la que van los mensajes de control.
+    Rndis(u8),
+}
+
+/// Lo que hace falta de una configuración de red.
 struct Layout {
     value: u8,
-    mac_string: u8,
+    protocol: Protocol,
     data_interface: u8,
     alternate: u8,
     /// (índice de contexto, tamaño de paquete) de entrada y de salida.
@@ -42,14 +55,19 @@ fn byte(data: u64, at: usize) -> u8 {
 
 fn parse(data: u64, total: usize) -> Option<Layout> {
     let (mut at, mut control, mut mac_string) = (0, false, None);
+    let mut rndis_control = None;
     let (mut data_interface, mut current) = (None, None);
     let mut endpoints = [None; 2];
     while at + 2 <= total && byte(data, at) >= 2 {
         match byte(data, at + 1) {
             4 => {
-                let class = [byte(data, at + 5), byte(data, at + 6)];
+                let class = [byte(data, at + 5), byte(data, at + 6), byte(data, at + 7)];
                 // Comunicaciones, modelo Ethernet; y la interfaz de datos.
-                control = class == [2, 6];
+                control = class[..2] == [2, 6];
+                // Las tres formas en que se anuncia RNDIS.
+                if [[0xE0, 1, 3], [2, 2, 0xFF], [0xEF, 4, 1]].contains(&class) {
+                    rndis_control = Some(byte(data, at + 2));
+                }
                 current = (class[0] == 0x0A).then(|| (byte(data, at + 2), byte(data, at + 3)));
                 if data_interface.is_none() {
                     endpoints = [None; 2];
@@ -73,7 +91,10 @@ fn parse(data: u64, total: usize) -> Option<Layout> {
     let (data_interface, alternate) = data_interface?;
     Some(Layout {
         value: byte(data, 5),
-        mac_string: mac_string?,
+        protocol: match mac_string {
+            Some(string) => Protocol::Ecm(string),
+            None => Protocol::Rndis(rndis_control?),
+        },
         data_interface,
         alternate,
         endpoints: [endpoints[0]?, endpoints[1]?],
@@ -93,34 +114,28 @@ impl Controller {
         (slot_context, entries): (u64, u32),
         configurations: u8,
     ) -> Result<bool, &'static str> {
+        // Se prefiere la clase estándar; si no la hay, RNDIS.
         let mut layout = None;
         for index in 0..configurations.min(4) {
             let request = [0x80, 6, index, 2];
             self.control(slot, ring, request, 0, data, 9)?;
             let total = u16::from_le_bytes([byte(data, 2), byte(data, 3)]).min(4096);
             self.control(slot, ring, request, 0, data, total)?;
-            layout = parse(data, usize::from(total));
-            if layout.is_some() {
-                break;
+            match parse(data, usize::from(total)) {
+                // La prueba de RNDIS descarta la estándar, que QEMU da a la vez.
+                Some(found) if matches!(found.protocol, Protocol::Ecm(_)) => {
+                    if !cfg!(feature = "selftest-rndis") {
+                        layout = Some(found);
+                        break;
+                    }
+                }
+                found => layout = layout.or(found),
             }
         }
         let Some(layout) = layout else {
             return Ok(false);
         };
         self.control(slot, ring, [0, 9, layout.value, 0], 0, 0, 0)?;
-
-        // La MAC es una cadena de doce cifras hexadecimales en UTF-16.
-        let string = [0x80, 6, layout.mac_string, 3];
-        self.control(slot, ring, string, 0x0409, data, 26)?;
-        let mut mac = [0; 6];
-        for (index, value) in mac.iter_mut().enumerate() {
-            let digit = |at: usize| {
-                char::from(byte(data, 2 + at * 2))
-                    .to_digit(16)
-                    .ok_or("invalid USB network address")
-            };
-            *value = (digit(index * 2)? << 4 | digit(index * 2 + 1)?) as u8;
-        }
 
         let size = self.context;
         let (mut flags, mut last) = (1, 1);
@@ -147,24 +162,106 @@ impl Controller {
         set(slot_context, entries | last << 27);
         self.order(input, CONFIGURE_ENDPOINT << 10 | slot << 24)?;
 
-        // Interfaz de datos activa y filtro: propio, difusión y multidifusión.
+        // Interfaz de datos activa.
         let alternate = [1, 11, layout.alternate, 0];
         let interface = u16::from(layout.data_interface);
-        self.control(slot, ring, alternate, interface, 0, 0)?;
-        self.control(slot, ring, [0x21, 0x43, 0x0E, 0], 0, 0, 0)?;
-
+        if layout.alternate != 0 {
+            self.control(slot, ring, alternate, interface, 0, 0)?;
+        }
+        let (mac, rndis) = match layout.protocol {
+            Protocol::Ecm(string) => {
+                // Filtro: propio, difusión y multidifusión.
+                self.control(slot, ring, [0x21, 0x43, 0x0E, 0], interface, 0, 0)?;
+                (self.mac_string(slot, ring, data, string)?, false)
+            }
+            Protocol::Rndis(control) => (self.rndis(slot, ring, data, control)?, true),
+        };
         let mut adapter = Adapter {
             slot,
             mac,
             input: receive,
             output: send,
             packet: layout.endpoints[1].1.max(1),
+            rndis,
             ready: None,
         };
         self.arm(&mut adapter);
         self.adapters.push(adapter);
-        let _ = writeln!(Serial, "NANO usb.network");
+        let kind = if rndis { "rndis" } else { "ecm" };
+        let _ = writeln!(Serial, "NANO usb.network={kind}");
         Ok(true)
+    }
+
+    /// La MAC de ECM: una cadena de doce cifras hexadecimales en UTF-16.
+    fn mac_string(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        data: u64,
+        index: u8,
+    ) -> Result<[u8; 6], &'static str> {
+        self.control(slot, ring, [0x80, 6, index, 3], 0x0409, data, 26)?;
+        let mut mac = [0; 6];
+        for (index, value) in mac.iter_mut().enumerate() {
+            let digit = |at: usize| {
+                char::from(byte(data, 2 + at * 2))
+                    .to_digit(16)
+                    .ok_or("invalid USB network address")
+            };
+            *value = (digit(index * 2)? << 4 | digit(index * 2 + 1)?) as u8;
+        }
+        Ok(mac)
+    }
+
+    /// Envía un mensaje RNDIS y espera su respuesta, que queda en `data`.
+    fn exchange(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        data: u64,
+        interface: u8,
+        (kind, request, body): (u32, u32, &[u32]),
+    ) -> Result<(), &'static str> {
+        // SAFETY: marco propio; no hay ninguna transferencia en vuelo.
+        let buffer = unsafe { core::slice::from_raw_parts_mut(data as *mut u8, 1024) };
+        let length = rndis::control(buffer, kind, request, body) as u16;
+        let interface = u16::from(interface);
+        self.control(slot, ring, [0x21, 0x00, 0, 0], interface, data, length)?;
+        // Se pregunta hasta que la respuesta esté lista.
+        for _ in 0..50 {
+            buffer.fill(0);
+            self.control(slot, ring, [0xA1, 0x01, 0, 0], interface, data, 1024)?;
+            if rndis::succeeded(buffer, kind, request) {
+                return Ok(());
+            }
+            settle(self.tsc_khz, 10, || false);
+        }
+        Err("the RNDIS device does not answer")
+    }
+
+    /// Arranca RNDIS, pide la MAC y abre el filtro de recepción.
+    fn rndis(
+        &mut self,
+        slot: u32,
+        ring: &mut Ring,
+        data: u64,
+        interface: u8,
+    ) -> Result<[u8; 6], &'static str> {
+        // Versión 1.0 y el mayor mensaje que se admite.
+        let start = (rndis::INITIALIZE, 1, &[1, 0, BUFFER][..]);
+        self.exchange(slot, ring, data, interface, start)?;
+        // El mensaje debe reservar el sitio de la respuesta.
+        let query = (rndis::QUERY, 2, &[rndis::ADDRESS, 6, 20, 0, 0, 0][..]);
+        self.exchange(slot, ring, data, interface, query)?;
+        // SAFETY: como en `exchange`.
+        let reply = unsafe { core::slice::from_raw_parts(data as *const u8, 1024) };
+        let mac = rndis::answer(reply)
+            .and_then(|found| found.first_chunk().copied())
+            .ok_or("invalid USB network address")?;
+        // Propio, toda la multidifusión y difusión.
+        let filter = (rndis::SET, 3, &[rndis::PACKET_FILTER, 4, 20, 0, 0x0D][..]);
+        self.exchange(slot, ring, data, interface, filter)?;
+        Ok(mac)
     }
 
     fn arm(&self, adapter: &mut Adapter) {
@@ -185,7 +282,7 @@ impl Controller {
         };
         if code == SUCCESS || code == SHORT_PACKET {
             let length = BUFFER.saturating_sub(residual) as usize;
-            self.adapters[index].ready = Some(length);
+            self.adapters[index].ready = Some((length, 0));
         }
     }
 }
@@ -221,16 +318,29 @@ impl Nic for Card {
         controller.collect();
         let mut adapters = core::mem::take(&mut controller.adapters);
         let adapter = &mut adapters[self.adapter];
-        let found = adapter.ready.take().map(|length| {
-            let length = length.min(frame.len());
+        let found = adapter.ready.take().and_then(|(length, at)| {
             // SAFETY: marco propio que el controlador acaba de devolver.
             let data = unsafe { core::slice::from_raw_parts(adapter.input.2 as *const u8, length) };
-            frame[..length].copy_from_slice(data);
-            controller.arm(adapter);
-            length
+            // Un mensaje RNDIS puede traer varias tramas seguidas.
+            let (start, size, next) = if adapter.rndis {
+                match rndis::packet(&data[at..]) {
+                    Some((start, size, total)) => (at + start, size, at + total),
+                    None => (0, 0, length),
+                }
+            } else {
+                (0, length, length)
+            };
+            let size = size.min(frame.len());
+            frame[..size].copy_from_slice(&data[start..start + size]);
+            if next + rndis::HEADER <= length {
+                adapter.ready = Some((length, next));
+            } else {
+                controller.arm(adapter);
+            }
+            (size != 0).then_some(size)
         });
         controller.adapters = adapters;
-        found.filter(|&length| length != 0)
+        found
     }
 
     fn send(&mut self, frame: &[u8]) {
@@ -243,12 +353,17 @@ impl Nic for Card {
         let slot = adapter.slot;
         let packet = adapter.packet as usize;
         let (dci, ring, buffer) = &mut adapter.output;
+        let head = if adapter.rndis { rndis::HEADER } else { 0 };
+        let length = head + frame.len();
         // SAFETY: marco propio; el envío anterior ya terminó.
-        let data = unsafe { core::slice::from_raw_parts_mut(*buffer as *mut u8, frame.len()) };
-        data.copy_from_slice(frame);
-        ring.push(*buffer, frame.len() as u32, TRANSFER);
+        let data = unsafe { core::slice::from_raw_parts_mut(*buffer as *mut u8, length) };
+        if adapter.rndis {
+            rndis::header(data, frame.len());
+        }
+        data[head..].copy_from_slice(frame);
+        ring.push(*buffer, length as u32, TRANSFER);
         // Un múltiplo del paquete se cierra con uno vacío.
-        let transfers = if frame.len().is_multiple_of(packet) {
+        let transfers = if length.is_multiple_of(packet) {
             ring.push(*buffer, 0, TRANSFER);
             2
         } else {
