@@ -18,6 +18,18 @@ pub fn inb(port: u16) -> u8 {
     value
 }
 
+pub fn outw(port: u16, value: u16) {
+    // SAFETY: igual que `outb`.
+    unsafe { asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack)) };
+}
+
+pub fn inw(port: u16) -> u16 {
+    let value: u16;
+    // SAFETY: igual que `outb`.
+    unsafe { asm!("in ax, dx", out("ax") value, in("dx") port, options(nomem, nostack)) };
+    value
+}
+
 pub fn outl(port: u16, value: u32) {
     // SAFETY: igual que `outb`.
     unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack)) };

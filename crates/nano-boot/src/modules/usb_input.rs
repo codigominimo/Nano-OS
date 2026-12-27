@@ -21,6 +21,8 @@ use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, 
 use nano_kernel::pci;
 use nano_kernel::tablet::Tablet;
 
+#[path = "usb_bluetooth.rs"]
+mod bluetooth;
 #[path = "usb_net.rs"]
 mod net;
 
@@ -110,6 +112,7 @@ pub fn poll(mut event: impl FnMut(Event)) {
     // SAFETY: un solo procesador y el kernel no se interrumpe a sí mismo.
     for controller in unsafe { &mut *CONTROLLERS.0.get() } {
         controller.collect();
+        controller.serve_radios();
         controller.pending.drain(..).for_each(&mut event);
     }
 }
@@ -144,6 +147,15 @@ struct Ring {
 }
 
 impl Ring {
+    /// Marcador mientras el anillo real está prestado.
+    fn empty() -> Self {
+        Self {
+            base: 0,
+            next: 0,
+            cycle: 0,
+        }
+    }
+
     fn new(platform: &mut Platform) -> Result<Self, &'static str> {
         let base = page(platform)?;
         set64(base + (TRBS as u64 - 1) * 16, base);
@@ -211,6 +223,7 @@ struct Storage {
 struct Controller {
     disks: Vec<Storage>,
     adapters: Vec<net::Adapter>,
+    radios: Vec<bluetooth::Adapter>,
     registers: Registers,
     operational: u64,
     runtime: u64,
@@ -294,6 +307,11 @@ impl Controller {
 
     /// Si el evento es de un teclado o ratón, lo traduce y vuelve a pedir.
     fn report(&mut self, completion: &Completion, residual: u32) {
+        // Lo recibido por un adaptador no es un informe HID.
+        let good = completion.code == SUCCESS || completion.code == SHORT_PACKET;
+        if good && self.radio_data(completion.slot, completion.dci, residual) {
+            return;
+        }
         let found = self
             .endpoints
             .iter_mut()
@@ -584,6 +602,7 @@ impl Controller {
         let device_descriptor = [0x80, 6, 0, 1];
         self.control(slot, &mut ring, device_descriptor, 0, data, 8)?;
         let class = byte(4);
+        let kind = [byte(5), byte(6)];
         // A velocidad completa, el tamaño real se sabe al leerlo.
         if speed == 1 && u32::from(byte(7)) != packet {
             packet = u32::from(byte(7));
@@ -613,6 +632,43 @@ impl Controller {
         let total = u16::from_le_bytes([byte(2), byte(3)]).min(4096);
         self.control(slot, &mut ring, configuration, 0, data, total)?;
 
+        // Controlador inalámbrico, radiofrecuencia, Bluetooth.
+        if class == 0xE0 && kind == [1, 1] {
+            let mut ends: [Option<(u32, u32, u32)>; 3] = [None; 3];
+            let mut at = 0;
+            while at + 7 <= u64::from(total) && byte(at) >= 2 {
+                if byte(at + 1) == 5 {
+                    let address = byte(at + 2);
+                    let into = address & 0x80 != 0;
+                    // Tipos de contexto: 7 interrupción, 6 y 2 masivos.
+                    let found = match (byte(at + 3) & 3, into) {
+                        (3, true) => Some((0, 7)),
+                        (2, true) => Some((1, 6)),
+                        (2, false) => Some((2, 2)),
+                        _ => None,
+                    };
+                    if let Some((index, context)) = found
+                        && ends[index].is_none()
+                    {
+                        let dci = u32::from(address & 0xF) * 2 + u32::from(into);
+                        let packet = u16::from_le_bytes([byte(at + 4), byte(at + 5)]) & 0x7FF;
+                        ends[index] = Some((dci, u32::from(packet), context));
+                    }
+                }
+                at += u64::from(byte(at));
+            }
+            if let [Some(events), Some(bulk_in), Some(bulk_out)] = ends {
+                return self.bluetooth(
+                    platform,
+                    slot,
+                    ring,
+                    (input, data),
+                    (slot_context, place.route | speed << 20),
+                    [events, bulk_in, bulk_out],
+                    byte(5),
+                );
+            }
+        }
         // Cinco niveles de concentradores, como admite la ruta.
         if class == 9 && place.depth < 5 {
             self.control(slot, &mut ring, [0, 9, byte(5), 0], 0, 0, 0)?;
@@ -860,6 +916,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Controller, &'st
         endpoints: Vec::new(),
         disks: Vec::new(),
         adapters: Vec::new(),
+        radios: Vec::new(),
         // Reservada ya: no debe crecer con procesos en marcha.
         pending: VecDeque::with_capacity(64),
         tsc_khz,

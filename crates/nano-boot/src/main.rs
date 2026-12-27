@@ -21,8 +21,10 @@ mod process;
 mod ps2;
 mod selftest;
 mod serial;
+mod spi;
 mod timer;
 mod uefi;
+mod usb_old;
 mod vmmouse;
 
 use alloc::boxed::Box;
@@ -281,6 +283,8 @@ extern "efiapi" fn run() -> ! {
     }
     summary.report(&devices, &loader.claimed);
     i2c::start(&mut platform, &devices);
+    usb_old::start(&mut platform, &devices);
+    spi::start(&mut platform, &devices);
 
     timer::init();
     // Se anota en pantalla: en un portátil dice qué teclado esperar.

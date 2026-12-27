@@ -1,6 +1,7 @@
 //! Árbol de dispositivos (FDT): la RAM, lo reservado y la frecuencia del
 //! temporizador. La entrada no es de fiar: todo acceso se comprueba.
 
+use crate::matrix::{self, Keypad};
 use crate::memory::{MemoryRegion, PAGE_SIZE, RegionKind};
 
 const MAGIC: u32 = 0xD00D_FEED;
@@ -46,6 +47,10 @@ pub struct Machine {
     pub bootargs: [u8; 128],
     /// Dirección y longitud del volumen de arranque que dejó el cargador.
     pub boot_volume: Option<(u64, u64)>,
+    /// Primer GPIO PL061.
+    pub gpio: Option<u64>,
+    /// Teclado de matriz, sobre ese GPIO.
+    pub keypad: Option<Keypad>,
 }
 
 impl Machine {
@@ -72,6 +77,12 @@ struct Node<'a> {
     pci: bool,
     reg: &'a [u8],
     ranges: &'a [u8],
+    gpio: bool,
+    matrix: bool,
+    rows: &'a [u8],
+    columns: &'a [u8],
+    keymap: &'a [u8],
+    active_low: bool,
 }
 
 impl Node<'_> {
@@ -88,6 +99,44 @@ impl Node<'_> {
             Some((start, start.checked_add(be64(entry, 20)?)?))
         })?;
         Some(PciHost { ecam, window })
+    }
+}
+
+impl Node<'_> {
+    /// Las líneas de `row-gpios` o `col-gpios`: controlador, línea y opciones.
+    fn lines(data: &[u8]) -> Option<([u8; matrix::LINES], u8)> {
+        let entries = data.as_chunks::<12>().0;
+        let mut out = [0; matrix::LINES];
+        if entries.is_empty() || entries.len() > out.len() {
+            return None;
+        }
+        for (line, entry) in out.iter_mut().zip(entries) {
+            *line = u8::try_from(be32(entry, 4)?).ok().filter(|&l| l < 8)?;
+        }
+        Some((out, entries.len() as u8))
+    }
+
+    fn keypad(&self) -> Option<Keypad> {
+        if !self.matrix {
+            return None;
+        }
+        let (rows, row_count) = Self::lines(self.rows)?;
+        let (columns, column_count) = Self::lines(self.columns)?;
+        let mut keys = [0; matrix::LINES * matrix::LINES];
+        for entry in self.keymap.as_chunks::<4>().0 {
+            let value = u32::from_be_bytes(*entry);
+            let (row, column) = ((value >> 24) as usize, (value >> 16 & 0xFF) as usize);
+            if row < matrix::LINES && column < matrix::LINES {
+                keys[row * matrix::LINES + column] = value as u16;
+            }
+        }
+        Some(Keypad {
+            rows,
+            columns,
+            size: (row_count, column_count),
+            active_low: self.active_low,
+            keys,
+        })
     }
 }
 
@@ -143,6 +192,8 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
         pci: None,
         bootargs: [0; 128],
         boot_volume: None,
+        gpio: None,
+        keypad: None,
     };
 
     // Bloque de reservas de la cabecera, terminado en (0, 0).
@@ -169,6 +220,10 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
         match token {
             BEGIN_NODE => {
                 machine.pci = machine.pci.or_else(|| node.host());
+                machine.keypad = machine.keypad.or_else(|| node.keypad());
+                if node.gpio {
+                    machine.gpio = machine.gpio.or_else(|| be64(node.reg, 0));
+                }
                 node = Node::default();
                 let name = cstr(blob, at)?;
                 at += (name.len() + 1).next_multiple_of(4);
@@ -180,6 +235,10 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
             }
             END_NODE => {
                 machine.pci = machine.pci.or_else(|| node.host());
+                machine.keypad = machine.keypad.or_else(|| node.keypad());
+                if node.gpio {
+                    machine.gpio = machine.gpio.or_else(|| be64(node.reg, 0));
+                }
                 node = Node::default();
                 depth -= 1;
                 if depth == 0 {
@@ -197,9 +256,15 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                 match name {
                     b"compatible" => {
                         let mut names = value.split(|&b| b == 0);
-                        node.pci = names.any(|n| n == b"pci-host-ecam-generic");
+                        node.pci = names.clone().any(|n| n == b"pci-host-ecam-generic");
+                        node.gpio = names.clone().any(|n| n == b"arm,pl061");
+                        node.matrix = names.any(|n| n == b"gpio-matrix-keypad");
                     }
                     b"ranges" => node.ranges = value,
+                    b"row-gpios" => node.rows = value,
+                    b"col-gpios" => node.columns = value,
+                    b"linux,keymap" => node.keymap = value,
+                    b"gpio-activelow" | b"gpio-active-low" => node.active_low = true,
                     b"nano,boot-volume" if depth == 1 => {
                         machine.boot_volume = Some((be64(value, 0)?, be64(value, 8)?));
                     }

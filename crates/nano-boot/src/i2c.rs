@@ -46,6 +46,8 @@ struct State {
     /// Bases que da ACPI.
     bases: Vec<u64>,
     active: Vec<Active>,
+    /// Teclas mantenidas del teclado SPI, que se sondea con estos.
+    spi: Hid,
     next: u64,
     period: u64,
 }
@@ -155,6 +157,7 @@ fn identify(registers: &mut Mmio, chip: &Chip) {
 
 pub fn poll(mut event: impl FnMut(Event)) {
     let state = state();
+    crate::spi::poll(&mut state.spi, &mut event);
     // SAFETY: instrucción siempre disponible en x86-64.
     let now = unsafe { core::arch::x86_64::_rdtsc() };
     if state.active.is_empty() || now < state.next {

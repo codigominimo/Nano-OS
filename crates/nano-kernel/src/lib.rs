@@ -7,7 +7,9 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod aml;
+pub mod apple_spi;
 mod bitmap;
+pub mod bluetooth;
 pub mod boot_state;
 pub mod catalog;
 pub mod elf;
@@ -22,6 +24,7 @@ pub mod i2c;
 pub mod initrd;
 pub mod input;
 pub mod install;
+pub mod matrix;
 pub mod memory;
 pub mod module;
 pub mod net;
@@ -37,6 +40,7 @@ pub mod rndis;
 pub mod rtc;
 pub mod shell;
 pub mod tablet;
+pub mod usb;
 pub mod virtio;
 
 use core::fmt::{self, Write};

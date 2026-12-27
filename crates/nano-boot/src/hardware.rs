@@ -131,7 +131,10 @@ fn report_serial_buses(table: &[u8]) {
                         crate::i2c::declare(address, p.id, p.hid);
                         ("i2c", address, speed)
                     }
-                    aml::Bus::Spi { select, speed } => ("spi", select, speed),
+                    aml::Bus::Spi { select, speed } => {
+                        crate::spi::declare(p.id.as_str());
+                        ("spi", select, speed)
+                    }
                 };
                 writeln!(
                     Serial,

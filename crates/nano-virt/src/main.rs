@@ -11,6 +11,7 @@ mod arch;
 mod devices;
 #[path = "../../nano-boot/src/heap.rs"]
 mod heap;
+mod keypad;
 mod process;
 mod repo;
 mod screen;
@@ -149,6 +150,7 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     let pci = machine.pci.map(|host| (host.ecam, devices::assign(&host)));
     let mmio = pci.as_ref().map(|(ecam, found)| (*ecam, found.window));
     let (root, tables) = init_paging(&mut frames, &machine, &image, mmio);
+    keypad::start(machine.gpio.zip(machine.keypad));
     println!("NANO paging=ok");
     println!("NANO mem.page_tables_kib={}", tables * PAGE / 1024);
 
@@ -322,6 +324,9 @@ fn init_paging(
     };
     for &device in arch::DEVICES {
         map(device, PAGE, Kind::Device);
+    }
+    if let (Some(gpio), Some(_)) = (machine.gpio, machine.keypad) {
+        map(gpio, PAGE, Kind::Device);
     }
     // El bus 0 del espacio de configuración y las BAR repartidas.
     if let Some((ecam, (start, end))) = pci {

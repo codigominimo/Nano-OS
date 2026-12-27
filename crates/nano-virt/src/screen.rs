@@ -135,6 +135,9 @@ pub fn poll(frequency: u64, always: bool) {
     for device in &mut state.inputs {
         device.poll(&mut |event| state.events.get_or_insert_default().push(event));
     }
+    crate::keypad::poll(frequency, |event| {
+        state.events.get_or_insert_default().push(event);
+    });
     if (state.dirty || always) && arch::counter().wrapping_sub(state.shown) >= frequency / 30 {
         present_now(state);
     }

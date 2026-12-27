@@ -355,6 +355,7 @@ impl Runtime {
             ps2::poll(&mut self.decoder, &mut self.events, absolute);
             usb_input::poll(|event| self.events.push(event));
             crate::i2c::poll(|event| self.events.push(event));
+            crate::usb_old::poll(|event| self.events.push(event));
             virtio_input::poll(|event| self.events.push(event));
             virtio_gpu::present(false);
             if !self.events.is_empty() {
