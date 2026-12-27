@@ -27,6 +27,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("adduser", "adduser [--admin] <name>"),
     ("cat", "cat <file>..."),
     ("cd", "cd [dir]"),
+    ("chmod", "chmod [-R] <mode> <path>..."),
+    ("chown", "chown [-R] <user> <path>..."),
     ("clear", "clear"),
     ("cp", "cp [-r] <from> <to>"),
     ("date", "date"),
@@ -112,6 +114,8 @@ const FILE: &[&[u8]] = &[
     b"uptime",
     b"whoami",
     b"id",
+    b"chmod",
+    b"chown",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -28,7 +28,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Texto | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspección | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware y registro | `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
-| Usuarios | `whoami`, `id`, `adduser [--admin]`, `deluser`, `passwd`, `su`, `logout` |
+| Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
 | Sistema | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
@@ -57,4 +57,10 @@ Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con 
 
 Al principio solo está `user`, administrador y sin contraseña. `adduser ana` crea un usuario normal con su carpeta `/N/home/ana` y pide una contraseña, que puede quedar vacía. Solo los administradores añaden, borran o cambian a otros. `su` cambia de usuario (a un administrador no le pide contraseña) y `exit` vuelve. En cuanto alguien tiene contraseña, el sistema pregunta `login:` al arrancar.
 
-Se guardan en `/N/etc/passwd` del primer volumen FAT32, así que hace falta un disco; de las contraseñas se guarda un resumen con sal. **Los usuarios aún no protegen nada:** los archivos no tienen permisos, así que cualquiera puede leer o cambiar lo que quiera, ese archivo incluido.
+Se guardan en `/N/etc/passwd` del primer volumen FAT32, así que hace falta un disco; de las contraseñas se guarda un resumen con sal.
+
+## Permisos
+
+Cada archivo tiene dueño y modo (`ls -l`). Las carpetas personales son de su usuario y privadas (700); todo lo demás es de `root` y lo lee cualquiera (755 las carpetas, 644 los archivos). Un administrador puede con todo. `chmod 600 archivo`, `chmod u+x,o-r archivo` (el dueño o un administrador) y `chown ana archivo` (administradores) lo cambian; `-R` alcanza lo que contiene una carpeta. No hay grupos: la cifra del medio se guarda pero no se usa.
+
+El sistema anota los cambios en `/N/etc/permissions`, así que valen en cualquier sistema de archivos, pero solo dentro de Nano OS: el disco leído en otra máquina lo enseña todo. La terminal del escritorio aún no pide identificarse y actúa como `user`.

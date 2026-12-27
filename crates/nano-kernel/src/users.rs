@@ -80,7 +80,8 @@ fn volume(files: &mut Files) -> Option<usize> {
 }
 
 fn load(files: &mut Files) -> Vec<Account> {
-    let data = volume(files).and_then(|v| files.whole(&format!("/{v}/etc/passwd")).ok());
+    let data = volume(files)
+        .and_then(|v| files.as_root(|files| files.whole(&format!("/{v}/etc/passwd")).ok()));
     let text = String::from_utf8(data.unwrap_or_default()).unwrap_or_default();
     let found: Vec<Account> = text
         .lines()
@@ -101,6 +102,10 @@ fn load(files: &mut Files) -> Vec<Account> {
 }
 
 fn save(files: &mut Files, accounts: &[Account]) -> Result<(), String> {
+    files.as_root(|files| write(files, accounts))
+}
+
+fn write(files: &mut Files, accounts: &[Account]) -> Result<(), String> {
     let volume = volume(files)
         .ok_or_else(|| String::from(tr!("no disk to keep users", "no hay disco para usuarios")))?;
     let folder = format!("/{volume}/etc");
@@ -122,6 +127,7 @@ fn save(files: &mut Files, accounts: &[Account]) -> Result<(), String> {
 
 /// Crea la carpeta del usuario; si no se puede, se queda sin ella.
 fn home(files: &mut Files, name: &str) {
+    // Quien lo pide es administrador, así que la carpeta queda como de `name`.
     if let Some(volume) = volume(files) {
         for path in [format!("/{volume}/home"), format!("/{volume}/home/{name}")] {
             if files.stat(&path).is_err() {
@@ -135,6 +141,10 @@ fn home(files: &mut Files, name: &str) {
 pub(crate) fn home_of(files: &mut Files) -> Option<String> {
     let path = format!("/{}/home/{}", volume(files)?, files.user);
     files.stat(&path).is_ok().then_some(path)
+}
+
+pub(crate) fn exists(files: &mut Files, name: &str) -> bool {
+    load(files).iter().any(|a| a.name == name)
 }
 
 pub(crate) fn is_admin(files: &mut Files) -> bool {
@@ -250,6 +260,7 @@ impl Ask {
 
 fn enter(files: &mut Files, name: &str) {
     files.user = name.into();
+    files.admin = is_admin(files);
     let start = home_of(files).unwrap_or_default();
     let _ = files.change(if start.is_empty() { "/" } else { &start });
 }

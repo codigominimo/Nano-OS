@@ -37,6 +37,7 @@ pub mod net;
 pub mod net_client;
 pub mod netcfg;
 mod netshell;
+mod perms;
 pub use netshell::run as network_command;
 pub mod ntfs;
 pub mod package;
