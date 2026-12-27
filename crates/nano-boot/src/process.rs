@@ -5,7 +5,7 @@
 //! proceso es sustituir el [`Frame`] de la interrupción y el CR3.
 
 use crate::cpu::Frame;
-use crate::modules::{usb_input, virtio_input};
+use crate::modules::{usb_input, virtio_gpu, virtio_input};
 use crate::paging::{Paging, Physical, Walk};
 use crate::serial::Serial;
 use crate::uefi::Display;
@@ -334,6 +334,7 @@ impl Runtime {
             ps2::poll(&mut self.decoder, &mut self.events, absolute);
             usb_input::poll(|event| self.events.push(event));
             virtio_input::poll(|event| self.events.push(event));
+            virtio_gpu::present(false);
             if !self.events.is_empty() {
                 self.scheduler.wake(pid);
             }
@@ -360,7 +361,12 @@ impl Runtime {
         let mut mapper = Mapper::from_root(process.root);
         for offset in (0..bytes).step_by(PAGE_SIZE as usize) {
             let mut tables = Physical::owning(frames, &mut process.frames);
-            let flags = USER | WRITE | NO_EXECUTE | UNCACHED;
+            let cache = if virtio_gpu::display().is_some() {
+                0
+            } else {
+                UNCACHED
+            };
+            let flags = USER | WRITE | NO_EXECUTE | cache;
             mapper
                 .map_page(
                     &mut tables,

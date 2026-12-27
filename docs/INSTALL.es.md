@@ -178,6 +178,10 @@ Otros controladores de entrada que van en la ISO, solo en x86-64 y probados solo
 | `usb-input` | también punteros absolutos: tabletas USB y consolas remotas que describa su descriptor de informe HID |
 | ratón de VMware | puntero absoluto de VMware, VirtualBox y QEMU; solo se usa mientras un programa tiene la pantalla |
 
+## Pantalla
+
+Se usa la pantalla tal como la deja el firmware. `virtio-gpu`, incluido en la ISO, la sustituye en las máquinas virtuales que tienen esa tarjeta, con la resolución que pide el anfitrión (1024x768 si no pide ninguna o pide más de 16 MiB de imagen). Es la única forma de tener imagen donde el firmware no deja una pantalla lineal, como con `virtio-gpu-pci`. Solo x86-64 y probado solo en QEMU; la resolución no se cambia en marcha.
+
 ## Apagado y reloj
 
 Van en el kernel, solo en x86-64:

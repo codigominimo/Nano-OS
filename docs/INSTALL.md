@@ -178,6 +178,10 @@ Other input drivers built into the ISO, x86-64 only and tested only in QEMU:
 | `usb-input` | also absolute pointers: USB tablets and remote consoles described by their HID report descriptor |
 | VMware mouse | absolute pointer of VMware, VirtualBox and QEMU; only used while a program has the screen |
 
+## Screen
+
+The screen the firmware leaves is used as it is. `virtio-gpu`, built into the ISO, takes over in virtual machines that have that card, with the resolution the host asks for (1024x768 if it asks for none or for more than 16 MiB of image). It is the only way to get a picture where the firmware leaves no linear screen, as with `virtio-gpu-pci`. x86-64 only, tested only in QEMU; the resolution is not changed while running.
+
 ## Power and clock
 
 Built into the kernel, x86-64 only:

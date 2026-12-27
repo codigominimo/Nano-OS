@@ -236,7 +236,7 @@ extern "efiapi" fn run() -> ! {
     packages::set_model(handoff.model);
     let (mut frames, mut paging) = init_memory(&handoff, regions);
     // Las tablas propias no traen la pantalla: se mapea antes de volver a usarla.
-    let screen = handoff.display.filter(|d| {
+    let mut screen = handoff.display.filter(|d| {
         let bytes = u64::from(d.stride) * u64::from(d.height) * 4;
         paging.map_mmio(&mut frames, regions, d.base, bytes).is_ok()
     });
@@ -258,6 +258,12 @@ extern "efiapi" fn run() -> ! {
         tsc_khz: handoff.tsc_khz,
     };
     let summary = modules::start(&mut platform, &devices);
+    // La pantalla de un controlador sustituye a la que dejó el firmware.
+    if let Some(found) = modules::virtio_gpu::display() {
+        screen = Some(found);
+        // SAFETY: es RAM, que ya está mapeada.
+        unsafe { console::mirror(found) };
+    }
     // Los discos USB se ofrecen a los controladores como un dispositivo más.
     for handle in 0..modules::usb_input::storage().min(8) {
         devices.push(loader::usb_storage(handle as u8));
@@ -349,7 +355,7 @@ extern "efiapi" fn run() -> ! {
                     &paging,
                     &programs,
                     service,
-                    handoff.display,
+                    screen,
                     handoff.model,
                 )
             };

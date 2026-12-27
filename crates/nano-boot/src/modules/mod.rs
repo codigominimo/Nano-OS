@@ -5,6 +5,7 @@ mod intel_net;
 mod pcnet;
 mod realtek_net;
 pub mod usb_input;
+pub mod virtio_gpu;
 pub mod virtio_input;
 mod virtio_net;
 mod virtio_pci;
@@ -58,6 +59,7 @@ pub fn has(wanted: &Manifest) -> bool {
         &vmxnet3::MANIFEST,
         &usb_input::MANIFEST,
         &virtio_input::MANIFEST,
+        &virtio_gpu::MANIFEST,
     ]
     .iter()
     .any(|m| m.name == wanted.name && m.version == wanted.version)
@@ -102,6 +104,10 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) -> Summary {
         Entry {
             manifest: &virtio_input::MANIFEST,
             load: virtio_input::load,
+        },
+        Entry {
+            manifest: &virtio_gpu::MANIFEST,
+            load: virtio_gpu::load,
         },
     ];
 

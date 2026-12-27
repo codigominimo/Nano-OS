@@ -2,7 +2,7 @@
 //! firmware, y lee líneas del puerto serie o de un teclado PS/2 o USB.
 
 use crate::cpu::{inb, rdtsc};
-use crate::modules::{usb_input, virtio_input};
+use crate::modules::{usb_input, virtio_gpu, virtio_input};
 use crate::serial::{self, Serial};
 use crate::uefi::Display;
 use alloc::string::String;
@@ -148,6 +148,7 @@ impl Console {
         for character in text.chars() {
             self.draw(plain(character));
         }
+        virtio_gpu::present(true);
     }
 
     fn key(&mut self) -> Option<u8> {
@@ -201,6 +202,7 @@ impl Console {
                                 CELL_Y,
                                 PAPER,
                             );
+                            virtio_gpu::present(true);
                         }
                     }
                 }

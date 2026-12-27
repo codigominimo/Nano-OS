@@ -316,6 +316,13 @@ pub fn run() -> Result<(), String> {
         "virtio-tablet-pci",
     ];
     let usb_tablet = ["-device", "qemu-xhci", "-device", "usb-tablet"];
+    // Sin VGA el firmware no deja pantalla lineal: la pone el controlador.
+    let virtio_gpu = [
+        "-vga",
+        "none",
+        "-device",
+        "virtio-gpu-pci,xres=1280,yres=800",
+    ];
     // El ratón de VMware acapara botones y posición: solo se deja en su caso.
     for (name, devices, loaded, absolute) in [
         ("window-keyboard-and-mouse", &[][..], "NANO modules", false),
@@ -339,6 +346,12 @@ pub fn run() -> Result<(), String> {
         ),
         ("usb-tablet", &usb_tablet[..], "NANO usb.hid=tablet", true),
         ("vmware-mouse", &[][..], "NANO input.vmmouse", true),
+        (
+            "virtio-gpu",
+            &virtio_gpu[..],
+            "NANO screen=virtio-gpu 1280x800",
+            false,
+        ),
     ] {
         let port = free_port()?;
         let monitor = [
