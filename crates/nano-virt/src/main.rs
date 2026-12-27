@@ -79,6 +79,7 @@ pub struct Serial;
 impl Write for Serial {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         s.bytes().for_each(arch::put);
+        nano_kernel::system::log(s);
         screen::echo(s);
         Ok(())
     }

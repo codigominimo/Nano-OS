@@ -19,6 +19,7 @@ mod paging;
 mod power;
 mod process;
 mod ps2;
+mod rtc;
 mod selftest;
 mod serial;
 mod spi;
@@ -339,9 +340,11 @@ extern "efiapi" fn run() -> ! {
     }
 
     // Sin dirección no hay servicio de red.
-    let service = nic
-        .zip(network)
-        .map(|(nic, network)| Box::leak(Box::new(net::Service::new(nic, network.ip))));
+    let service = nic.zip(network).map(|(nic, network)| {
+        let khz = handoff.tsc_khz.max(1);
+        let clock = Box::new(move || cpu::rdtsc() / khz);
+        Box::leak(Box::new(net::Service::new(nic, network, clock)))
+    });
     // Un medio de instalación o mantenimiento no ejecuta programas.
     if let Some(efi) = handoff.installer {
         let bundle = handoff.packages;

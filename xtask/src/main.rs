@@ -1,4 +1,4 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|app|virt|iso>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|console|measure|installer|serve|desktop|ai|app|virt|iso>`.
 
 mod ai_tests;
 mod app_tests;
@@ -313,6 +313,28 @@ fn expect(run: &qemu::Run, code: i32, markers: &[&str]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Las pruebas de la consola en las tres arquitecturas, a la vez.
+fn console() -> Result<(), String> {
+    std::thread::scope(|scope| {
+        let running = [
+            ("x86_64", scope.spawn(setup_tests::console)),
+            ("arm64", scope.spawn(|| virt::console("arm64"))),
+            ("riscv64", scope.spawn(|| virt::console("riscv64"))),
+        ];
+        let mut failed = Vec::new();
+        for (name, thread) in running {
+            let result = thread.join().unwrap_or_else(|_| Err("panic".into()));
+            if let Err(error) = result {
+                failed.push(format!("{name}: {error}"));
+            }
+        }
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("\n")),
+        }
+    })
 }
 
 fn test() -> Result<(), String> {
@@ -818,6 +840,7 @@ fn main() -> ExitCode {
         "demo" => build("nano", None, Initrd::Programs(&PROGRAMS))
             .and_then(|a| qemu::interactive(&a.iso, &[], false)),
         "test" => test(),
+        "console" => console(),
         "measure" => measure(),
         "installer" => {
             let selection: Vec<String> = env::args().skip(2).collect();
@@ -836,7 +859,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            Err("uso: cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|app|virt|iso>".into())
+            Err("uso: cargo xtask <build|run|boot|repo|demo|test|console|measure|installer|serve|desktop|ai|app|virt|iso>".into())
         }
     };
     match result {

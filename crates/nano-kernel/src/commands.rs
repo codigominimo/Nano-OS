@@ -2,9 +2,11 @@
 //! redirección: `cat notes | grep -i nano > found`.
 
 use crate::files::{Error, Failure, Files};
+use crate::system;
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
+use sha2::{Digest, Sha256};
 
 /// Una palabra de la línea, o un operador sin comillas.
 #[derive(Debug, PartialEq)]
@@ -246,6 +248,93 @@ fn make(files: &mut Files, path: &str, parents: bool) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Si `name` encaja en `pattern`, con los comodines `*` y `?`.
+fn matches(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'*', rest)) => (0..=name.len()).any(|at| matches(rest, &name[at..])),
+        Some((&c, rest)) => name
+            .split_first()
+            .is_some_and(|(&n, name)| (c == b'?' || c == n) && matches(rest, name)),
+    }
+}
+
+/// `path` y todo lo que contiene, con si es carpeta y su tamaño.
+fn walk(
+    files: &mut Files,
+    path: &str,
+    visit: &mut dyn FnMut(&str, bool, u64),
+) -> Result<u64, Failure> {
+    let (directory, size) = files.stat(path)?;
+    let mut total = size;
+    if directory {
+        total = 0;
+        for entry in files.entries(path)? {
+            total += walk(files, &join(path, &entry.name), visit)?;
+        }
+    }
+    visit(path, directory, total);
+    Ok(total)
+}
+
+fn find(files: &mut Files, words: &[String], out: &mut Vec<u8>) -> Result<(), Problem> {
+    let (path, words) = match words.split_first() {
+        Some((first, rest)) if first != "-name" => (first.as_str(), rest),
+        _ => (".", words),
+    };
+    let pattern = match words {
+        [] => "*",
+        [option, pattern] if option == "-name" => pattern,
+        _ => return Err(Problem::Usage),
+    };
+    let mut found = Vec::new();
+    let mut keep = |path: &str, _: bool, _: u64| {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if matches(pattern.as_bytes(), name.as_bytes()) {
+            found.push(format!("{path}\n"));
+        }
+    };
+    on(path, walk(files, path, &mut keep))?;
+    // Cada carpeta, antes que lo suyo.
+    found
+        .iter()
+        .rev()
+        .for_each(|line| out.extend_from_slice(line.as_bytes()));
+    Ok(())
+}
+
+/// Las líneas del registro que empiezan por `prefix`, sin él.
+fn logged(prefix: &str, keep: &str, out: &mut Vec<u8>) {
+    let log = system::messages();
+    let found = log.lines().filter_map(|l| l.strip_prefix(prefix));
+    for line in found.filter(|l| l.contains(keep)) {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+}
+
+fn hexdump(data: &[u8], out: &mut Vec<u8>) {
+    for (row, bytes) in data.chunks(16).enumerate() {
+        let mut hex = String::new();
+        for (at, byte) in bytes.iter().enumerate() {
+            let gap = if at == 8 { " " } else { "" };
+            let _ = write!(hex, "{gap} {byte:02x}");
+        }
+        let text: String = bytes
+            .iter()
+            .map(|&b| match b {
+                b' '..=b'~' => char::from(b),
+                _ => '.',
+            })
+            .collect();
+        let line = format!("{:08x} {hex:<49}  |{text}|\n", row * 16);
+        out.extend_from_slice(line.as_bytes());
+    }
+    if !data.is_empty() {
+        out.extend_from_slice(format!("{:08x}\n", data.len()).as_bytes());
+    }
+}
+
 /// Una orden de la tubería. `piped` es lo que sacó la anterior.
 fn one(
     files: &mut Files,
@@ -256,6 +345,9 @@ fn one(
     let Some((order, words)) = words.split_first() else {
         return Err(Problem::Usage);
     };
+    if order == "find" {
+        return find(files, words, out);
+    }
     let valued = matches!(order.as_str(), "head" | "tail").then_some('n');
     let options = options(words, valued);
     let rest = &options.rest;
@@ -280,6 +372,58 @@ fn one(
             out.extend_from_slice(text.as_bytes());
         }
         "ls" => list(files, &options, out)?,
+        "dmesg" => out.extend_from_slice(system::messages().as_bytes()),
+        "lspci" => logged("NANO pci ", "", out),
+        "lsusb" => logged("NANO usb.device=", "", out),
+        "lsmod" => logged("NANO module.", "=active", out),
+        "date" => {
+            let date = system::date().unwrap_or_else(|| tr!("no clock", "no hay reloj").into());
+            out.extend_from_slice(format!("{date}\n").as_bytes());
+        }
+        "uptime" => out.extend_from_slice(format!("{}\n", system::uptime()).as_bytes()),
+        "stat" if !rest.is_empty() => {
+            for path in rest {
+                let (directory, size) = on(path, files.stat(path))?;
+                let kind = if directory {
+                    "directory"
+                } else {
+                    "regular file"
+                };
+                let text = format!("  File: {path}\n  Size: {size}\n  Type: {kind}\n");
+                out.extend_from_slice(text.as_bytes());
+            }
+        }
+        "du" => {
+            let path = rest.first().copied().unwrap_or(".");
+            let summary = options.has('s');
+            let mut found = Vec::new();
+            let mut keep = |inside: &str, directory: bool, size: u64| {
+                if inside == path || (directory && !summary) {
+                    found.push(format!("{}\t{inside}\n", size.div_ceil(1024)));
+                }
+            };
+            on(path, walk(files, path, &mut keep))?;
+            found
+                .iter()
+                .for_each(|line| out.extend_from_slice(line.as_bytes()));
+        }
+        "hexdump" => hexdump(&source(files, rest.first().copied(), piped)?, out),
+        "sha256sum" => {
+            let mut sum = |data: &[u8], name: &str| {
+                let mut line = String::new();
+                for byte in Sha256::digest(data) {
+                    let _ = write!(line, "{byte:02x}");
+                }
+                out.extend_from_slice(format!("{line}  {name}\n").as_bytes());
+            };
+            if rest.is_empty() {
+                sum(&source(files, None, piped)?, "-");
+            } else {
+                for path in rest {
+                    sum(&on(path, files.whole(path))?, path);
+                }
+            }
+        }
         "echo" => {
             out.extend_from_slice(words.join(" ").as_bytes());
             out.push(b'\n');
@@ -502,6 +646,26 @@ mod tests {
         assert_eq!(run("cat count"), "3\n");
         assert_eq!(run("cat | wc"), "usage: cat <file>...\n");
         assert_eq!(run("cat none"), "cat: none: no such file or directory\n");
+    }
+
+    #[test]
+    fn inspects_files_and_the_system() {
+        let mut run = console();
+        run("mkdir -p d/in");
+        run("echo abc > d/in/x.txt");
+        assert_eq!(run("find d"), "d\nd/in\nd/in/x.txt\n");
+        assert_eq!(run("find d -name '*.t?t'"), "d/in/x.txt\n");
+        assert_eq!(run("du d"), "1\td/in\n1\td\n");
+        assert_eq!(run("du -s d"), "1\td\n");
+        assert!(run("stat d/in/x.txt").contains("Size: 4\n  Type: regular file"));
+        assert!(run("sha256sum d/in/x.txt").starts_with("edeaaff3f1774ad2"));
+        assert!(run("echo abc | hexdump").starts_with("00000000  61 62 63 0a "));
+        crate::system::log("NANO pci 00:01.0 8086:1234\nNANO module.net=active x\n");
+        assert!(run("lspci").contains("00:01.0 8086:1234\n"));
+        assert!(run("lsmod").contains("net=active x\n"));
+        crate::system::set_clock(86_400, 3_661);
+        assert_eq!(run("date"), "Fri Jan  2 00:00:00 UTC 1970\n");
+        assert_eq!(run("uptime"), "up 1:01:01\n");
     }
 
     #[test]

@@ -45,6 +45,7 @@ impl fmt::Write for Serial {
             }
             Self::byte(byte);
         }
+        nano_kernel::system::log(text);
         crate::console::echo(text);
         Ok(())
     }

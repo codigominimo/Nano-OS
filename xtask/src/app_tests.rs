@@ -2,70 +2,62 @@
 //! ejecutar, reiniciar, actualizar y quitar, sin tocar kernel ni medio.
 
 use crate::{QEMU_SUCCESS, apps, expect, qemu, root};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 const PROMPT: &str = "nano> ";
 
-/// `boot` arranca el sistema instalado con el disco de aplicaciones que se le
-/// da y teclea las órdenes.
-pub fn run(
+fn prompted<'a>(orders: &[&'a str]) -> Vec<(&'a str, &'a str)> {
+    orders
+        .iter()
+        .chain(&["exit"])
+        .map(|&o| (PROMPT, o))
+        .collect()
+}
+
+/// Teclea y busca cada marca, en orden, en lo que sale.
+fn check(
+    name: &str,
+    boot: &impl Fn(&Path, &[(&str, &str)]) -> Result<qemu::Run, String>,
+    disk: &Path,
+    typed: &[(&str, &str)],
+    wanted: &[&str],
+) -> Result<(), String> {
+    let run = boot(disk, typed)?;
+    expect(&run, QEMU_SUCCESS, &["NANO READY"]).map_err(|e| format!("{name}: {e}"))?;
+    let mut rest = run.serial.replace('\r', "");
+    for mark in wanted {
+        let at = rest
+            .find(mark)
+            .ok_or_else(|| format!("{name}: falta `{mark}`:\n{}", run.serial))?;
+        rest.drain(..at + mark.len());
+    }
+    Ok(())
+}
+
+/// Sirve `hello` por HTTP sin cifrar a quien lo pida.
+fn web() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 6\r\n\r\nhello\n");
+        }
+    });
+    Ok(port)
+}
+
+/// Las órdenes de la consola; `boot` necesita además una tarjeta de red.
+pub fn console(
     name: &str,
     boot: impl Fn(&Path, &[(&str, &str)]) -> Result<qemu::Run, String>,
 ) -> Result<(), String> {
-    let disk: PathBuf = root().join(format!("build/apps-{name}.img"));
-    apps::disk(
-        &disk,
-        &[
-            ("v1.nano", &apps::package("calculator", Some("1.0.0"))?.1),
-            ("v2.nano", &apps::package("calculator", Some("1.1.0"))?.1),
-            ("bad.nano", b"not a package"),
-            ("explorer.nano", &apps::package("explorer", None)?.1),
-            ("note.txt", b"hello"),
-        ],
-    )?;
-    // Cada orden, con el indicador que la pide.
-    let talk = |typed: &[(&str, &str)], wanted: &[&str]| {
-        let run = boot(&disk, typed)?;
-        expect(&run, QEMU_SUCCESS, &["NANO READY"]).map_err(|e| format!("{name}: {e}"))?;
-        // En orden: cada marca, después de la anterior.
-        let mut rest = run.serial.replace('\r', "");
-        for mark in wanted {
-            let at = rest
-                .find(mark)
-                .ok_or_else(|| format!("{name}: falta `{mark}`:\n{}", run.serial))?;
-            rest.drain(..at + mark.len());
-        }
-        Ok::<(), String>(())
-    };
-    let session = |orders: &[&str], wanted: &[&str]| {
-        let typed: Vec<(&str, &str)> = orders
-            .iter()
-            .chain(&["exit"])
-            .map(|&order| (PROMPT, order))
-            .collect();
-        talk(&typed, wanted)
-    };
-    talk(
-        &[
-            (PROMPT, "nano install /0/explorer.nano"),
-            (PROMPT, "nano run nano.explorer /0"),
-            (PROMPT, "nano run nano.explorer"),
-            ("explorer /> ", "cd 0"),
-            ("explorer /0> ", "info note.txt"),
-            ("explorer /0> ", "info none"),
-            ("explorer /0> ", "exit"),
-            (PROMPT, "exit"),
-        ],
-        &[
-            "nano.explorer 1.0.0: installed",
-            "note.txt  5\n",
-            "nano.explorer: exit code 0",
-            "/0/note.txt: file, 5 bytes",
-            "/0/none: no such file or directory",
-            "nano.explorer: exit code 0",
-        ],
-    )?;
-    println!("ok {name}::app-reads-files-and-input");
+    let disk: PathBuf = root().join(format!("build/console-{name}.img"));
+    apps::disk(&disk, &[("note.txt", b"hello")])?;
+    let session =
+        |orders: &[&str], wanted: &[&str]| check(name, &boot, &disk, &prompted(orders), wanted);
     session(
         &[
             "cd /0",
@@ -92,6 +84,87 @@ pub fn run(
         ],
     )?;
     println!("ok {name}::console-commands");
+    session(
+        &[
+            "lspci",
+            "lsmod",
+            "date",
+            "uptime",
+            "echo abc | sha256sum",
+            "mkdir /0/found",
+            "echo abc > /0/found/x",
+            "find /0/found",
+            "du -s /0/found",
+            "stat /0/found/x",
+            "hexdump /0/found/x",
+        ],
+        &[
+            "\n00:",
+            "virtio-blk=active",
+            " UTC 20",
+            "\nup 0:",
+            "edeaaff3f1774ad2",
+            "\n/0/found/x\n",
+            "1\t/0/found\n",
+            "Size: 4\n",
+            "00000000  61 62 63 0a",
+        ],
+    )?;
+    println!("ok {name}::system-commands");
+    let fetch = format!("wget -O got http://10.0.2.2:{}/", web()?);
+    session(
+        &["cd /0", "ip addr", "ping -c 2 10.0.2.2", &fetch, "cat got"],
+        &[
+            "inet 10.0.2.15/24",
+            "2 packets transmitted, 2 received",
+            "'got' saved [6]",
+            "\nhello\n",
+        ],
+    )?;
+    println!("ok {name}::network-commands");
+    Ok(())
+}
+
+/// `boot` arranca el sistema instalado con el disco de aplicaciones que se le
+/// da y teclea las órdenes.
+pub fn run(
+    name: &str,
+    boot: impl Fn(&Path, &[(&str, &str)]) -> Result<qemu::Run, String>,
+) -> Result<(), String> {
+    let disk: PathBuf = root().join(format!("build/apps-{name}.img"));
+    apps::disk(
+        &disk,
+        &[
+            ("v1.nano", &apps::package("calculator", Some("1.0.0"))?.1),
+            ("v2.nano", &apps::package("calculator", Some("1.1.0"))?.1),
+            ("bad.nano", b"not a package"),
+            ("explorer.nano", &apps::package("explorer", None)?.1),
+            ("note.txt", b"hello"),
+        ],
+    )?;
+    let talk = |typed: &[(&str, &str)], wanted: &[&str]| check(name, &boot, &disk, typed, wanted);
+    let session = |orders: &[&str], wanted: &[&str]| talk(&prompted(orders), wanted);
+    talk(
+        &[
+            (PROMPT, "nano install /0/explorer.nano"),
+            (PROMPT, "nano run nano.explorer /0"),
+            (PROMPT, "nano run nano.explorer"),
+            ("explorer /> ", "cd 0"),
+            ("explorer /0> ", "info note.txt"),
+            ("explorer /0> ", "info none"),
+            ("explorer /0> ", "exit"),
+            (PROMPT, "exit"),
+        ],
+        &[
+            "nano.explorer 1.0.0: installed",
+            "note.txt  5\n",
+            "nano.explorer: exit code 0",
+            "/0/note.txt: file, 5 bytes",
+            "/0/none: no such file or directory",
+            "nano.explorer: exit code 0",
+        ],
+    )?;
+    println!("ok {name}::app-reads-files-and-input");
     session(
         &[
             "nano install /0/bad.nano",

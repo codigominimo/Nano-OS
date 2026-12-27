@@ -26,6 +26,9 @@ An application that computes without stopping is ended by the CPU time limit.
 |---|---|
 | Files | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Text | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
+| Inspecting | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
+| Hardware and log | `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
+| Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
 | System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
 
@@ -44,4 +47,7 @@ They work between file and text commands, not with `ps`, `free` or applications.
 - `grep` searches for plain text, not regular expressions.
 - There are no wildcards (`*`), variables or scripts.
 - `mkdir`, `rmdir`, `rm -r` and `cp -r` to new folders work on FAT32 only.
+- `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
+- `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.
+- Network commands block the machine until they end and Ctrl+C does not stop them. `wget` speaks plain HTTP only, and the file goes to the current folder (`-O -` shows it).
 - `less` goes forward only: space for more, `q` to leave.

@@ -659,6 +659,10 @@ impl Runtime<'_, '_> {
                 let free = self.frames.free_bytes() / 1024;
                 let _ = writeln!(out, "NANO mem.free_kib={free}");
             }
+            Command::Network(line) => {
+                let net = self.net.as_mut();
+                nano_kernel::network_command(net, &mut self.files, line.bytes(), out);
+            }
             Command::Services => {
                 for pid in 1..=self.processes.len() {
                     if self.scheduler.state(pid) != Some(State::Finished) {
@@ -776,6 +780,7 @@ pub fn run(
             && !runtime.foreground()
             && let Some(byte) = screen::key()
         {
+            nano_kernel::system::set_clock(arch::rtc(), arch::counter() / frequency);
             if let Some(command) = shell.feed(byte, &mut Serial, &mut runtime.files) {
                 let ends = matches!(command, Command::Exit | Command::Poweroff);
                 runtime.execute(command, &mut Serial);

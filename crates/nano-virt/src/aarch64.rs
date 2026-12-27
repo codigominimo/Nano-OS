@@ -28,7 +28,13 @@ pub fn sync_code(start: u64, length: u64) {
 const UART: u64 = 0x0900_0000;
 const GICD: u64 = 0x0800_0000;
 const GICC: u64 = 0x0801_0000;
-pub const DEVICES: &[u64] = &[UART, GICD, GICC];
+/// PL031: cuenta segundos desde 1970.
+const RTC: u64 = 0x0901_0000;
+pub const DEVICES: &[u64] = &[UART, GICD, GICC, RTC];
+
+pub fn rtc() -> u64 {
+    u64::from(read32(RTC))
+}
 /// `ret`.
 #[allow(dead_code)]
 pub const RETURN: u32 = 0xD65F_03C0;
