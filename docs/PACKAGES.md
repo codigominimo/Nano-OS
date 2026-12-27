@@ -38,15 +38,19 @@ nano remove nano.calculator
 ```
 id=nano.calculator
 version=1.0.0
-abi=1
+abi=2
 runtime=native
 requires=console
+name=Nano Calculator
+min_os=0.2.0
 exec=x86_64 <bytes> <sha256>
 exec=arm64 <bytes> <sha256>
 res=help.txt <bytes> <sha256>
 ```
 
-The installer rejects: a file that is not a package, truncated or with extra bytes; an invalid id or version; a resource name that leaves the package; a digest that does not match; another ABI; a runtime other than `native`; a module the system does not provide (today only `console`); and a package without a program for this machine.
+The installer rejects: a file that is not a package, truncated or with extra bytes; an invalid id or version; a resource name that leaves the package; a digest that does not match; another ABI; a runtime other than `native`; a module the system does not provide (today `console` and `files`); an unknown permission; a `min_os` newer than the system; and a package without a program for this machine.
+
+`name`, `description`, `author`, `type`, `min_os` and `permissions` (today only `files.read`) are optional. Build packages with `nano package` ([SDK](SDK.md)).
 
 A Java application will declare `runtime=java…`. There is no JVM yet, so it is rejected.
 
@@ -63,7 +67,7 @@ An older version is not installed over a newer one: remove it first. A file with
 
 ## Users
 
-There is one user, `user`, without a password, and no permissions. Accounts (`adduser`, `passwd`, `su`) are a later phase; data is already stored per user so nothing has to move.
+There is one user, `user`, without a password, and no per-user permissions. Accounts (`adduser`, `passwd`, `su`) are a later phase; data is already stored per user so nothing has to move.
 
 ## Catalog
 
@@ -104,4 +108,4 @@ Until then, installing a local file trusts whoever copied it.
 - Signatures, remote catalog and dependencies between applications.
 - A data partition on installed systems: today apps live on a separate FAT32 disk or USB drive.
 - Creating folders on ext4, exFAT and NTFS, so `nano install` needs a FAT32 volume.
-- Applications cannot open files yet, so they cannot read their resources or write their data.
+- Applications can list files but not open them, so they cannot read their resources or write their data.

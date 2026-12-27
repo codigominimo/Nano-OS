@@ -1,5 +1,6 @@
 [dependencies]
 nano-abi = { path = "../nano-abi" }
+nano-pkg = { path = "../nano-pkg" }
 embedded-io = "0.7"
 embedded-tls = { version = "0.19.0", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }

@@ -7,14 +7,12 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod aml;
-pub mod apkg;
 pub mod app;
 pub mod apple_spi;
 mod bitmap;
 pub mod bluetooth;
 pub mod boot_state;
 pub mod catalog;
-pub mod elf;
 pub mod entropy;
 pub mod exfat;
 pub mod ext4;
@@ -53,6 +51,7 @@ pub mod virtio;
 
 use core::fmt::{self, Write};
 use memory::{FrameAllocator, MemoryRegion, MemoryStats};
+pub use nano_pkg::{apkg, elf};
 
 /// Versión del contrato entre el arranque y el kernel. No es una ABI pública:
 /// ambos lados se compilan juntos; la versión detecta incoherencias.

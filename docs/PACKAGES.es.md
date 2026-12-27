@@ -38,15 +38,19 @@ nano remove nano.calculator
 ```
 id=nano.calculator
 version=1.0.0
-abi=1
+abi=2
 runtime=native
 requires=console
+name=Nano Calculator
+min_os=0.2.0
 exec=x86_64 <bytes> <sha256>
 exec=arm64 <bytes> <sha256>
 res=help.txt <bytes> <sha256>
 ```
 
-El instalador rechaza: un archivo que no es un paquete, cortado o con bytes de más; un identificador o versión no válidos; un nombre de recurso que se sale del paquete; un resumen que no coincide; otra ABI; un runtime distinto de `native`; un módulo que el sistema no ofrece (hoy solo `console`); y un paquete sin programa para esta máquina.
+El instalador rechaza: un archivo que no es un paquete, cortado o con bytes de más; un identificador o versión no válidos; un nombre de recurso que se sale del paquete; un resumen que no coincide; otra ABI; un runtime distinto de `native`; un módulo que el sistema no ofrece (hoy `console` y `files`); un permiso desconocido; un `min_os` más nuevo que el sistema; y un paquete sin programa para esta máquina.
+
+Son opcionales `name`, `description`, `author`, `type`, `min_os` y `permissions` (hoy solo `files.read`). El paquete se genera con `nano package` ([SDK](SDK.es.md)).
 
 Una aplicación Java declarará `runtime=java…`. Todavía no hay JVM, así que se rechaza.
 
@@ -63,7 +67,7 @@ No se instala una versión anterior sobre una más nueva: quítala antes. Nunca 
 
 ## Usuarios
 
-Hay un usuario, `user`, sin contraseña, y no hay permisos. Las cuentas (`adduser`, `passwd`, `su`) son una fase posterior; los datos ya se guardan por usuario para no tener que moverlos.
+Hay un usuario, `user`, sin contraseña, y no hay permisos por usuario. Las cuentas (`adduser`, `passwd`, `su`) son una fase posterior; los datos ya se guardan por usuario para no tener que moverlos.
 
 ## Catálogo
 
@@ -104,4 +108,4 @@ Hasta entonces, instalar un archivo local es confiar en quien lo copió.
 - Firmas, catálogo remoto y dependencias entre aplicaciones.
 - Partición de datos en los sistemas instalados: hoy las aplicaciones viven en un disco o USB FAT32 aparte.
 - Crear carpetas en ext4, exFAT y NTFS, así que `nano install` necesita un volumen FAT32.
-- Las aplicaciones aún no pueden abrir archivos, así que no leen sus recursos ni escriben sus datos.
+- Las aplicaciones pueden listar archivos, pero no abrirlos: no leen sus recursos ni escriben sus datos.

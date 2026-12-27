@@ -20,7 +20,7 @@ use core::fmt::Write;
 use nano_abi::OUTPUT_BYTES;
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
-use nano_kernel::app::{self, Exit, Job};
+use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
 use nano_kernel::input::{Decoder, Queue};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
@@ -429,6 +429,16 @@ impl Runtime {
         // Con una aplicación en primer plano no se atiende el teclado.
         if let Some(job) = self.job.as_ref().filter(|job| job.caller.is_none()) {
             if job.status.is_none() {
+                let pid = job.pid;
+                // Solo se leen teclas si la aplicación las está esperando.
+                while let Some(job) = self.job.as_mut().filter(|job| job.input.waiting) {
+                    let Some(byte) = terminal.keys.key() else {
+                        break;
+                    };
+                    if job.input.key(byte, &mut Serial) {
+                        self.scheduler.wake(pid);
+                    }
+                }
                 self.terminal = Some(terminal);
                 return;
             }
@@ -506,9 +516,10 @@ impl Runtime {
             let _ = writeln!(out, "busy");
             return false;
         }
-        let Some((name, args, file)) = app::fetch(&mut self.files, line, elf::X86_64, out) else {
+        let Some(launch) = app::fetch(&mut self.files, line, elf::X86_64, out) else {
             return false;
         };
+        let (name, file) = (launch.name, launch.program);
         let pid = self.slot.unwrap_or(self.processes.len() + 1);
         let mut owned = Vec::new();
         // SAFETY: como en `reap`; las tablas del kernel no se mueven.
@@ -538,10 +549,12 @@ impl Runtime {
         self.job = Some(Job {
             pid,
             name,
-            args,
+            args: launch.args,
             caller,
             output: Vec::new(),
             status: None,
+            reads_files: launch.reads_files,
+            input: Input::default(),
         });
         true
     }
@@ -719,6 +732,67 @@ pub fn syscall(frame: &mut Frame) {
                 args.len() as u64
             } else {
                 error::BAD_ADDRESS
+            }
+        }
+        call::READ_LINE if application => {
+            let console = runtime.terminal.is_some();
+            let job = runtime.job.as_mut().filter(|job| job.caller.is_none());
+            let mut line = alloc::vec![0; second.min(nano_abi::LINE_BYTES as u64) as usize];
+            // Se valida el búfer antes de quedarse la línea.
+            if !user_copy(root, first, &mut line, false) || !user_copy(root, first, &mut line, true)
+            {
+                error::BAD_ADDRESS
+            } else if let Some(job) = job.filter(|_| console) {
+                match job.input.ready.take() {
+                    Some(Some(typed)) => {
+                        let length = typed.len().min(line.len());
+                        line[..length].copy_from_slice(&typed[..length]);
+                        user_copy(root, first, &mut line[..length], true);
+                        runtime.scheduler.refill(pid);
+                        length as u64
+                    }
+                    Some(None) => error::NO_INPUT,
+                    None => {
+                        job.input.waiting = true;
+                        runtime.scheduler.block(pid);
+                        frame.rip -= 2;
+                        runtime.save(frame);
+                        return runtime.resume(frame);
+                    }
+                }
+            } else {
+                error::NO_INPUT
+            }
+        }
+        call::STAT | call::LIST if application => {
+            let listing = frame.rax == call::LIST;
+            let length = second & u64::from(u32::MAX);
+            let mut path = [0; nano_abi::PATH_BYTES];
+            if !runtime.job.as_ref().is_some_and(|job| job.reads_files) {
+                error::DENIED
+            } else if length > path.len() as u64 {
+                error::TOO_BIG
+            } else if !user_copy(root, first, &mut path[..length as usize], false) {
+                error::BAD_ADDRESS
+            } else {
+                let path = &path[..length as usize];
+                let answer = if listing {
+                    app::list(&mut runtime.files, path, (second >> 32) as usize)
+                } else {
+                    app::stat(&mut runtime.files, path).map(|a| a.to_vec())
+                };
+                match answer {
+                    Ok(mut bytes) => {
+                        if !user_copy(root, third, &mut bytes, true) {
+                            error::BAD_ADDRESS
+                        } else {
+                            // Cada consulta lee del disco: no cuenta como bucle.
+                            runtime.scheduler.refill(pid);
+                            if listing { bytes.len() as u64 } else { 0 }
+                        }
+                    }
+                    Err(code) => code,
+                }
             }
         }
         call::EXIT => {

@@ -94,10 +94,10 @@ enum Volume {
     Ntfs(ntfs::Volume),
 }
 
-struct Entry {
-    name: String,
-    directory: bool,
-    size: u64,
+pub(crate) struct Entry {
+    pub name: String,
+    pub directory: bool,
+    pub size: u64,
 }
 
 impl Volume {
@@ -424,6 +424,37 @@ impl Files {
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
         let entries = volume.list(self.disks[disk].as_mut(), inside.as_bytes())?;
         Ok(entries.into_iter().map(|e| e.name).collect())
+    }
+
+    /// Lo que hay en `path`, que puede ser la raíz.
+    pub(crate) fn entries(&mut self, path: &str) -> Result<Vec<Entry>, Failure> {
+        let Some((disk, volume, inside)) = self.locate(path)? else {
+            let volume = |number| Entry {
+                name: alloc::format!("{number}"),
+                directory: true,
+                size: 0,
+            };
+            return Ok((0..self.volumes().len()).map(volume).collect());
+        };
+        Ok(volume.list(self.disks[disk].as_mut(), inside.as_bytes())?)
+    }
+
+    /// Si `path` es una carpeta, y su tamaño si es un archivo.
+    pub(crate) fn stat(&mut self, path: &str) -> Result<(bool, u64), Failure> {
+        let Some((disk, volume, inside)) = self.locate(path)? else {
+            return Ok((true, 0));
+        };
+        if inside.is_empty() {
+            return Ok((true, 0));
+        }
+        let (parent, name) = inside.rsplit_once('/').unwrap_or(("", &inside));
+        let entries = volume.list(self.disks[disk].as_mut(), parent.as_bytes())?;
+        let found = entries.into_iter().find(|e| volume.same(&e.name, name));
+        let entry = found.ok_or(Error::NotFound)?;
+        Ok((
+            entry.directory,
+            if entry.directory { 0 } else { entry.size },
+        ))
     }
 
     fn list(&mut self, path: &str, out: &mut dyn Write) -> Result<(), Failure> {

@@ -13,7 +13,7 @@ use nano_abi::input::pack;
 use nano_abi::{
     MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES, USER_BASE, USER_END, call, error,
 };
-use nano_kernel::app::{self, Exit, Job};
+use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
@@ -295,6 +295,65 @@ impl Runtime<'_, '_> {
                     error::BAD_ADDRESS
                 }
             }
+            call::READ_LINE if application => {
+                let job = self.job.as_mut().filter(|job| job.caller.is_none());
+                let mut line = alloc::vec![0; second.min(nano_abi::LINE_BYTES as u64) as usize];
+                // Se valida el búfer antes de quedarse la línea.
+                if !user_copy(frames, root, first, &mut line, false)
+                    || !user_copy(frames, root, first, &mut line, true)
+                {
+                    error::BAD_ADDRESS
+                } else if let Some(job) = job {
+                    match job.input.ready.take() {
+                        Some(Some(typed)) => {
+                            let length = typed.len().min(line.len());
+                            line[..length].copy_from_slice(&typed[..length]);
+                            user_copy(frames, root, first, &mut line[..length], true);
+                            self.scheduler.refill(pid);
+                            length as u64
+                        }
+                        Some(None) => error::NO_INPUT,
+                        None => {
+                            job.input.waiting = true;
+                            self.scheduler.block(pid);
+                            return Next::Wait;
+                        }
+                    }
+                } else {
+                    error::NO_INPUT
+                }
+            }
+            call::STAT | call::LIST if application => {
+                let listing = number == call::LIST;
+                let length = second & u64::from(u32::MAX);
+                let mut path = [0; nano_abi::PATH_BYTES];
+                if !self.job.as_ref().is_some_and(|job| job.reads_files) {
+                    error::DENIED
+                } else if length > path.len() as u64 {
+                    error::TOO_BIG
+                } else if !user_copy(frames, root, first, &mut path[..length as usize], false) {
+                    error::BAD_ADDRESS
+                } else {
+                    let path = &path[..length as usize];
+                    let answer = if listing {
+                        app::list(&mut self.files, path, (second >> 32) as usize)
+                    } else {
+                        app::stat(&mut self.files, path).map(|a| a.to_vec())
+                    };
+                    match answer {
+                        Ok(mut bytes) => {
+                            if !user_copy(self.frames, root, third, &mut bytes, true) {
+                                error::BAD_ADDRESS
+                            } else {
+                                // Cada consulta lee del disco: no cuenta como bucle.
+                                self.scheduler.refill(pid);
+                                if listing { bytes.len() as u64 } else { 0 }
+                            }
+                        }
+                        Err(code) => code,
+                    }
+                }
+            }
             call::EXIT => {
                 let name = &self.processes[pid - 1].name;
                 println!("NANO process.exit pid={pid} name={name} code={first}");
@@ -544,10 +603,10 @@ impl Runtime<'_, '_> {
             let _ = writeln!(out, "busy");
             return false;
         }
-        let Some((name, args, file)) = app::fetch(&mut self.files, line, arch::ELF_MACHINE, out)
-        else {
+        let Some(launch) = app::fetch(&mut self.files, line, arch::ELF_MACHINE, out) else {
             return false;
         };
+        let (name, file) = (launch.name, launch.program);
         let pid = self.slot.unwrap_or(self.processes.len() + 1);
         let mut owned = Vec::new();
         let loaded = load(self.frames, &mut owned, self.kernel_root, pid as u64, &file);
@@ -578,10 +637,12 @@ impl Runtime<'_, '_> {
         self.job = Some(Job {
             pid,
             name,
-            args,
+            args: launch.args,
             caller,
             output: Vec::new(),
             status: None,
+            reads_files: launch.reads_files,
+            input: Input::default(),
         });
         true
     }
@@ -694,6 +755,17 @@ pub fn run(
                 job.report(&mut Serial);
             }
             shell.prompt(&mut Serial);
+        }
+        // La aplicación que espera una línea se lleva las teclas.
+        let waiting = runtime.job.as_mut().filter(|job| job.input.waiting);
+        if let Some(job) = waiting
+            && let Some(byte) = screen::key()
+        {
+            if job.input.key(byte, &mut Serial) {
+                let pid = job.pid;
+                runtime.scheduler.wake(pid);
+            }
+            continue;
         }
         if open
             && !runtime.foreground()

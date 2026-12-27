@@ -24,18 +24,32 @@ pub const VERSION: u64 = 4;
 /// ABI de las aplicaciones que se cargan desde disco, anotada en cada
 /// ejecutable. Añadir llamadas sube [`APP_ABI`]; un cambio incompatible sube
 /// también [`APP_ABI_MIN`].
-pub const APP_ABI: u32 = 1;
+pub const APP_ABI: u32 = 2;
 pub const APP_ABI_MIN: u32 = 1;
 /// Lo más largo de los argumentos de una aplicación.
 pub const ARGS_BYTES: usize = LINE_BYTES;
+/// Lo más largo de una ruta que pide una aplicación.
+pub const PATH_BYTES: usize = 512;
+/// El búfer de `LIST`.
+pub const LIST_BYTES: usize = 1024;
+
+/// La base de usuario en x86-64 o en las demás arquitecturas.
+pub const fn user_base(x86_64: bool) -> u64 {
+    if x86_64 {
+        0x4000_0000_0000
+    } else {
+        0x20_0000_0000
+    }
+}
+
 /// Los programas se enlazan y cargan a partir de aquí (entrada 128 de la PML4).
 #[cfg(target_arch = "x86_64")]
-pub const USER_BASE: u64 = 0x4000_0000_0000;
+pub const USER_BASE: u64 = user_base(true);
 #[cfg(target_arch = "x86_64")]
 pub const USER_END: u64 = USER_BASE + (1 << 39);
 /// En ARM64 y RISC-V las direcciones tienen 39 bits.
 #[cfg(not(target_arch = "x86_64"))]
-pub const USER_BASE: u64 = 0x20_0000_0000;
+pub const USER_BASE: u64 = user_base(false);
 #[cfg(not(target_arch = "x86_64"))]
 pub const USER_END: u64 = USER_BASE + (1 << 30);
 /// Dónde aparece la pantalla en el proceso que la abre.
@@ -117,6 +131,18 @@ pub mod call {
     /// `rdi`: dónde escribir la longitud (`u64`). Mapea el modelo, de solo
     /// lectura, y devuelve su dirección, [`super::MODEL_BASE`].
     pub const MODEL_OPEN: u64 = 10;
+    /// `rdi`, `rsi`: búfer y capacidad. Bloquea hasta que se teclee una línea
+    /// en la consola y devuelve su longitud. `error::NO_INPUT` si no hay
+    /// consola o se pulsa Ctrl+D. Desde ABI 2.
+    pub const READ_LINE: u64 = 14;
+    /// `rdi`, `rsi`: ruta absoluta y longitud; `rdx`: 16 bytes, dos `u64`:
+    /// clase (0 archivo, 1 carpeta) y tamaño. Permiso `files.read`. Desde ABI 2.
+    pub const STAT: u64 = 15;
+    /// `rdi`: ruta; `rsi`: longitud en los 32 bits bajos y entradas que saltar
+    /// en los altos; `rdx`: búfer de [`super::LIST_BYTES`]. Escribe líneas
+    /// `d|f <tamaño> <nombre>` enteras y devuelve sus bytes; 0 es que no hay
+    /// más. Permiso `files.read`. Desde ABI 2.
+    pub const LIST: u64 = 16;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.
@@ -146,6 +172,10 @@ pub mod call {
 pub mod error {
     /// La llamada no está permitida a este proceso.
     pub const DENIED: u64 = u64::MAX - 9;
+    pub const NOT_FOUND: u64 = u64::MAX - 10;
+    pub const NO_INPUT: u64 = u64::MAX - 11;
+    /// El disco falla o el volumen está dañado.
+    pub const IO: u64 = u64::MAX - 12;
     pub const NO_MODEL: u64 = u64::MAX - 8;
     pub const NO_SUCH_CALL: u64 = u64::MAX;
     pub const BAD_ADDRESS: u64 = u64::MAX - 1;
