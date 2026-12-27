@@ -155,7 +155,7 @@ pub fn run() -> Result<(), String> {
     let run = qemu::answer(&extra, &typed, TIMEOUT)?;
     contains(
         &run.serial,
-        &["commands: ls", "  1 logger", "NANO mem.free_kib="],
+        &["commands: cat", "  1 logger", "NANO mem.free_kib="],
     )?;
     // El controlador descargado quedó en el disco.
     expect(

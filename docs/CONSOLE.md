@@ -1,0 +1,47 @@
+# Console
+
+[Castellano](CONSOLE.es.md)
+
+The console lives in the kernel, so it works even if programs fail. It behaves like a Linux shell, with far less in it.
+
+## Line editing
+
+| Key | Does |
+|---|---|
+| Left, Right, Home, End | Move in the line |
+| Backspace, Delete | Erase |
+| Up, Down | Previous and next line of the history (100 lines) |
+| Tab | Completes a command or a path; lists the options if there are several |
+| Ctrl+C | Drops the line, or stops an application that is waiting for input |
+| Ctrl+U | Empties the line |
+| Ctrl+L | Clears the screen |
+
+An application that computes without stopping is ended by the CPU time limit.
+
+## Commands
+
+`help` lists them and `help <command>` shows how to use one.
+
+| Area | Commands |
+|---|---|
+| Files | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
+| Text | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
+| System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| Applications | `nano install`, `list`, `run`, `remove` |
+
+## Pipes and redirection
+
+```
+cat notes | grep -i nano | wc -l > count
+echo "another line" >> notes
+```
+
+They work between file and text commands, not with `ps`, `free` or applications.
+
+## Differences from Linux
+
+- `/` holds the volumes: `/0`, `/1`… `df` lists them.
+- `grep` searches for plain text, not regular expressions.
+- There are no wildcards (`*`), variables or scripts.
+- `mkdir`, `rmdir`, `rm -r` and `cp -r` to new folders work on FAT32 only.
+- `less` goes forward only: space for more, `q` to leave.

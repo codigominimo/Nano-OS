@@ -82,9 +82,48 @@ fn typed(layout: Layout, key: u8, shift: bool, caps: bool, altgr: bool) -> u8 {
         },
     }
 }
+/// Los controles que dan las teclas de edición, como en la consola de Linux.
+pub mod key {
+    pub const HOME: u8 = 1;
+    pub const LEFT: u8 = 2;
+    pub const INTERRUPT: u8 = 3;
+    pub const DELETE: u8 = 4;
+    pub const END: u8 = 5;
+    pub const RIGHT: u8 = 6;
+    pub const REDRAW: u8 = 12;
+    pub const DOWN: u8 = 14;
+    pub const UP: u8 = 16;
+    pub const ERASE: u8 = 21;
+}
+
+/// El control de una tecla de edición según su código: el de la secuencia `E0`
+/// de PS/2 o el de evdev, que usa virtio.
+fn editing(code: u8, extended: bool) -> Option<u8> {
+    Some(match (code, extended) {
+        (0x47, true) | (102, false) => key::HOME,
+        (0x48, true) | (103, false) => key::UP,
+        (0x4B, true) | (105, false) => key::LEFT,
+        (0x4D, true) | (106, false) => key::RIGHT,
+        (0x4F, true) | (107, false) => key::END,
+        (0x50, true) | (108, false) => key::DOWN,
+        (0x53, true) | (111, false) => key::DELETE,
+        _ => return None,
+    })
+}
+
+/// Con Ctrl pulsado, una letra da su control.
+fn control(key: u8, ctrl: bool) -> u8 {
+    match ctrl && key.is_ascii_alphabetic() {
+        true => key & 0x1F,
+        false => key,
+    }
+}
+
 #[derive(Default)]
 pub struct Decoder {
     extended: bool,
+    /// Ctrl izquierdo (bit 0) y derecho (bit 1).
+    ctrl: u8,
     /// Mayús izquierda (bit 0) y derecha (bit 1) pulsadas.
     shift: u8,
     caps: bool,
@@ -95,7 +134,7 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Solo pulsaciones (y soltar Mayús); las teclas extendidas se ignoran.
+    /// Solo pulsaciones (y soltar Mayús y Ctrl).
     pub fn keyboard(&mut self, code: u8) -> Option<Event> {
         if code == 0xE0 {
             self.extended = true;
@@ -106,11 +145,20 @@ impl Decoder {
             match code {
                 0x38 => self.altgr = true,
                 0xB8 => self.altgr = false,
-                _ => {}
+                0x1D => self.ctrl |= 2,
+                0x9D => self.ctrl &= !2,
+                _ => return editing(code, true).map(Event::Key),
             }
             return None;
         }
+        if let Some(key) = editing(code, false) {
+            return Some(Event::Key(key));
+        }
         match code {
+            0x1D => self.ctrl |= 1,
+            0x9D => self.ctrl &= !1,
+            // Ctrl derecho de evdev.
+            97 => self.ctrl |= 2,
             0x2A => self.shift |= 1,
             0xAA => self.shift &= !1,
             0x36 => self.shift |= 2,
@@ -126,7 +174,7 @@ impl Decoder {
             return None;
         }
         let key = typed(self.layout, key, self.shift != 0, self.caps, self.altgr);
-        (key != 0).then_some(Event::Key(key))
+        (key != 0).then_some(Event::Key(control(key, self.ctrl != 0)))
     }
 
     /// Paquetes de tres bytes. El primero siempre tiene el bit 3.
@@ -186,6 +234,20 @@ impl Hid {
             if usage == 0x39 {
                 self.caps = !self.caps;
             }
+            let moves = match usage {
+                0x4A => Some(key::HOME),
+                0x4C => Some(key::DELETE),
+                0x4D => Some(key::END),
+                0x4F => Some(key::RIGHT),
+                0x50 => Some(key::LEFT),
+                0x51 => Some(key::DOWN),
+                0x52 => Some(key::UP),
+                _ => None,
+            };
+            if let Some(key) = moves {
+                event(Event::Key(key));
+                continue;
+            }
             let key = match usage {
                 // Las dos teclas que no tiene un teclado estadounidense.
                 0x32 if self.layout == Layout::Es => Some(b'\\'),
@@ -197,7 +259,8 @@ impl Hid {
             if let Some(key) = key.filter(|&k| k != 0) {
                 let key = typed(self.layout, key, shift, self.caps, altgr);
                 if key != 0 {
-                    event(Event::Key(key));
+                    // Bits 0 y 4: los dos Ctrl.
+                    event(Event::Key(control(key, report[0] & 0x11 != 0)));
                 }
             }
         }

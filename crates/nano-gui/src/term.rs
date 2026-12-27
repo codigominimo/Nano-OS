@@ -23,6 +23,8 @@ pub struct Term {
     column: u32,
     row: u32,
     scale: u32,
+    /// Signos leídos de una secuencia `ESC [` a medias.
+    escape: u8,
 }
 
 impl Term {
@@ -34,6 +36,7 @@ impl Term {
             column: 0,
             row: 0,
             scale: scale_for(width, height),
+            escape: 0,
         };
         term.clear(paint);
         term
@@ -55,7 +58,31 @@ impl Term {
     /// borra el signo.
     pub fn put(&mut self, byte: u8, paint: Paint) {
         let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
+        // De las secuencias ANSI solo se atiende la de borrar la pantalla.
+        match (self.escape, byte) {
+            (0, 0x1B) => {
+                self.escape = 1;
+                return;
+            }
+            (0, _) => {}
+            (1, b'[') | (2, b'0'..=b'9' | b';') => {
+                self.escape = 2;
+                return;
+            }
+            _ => {
+                self.escape = 0;
+                if byte == b'J' {
+                    self.clear(paint);
+                }
+                return;
+            }
+        }
         if byte == 8 {
+            // Desde el principio de una línea, al final de la anterior.
+            if self.column == 0 && self.row > 0 {
+                self.row -= 1;
+                self.column = self.width / cell_x;
+            }
             self.column = self.column.saturating_sub(1);
             return;
         }

@@ -1,0 +1,531 @@
+//! Las órdenes de archivos como en Linux, con sus opciones, tuberías y
+//! redirección: `cat notes | grep -i nano > found`.
+
+use crate::files::{Error, Failure, Files};
+use alloc::{format, string::String, vec::Vec};
+use core::fmt::Write;
+use nano_abi::tr;
+
+/// Una palabra de la línea, o un operador sin comillas.
+#[derive(Debug, PartialEq)]
+enum Token {
+    Word(String),
+    Pipe,
+    Write,
+    Append,
+}
+
+fn tokens(line: &str) -> Vec<Token> {
+    let mut found = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut characters = line.chars().peekable();
+    while let Some(c) = characters.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.get_or_insert_default().push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, ' ' | '|' | '>') => {
+                found.extend(word.take().map(Token::Word));
+                match c {
+                    '|' => found.push(Token::Pipe),
+                    '>' if characters.next_if_eq(&'>').is_some() => found.push(Token::Append),
+                    '>' => found.push(Token::Write),
+                    _ => {}
+                }
+            }
+            (None, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    found.extend(word.map(Token::Word));
+    found
+}
+
+/// Por qué una orden no ha podido.
+enum Problem {
+    /// Sobre qué archivo.
+    File(String, Failure),
+    Usage,
+}
+
+fn on<T>(path: &str, result: Result<T, Failure>) -> Result<T, Problem> {
+    result.map_err(|failure| Problem::File(path.into(), failure))
+}
+
+/// Las letras tras `-` y lo demás. `valued` se queda con la palabra siguiente.
+struct Options<'a> {
+    letters: String,
+    number: Option<usize>,
+    rest: Vec<&'a str>,
+}
+
+fn options<'a>(words: &'a [String], valued: Option<char>) -> Options<'a> {
+    let mut found = Options {
+        letters: String::new(),
+        number: None,
+        rest: Vec::new(),
+    };
+    let mut words = words.iter().map(String::as_str);
+    let mut ended = false;
+    while let Some(word) = words.next() {
+        match word.strip_prefix('-').filter(|l| !l.is_empty() && !ended) {
+            Some("-") => ended = true,
+            Some(letters) if valued.is_some_and(|v| letters.starts_with(v)) => {
+                let value = &letters[1..];
+                let value = match value.is_empty() {
+                    true => words.next().unwrap_or_default(),
+                    false => value,
+                };
+                found.number = value.parse().ok();
+            }
+            // `head -3`.
+            Some(letters) if valued.is_some() && letters.parse::<usize>().is_ok() => {
+                found.number = letters.parse().ok();
+            }
+            Some(letters) => found.letters.push_str(letters),
+            None => found.rest.push(word),
+        }
+    }
+    found
+}
+
+impl Options<'_> {
+    fn has(&self, letter: char) -> bool {
+        self.letters.contains(letter)
+    }
+}
+
+fn join(folder: &str, name: &str) -> String {
+    format!("{}/{name}", folder.trim_end_matches('/'))
+}
+
+fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.split_inclusive(|&b| b == b'\n')
+}
+
+/// Sin distinguir mayúsculas si `fold`.
+fn contains(line: &[u8], text: &[u8], fold: bool) -> bool {
+    text.is_empty()
+        || line.windows(text.len()).any(|w| match fold {
+            true => w.eq_ignore_ascii_case(text),
+            false => w == text,
+        })
+}
+
+/// El archivo que se nombra o, si no, lo que llega por la tubería.
+fn source(
+    files: &mut Files,
+    path: Option<&str>,
+    piped: Option<Vec<u8>>,
+) -> Result<Vec<u8>, Problem> {
+    match path {
+        Some(path) => on(path, files.whole(path)),
+        None => piped.ok_or(Problem::Usage),
+    }
+}
+
+fn list(files: &mut Files, options: &Options, out: &mut Vec<u8>) -> Result<(), Problem> {
+    let paths = match options.rest.is_empty() {
+        true => alloc::vec!["."],
+        false => options.rest.clone(),
+    };
+    for path in &paths {
+        let (directory, size) = on(path, files.stat(path))?;
+        let entries = match directory {
+            true => on(path, files.entries(path))?,
+            false => alloc::vec![crate::files::Entry {
+                name: (*path).into(),
+                directory: false,
+                size,
+            }],
+        };
+        if paths.len() > 1 {
+            out.extend_from_slice(format!("{path}:\n").as_bytes());
+        }
+        let shown = entries
+            .into_iter()
+            .filter(|e| options.has('a') || !directory || !e.name.starts_with('.'));
+        for entry in shown {
+            let slash = if entry.directory { "/" } else { "" };
+            let line = if options.has('l') {
+                let kind = if entry.directory { 'd' } else { '-' };
+                format!("{kind} {:>10} {}{slash}\n", entry.size, entry.name)
+            } else if entry.directory {
+                format!("{}/\n", entry.name)
+            } else {
+                format!("{}  {}\n", entry.name, entry.size)
+            };
+            out.extend_from_slice(line.as_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Borra `path` y, si es carpeta, lo que contenga.
+fn remove_tree(files: &mut Files, path: &str) -> Result<(), Failure> {
+    if !files.stat(path)?.0 {
+        return files.remove(path);
+    }
+    for entry in files.entries(path)? {
+        remove_tree(files, &join(path, &entry.name))?;
+    }
+    files.rmdir(path)
+}
+
+fn copy_tree(files: &mut Files, from: &str, to: &str) -> Result<(), Failure> {
+    if !files.stat(from)?.0 {
+        let data = files.whole(from)?;
+        return files.save(to, &data);
+    }
+    if files.stat(to).is_err() {
+        files.mkdir(to)?;
+    }
+    for entry in files.entries(from)? {
+        copy_tree(files, &join(from, &entry.name), &join(to, &entry.name))?;
+    }
+    Ok(())
+}
+
+/// `cp` y `mv`: sobre una carpeta, dentro de ella.
+fn transfer(
+    files: &mut Files,
+    from: &str,
+    to: &str,
+    recursive: bool,
+    then_remove: bool,
+) -> Result<(), Problem> {
+    let (directory, _) = on(from, files.stat(from))?;
+    if directory && !recursive {
+        return Err(Problem::File(from.into(), Error::IsDirectory.into()));
+    }
+    let target = match files.stat(to) {
+        Ok((true, _)) => {
+            let full = files.full(from);
+            join(to, full.rsplit('/').next().unwrap_or_default())
+        }
+        _ => to.into(),
+    };
+    let (source, destination) = (files.full(from), files.full(&target));
+    // Copiar sobre sí mismo y luego borrar lo perdería.
+    if files.same(&source, &destination) {
+        return Ok(());
+    }
+    // Una carpeta no cabe dentro de sí misma.
+    let inside = format!("{source}/");
+    let start = destination.get(..inside.len());
+    if directory && start.is_some_and(|start| files.same(start, &inside)) {
+        return Err(Problem::Usage);
+    }
+    on(&target, copy_tree(files, from, &target))?;
+    match then_remove {
+        true => on(from, remove_tree(files, from)),
+        false => Ok(()),
+    }
+}
+
+/// `mkdir`; con `parents`, las que falten y sin quejarse de las que ya estén.
+fn make(files: &mut Files, path: &str, parents: bool) -> Result<(), Failure> {
+    if !parents {
+        return files.mkdir(path);
+    }
+    let full = files.full(path);
+    let ends: Vec<usize> = full
+        .match_indices('/')
+        .map(|m| m.0)
+        .chain([full.len()])
+        .collect();
+    // La raíz y el volumen ya están.
+    for &end in ends.iter().skip(2) {
+        if files.stat(&full[..end]).is_err() {
+            files.mkdir(&full[..end])?;
+        }
+    }
+    Ok(())
+}
+
+/// Una orden de la tubería. `piped` es lo que sacó la anterior.
+fn one(
+    files: &mut Files,
+    words: &[String],
+    piped: Option<Vec<u8>>,
+    out: &mut Vec<u8>,
+) -> Result<(), Problem> {
+    let Some((order, words)) = words.split_first() else {
+        return Err(Problem::Usage);
+    };
+    let valued = matches!(order.as_str(), "head" | "tail").then_some('n');
+    let options = options(words, valued);
+    let rest = &options.rest;
+    match order.as_str() {
+        "pwd" => {
+            let current = files.full(".");
+            let current = if current.is_empty() { "/" } else { &current };
+            out.extend_from_slice(format!("{current}\n").as_bytes());
+        }
+        "cd" => {
+            let path = rest.first().copied().unwrap_or("/");
+            on(path, files.change(path))?;
+        }
+        "df" | "lsblk" => {
+            let mut text = String::new();
+            files.df(&mut text);
+            out.extend_from_slice(text.as_bytes());
+        }
+        "nano" => {
+            let mut text = String::new();
+            crate::manager::command(files, &words.join(" "), &mut text);
+            out.extend_from_slice(text.as_bytes());
+        }
+        "ls" => list(files, &options, out)?,
+        "echo" => {
+            out.extend_from_slice(words.join(" ").as_bytes());
+            out.push(b'\n');
+        }
+        "cat" | "less" if rest.is_empty() => out.extend(source(files, None, piped)?),
+        "cat" | "less" => {
+            for path in rest {
+                out.extend(on(path, files.whole(path))?);
+            }
+        }
+        "head" | "tail" => {
+            let data = source(files, rest.first().copied(), piped)?;
+            let wanted = options.number.unwrap_or(10);
+            let skip = match order.as_str() {
+                "head" => 0,
+                _ => lines(&data).count().saturating_sub(wanted),
+            };
+            lines(&data)
+                .skip(skip)
+                .take(wanted)
+                .for_each(|line| out.extend_from_slice(line));
+        }
+        "grep" => {
+            let (text, path) = rest.split_first().ok_or(Problem::Usage)?;
+            let data = source(files, path.first().copied(), piped)?;
+            let mut matches = 0;
+            for (number, line) in lines(&data).enumerate() {
+                if contains(line, text.as_bytes(), options.has('i')) == options.has('v') {
+                    continue;
+                }
+                matches += 1;
+                if !options.has('c') {
+                    if options.has('n') {
+                        out.extend_from_slice(format!("{}:", number + 1).as_bytes());
+                    }
+                    out.extend_from_slice(line);
+                    if !line.ends_with(b"\n") {
+                        out.push(b'\n');
+                    }
+                }
+            }
+            if options.has('c') {
+                out.extend_from_slice(format!("{matches}\n").as_bytes());
+            }
+        }
+        "wc" => {
+            let data = source(files, rest.first().copied(), piped)?;
+            let counts = [
+                ('l', data.iter().filter(|&&b| b == b'\n').count()),
+                (
+                    'w',
+                    data.split(u8::is_ascii_whitespace)
+                        .filter(|w| !w.is_empty())
+                        .count(),
+                ),
+                ('c', data.len()),
+            ];
+            let chosen = counts
+                .iter()
+                .filter(|c| options.letters.is_empty() || options.has(c.0));
+            let text: Vec<String> = chosen.map(|c| format!("{}", c.1)).collect();
+            out.extend_from_slice(format!("{}\n", text.join(" ")).as_bytes());
+        }
+        "touch" if !rest.is_empty() => {
+            for path in rest {
+                if files.stat(path).is_err() {
+                    on(path, files.save(path, b""))?;
+                }
+            }
+        }
+        "mkdir" if !rest.is_empty() => {
+            for path in rest {
+                on(path, make(files, path, options.has('p')))?;
+            }
+        }
+        "rmdir" if !rest.is_empty() => {
+            for path in rest {
+                on(path, files.rmdir(path))?;
+            }
+        }
+        "rm" if !rest.is_empty() => {
+            let recursive = options.has('r') || options.has('R');
+            for path in rest {
+                if options.has('f') && files.stat(path).is_err() {
+                    continue;
+                }
+                // Ni un volumen entero ni la raíz.
+                if files.full(path).matches('/').count() < 2 {
+                    return Err(Problem::File((*path).into(), Failure::ReadOnlyRoot));
+                }
+                match recursive {
+                    true => on(path, remove_tree(files, path))?,
+                    false => on(path, files.remove(path))?,
+                }
+            }
+        }
+        "cp" | "mv" => {
+            let &[from, to] = rest.as_slice() else {
+                return Err(Problem::Usage);
+            };
+            let moves = order == "mv";
+            let recursive = moves || options.has('r') || options.has('R');
+            transfer(files, from, to, recursive, moves)?;
+        }
+        _ => return Err(Problem::Usage),
+    }
+    Ok(())
+}
+
+/// Lo que se ve en pantalla: sin controles que muevan la terminal.
+fn print(data: &[u8], out: &mut dyn Write) {
+    for &byte in data.iter().filter(|&&b| b != b'\r') {
+        let shown = match byte {
+            b'\n' | b'\t' | b' '..=b'~' => char::from(byte),
+            _ => '.',
+        };
+        let _ = out.write_char(shown);
+    }
+}
+
+/// Ejecuta `line`: una o varias órdenes unidas por `|`.
+pub fn run(files: &mut Files, line: &str, out: &mut dyn Write) {
+    let mut stages: Vec<Vec<String>> = alloc::vec![Vec::new()];
+    let mut target: Option<(bool, Option<String>)> = None;
+    for token in tokens(line) {
+        match (token, &mut target) {
+            (Token::Word(word), Some((_, path @ None))) => *path = Some(word),
+            (Token::Word(word), None) => stages
+                .iter_mut()
+                .rev()
+                .take(1)
+                .for_each(|s| s.push(word.clone())),
+            (Token::Pipe, None) => stages.push(Vec::new()),
+            (Token::Write, None) => target = Some((false, None)),
+            (Token::Append, None) => target = Some((true, None)),
+            _ => {
+                let _ = writeln!(out, "{}", tr!("syntax error", "error de sintaxis"));
+                return;
+            }
+        }
+    }
+    let less = stages
+        .last()
+        .and_then(|s| s.first())
+        .is_some_and(|o| o == "less");
+    let mut piped = None;
+    for words in &stages {
+        let mut produced = Vec::new();
+        let order = words.first().map_or("", String::as_str);
+        if let Err(problem) = one(files, words, piped.take(), &mut produced) {
+            let _ = match problem {
+                Problem::File(path, failure) => {
+                    writeln!(out, "{order}: {path}: {}", failure.explain())
+                }
+                Problem::Usage => {
+                    let usage = crate::shell::COMMANDS.iter().find(|c| c.0 == order);
+                    let usage = usage.map_or(order, |c| c.1);
+                    writeln!(out, "{}: {usage}", tr!("usage", "uso"))
+                }
+            };
+            return;
+        }
+        piped = Some(produced);
+    }
+    let data = piped.unwrap_or_default();
+    match target {
+        Some((append, Some(path))) => {
+            let saved = match (append, files.whole(&path)) {
+                (true, Ok(before)) => files.save(&path, &[before, data].concat()),
+                (true, Err(failure)) if !failure.missing() => Err(failure),
+                _ => files.save(&path, &data),
+            };
+            if let Err(failure) = saved {
+                let _ = writeln!(out, "{path}: {}", failure.explain());
+            }
+        }
+        Some((_, None)) => {
+            let _ = writeln!(out, "{}", tr!("syntax error", "error de sintaxis"));
+        }
+        None if less => {
+            let mut text = String::new();
+            print(&data, &mut text);
+            files.page(text);
+        }
+        None => print(&data, out),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fat32::tests::format;
+    use alloc::boxed::Box;
+
+    fn console() -> impl FnMut(&str) -> String {
+        let mut files = Files::new(alloc::vec![Box::new(format(0))]);
+        let mut run = move |line: &str| {
+            let mut out = String::new();
+            files.run(line.as_bytes(), &mut out);
+            out
+        };
+        run("cd /0");
+        run
+    }
+
+    #[test]
+    fn filters_pipes_and_redirects() {
+        let mut run = console();
+        run("echo one > n");
+        run("echo two >> n");
+        run("echo 'three | > four' >> n");
+        assert_eq!(run("cat n"), "one\ntwo\nthree | > four\n");
+        assert_eq!(run("head -n 1 n"), "one\n");
+        assert_eq!(run("tail -1 n"), "three | > four\n");
+        assert_eq!(run("cat n | grep -n T"), "");
+        assert_eq!(run("cat n | grep -in T"), "2:two\n3:three | > four\n");
+        assert_eq!(run("grep -vc two n"), "2\n");
+        assert_eq!(run("wc n"), "3 6 23\n");
+        assert_eq!(run("cat n | grep o | wc -l > count"), "");
+        assert_eq!(run("cat count"), "3\n");
+        assert_eq!(run("cat | wc"), "usage: cat <file>...\n");
+        assert_eq!(run("cat none"), "cat: none: no such file or directory\n");
+    }
+
+    #[test]
+    fn works_on_folders() {
+        let mut run = console();
+        assert_eq!(run("mkdir -p a/b/c"), "");
+        assert_eq!(run("mkdir -p a/b/c"), "");
+        run("echo x > a/b/c/file");
+        run("echo y > a/.hidden");
+        assert_eq!(run("ls a"), "b/\n");
+        assert!(run("ls -a a").contains(".hidden  2\n"));
+        assert_eq!(run("ls -l a/b/c/file"), "-          2 a/b/c/file\n");
+        assert_eq!(run("cp a copy"), "cp: a: is a directory\n");
+        assert_eq!(run("cp -r a copy"), "");
+        assert_eq!(run("cat copy/b/c/file"), "x\n");
+        assert_eq!(run("cp -r a a/b"), "usage: cp [-r] <from> <to>\n");
+        assert_eq!(run("cp copy/b/c/file a"), "");
+        assert_eq!(run("cat a/file"), "x\n");
+        assert!(run("rmdir a").contains("not empty"));
+        assert!(run("rm a").contains("is a directory"));
+        assert_eq!(run("mv copy moved"), "");
+        assert_eq!(run("rm -r a moved"), "");
+        assert_eq!(run("ls"), "");
+        assert!(run("rm -r /0").contains("read-only"));
+        assert_eq!(run("rm -f none"), "");
+    }
+}

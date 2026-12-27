@@ -113,4 +113,4 @@ Continúa un cuento en inglés dentro de QEMU. Detalles y límites en el [inform
 | `crates/modules`, `crates/macro-modules` | Controladores, manifiestos de módulos y macromódulos |
 | `xtask` | Construcción de imágenes, repositorio, QEMU, pruebas y medidas |
 | `sdk/` | SDK de [aplicaciones](docs/APPS.es.md), ejemplos y [paquetes `.nano`](docs/PACKAGES.es.md) |
-| `docs/` | [Arquitectura](docs/ARCHITECTURE.es.md), [aplicaciones](docs/APPS.es.md), [hoja de ruta](docs/ROADMAP.es.md) e [informes](docs/reports/) |
+| `docs/` | [Arquitectura](docs/ARCHITECTURE.es.md), [consola](docs/CONSOLE.es.md), [aplicaciones](docs/APPS.es.md), [hoja de ruta](docs/ROADMAP.es.md) e [informes](docs/reports/) |

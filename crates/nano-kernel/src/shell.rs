@@ -2,12 +2,65 @@
 //! un byte cada vez, así que no bloquea; lo que hay que hacer lo devuelve para
 //! que lo ejecute la plataforma. Vive en el kernel: sirve aunque los programas
 //! fallen.
+//!
+//! La línea se edita como en Linux: flechas, Inicio, Fin, Supr, historial,
+//! Tab, Ctrl+C, Ctrl+U y Ctrl+L. Las teclas llegan como secuencias ANSI (puerto
+//! serie) o como sus controles equivalentes (teclado, ver [`crate::input`]).
 
-use alloc::vec::Vec;
+use crate::files::Files;
+use crate::input::key;
+use alloc::collections::VecDeque;
+use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::{LINE_BYTES, tr};
 
 const PROMPT: &str = "nano> ";
+const HISTORY: usize = 100;
+/// Líneas por página de `less`.
+const PAGE: usize = 20;
+const MORE: &str = "--More--";
+const CLEAR: &str = "\x1b[2J\x1b[H";
+
+/// Cada orden y cómo se usa.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("cat", "cat <file>..."),
+    ("cd", "cd [dir]"),
+    ("clear", "clear"),
+    ("cp", "cp [-r] <from> <to>"),
+    ("df", "df"),
+    ("echo", "echo <text> [> file | >> file]"),
+    ("exit", "exit"),
+    ("free", "free"),
+    ("grep", "grep [-i] [-v] [-n] [-c] <text> [file]"),
+    ("head", "head [-n lines] [file]"),
+    ("help", "help [command]"),
+    ("history", "history"),
+    ("less", "less [file]"),
+    ("ls", "ls [-l] [-a] [path]..."),
+    ("lsblk", "lsblk"),
+    ("mkdir", "mkdir [-p] <dir>..."),
+    ("mv", "mv <from> <to>"),
+    (
+        "nano",
+        "nano install <file.nano> | list | run <id> | remove <id>",
+    ),
+    ("poweroff", "poweroff"),
+    ("ps", "ps"),
+    ("pwd", "pwd"),
+    ("reboot", "reboot"),
+    ("rm", "rm [-r] [-f] <path>..."),
+    ("rmdir", "rmdir <dir>..."),
+    ("tail", "tail [-n lines] [file]"),
+    ("touch", "touch <file>..."),
+    ("uname", "uname"),
+    ("wc", "wc [-l] [-w] [-c] [file]"),
+];
+
+/// Las que ejecuta [`Files::run`].
+const FILE: &[&[u8]] = &[
+    b"cat", b"cd", b"cp", b"df", b"echo", b"grep", b"head", b"less", b"ls", b"lsblk", b"mkdir",
+    b"mv", b"pwd", b"rm", b"rmdir", b"tail", b"touch", b"wc",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -36,69 +89,272 @@ impl Line {
 #[derive(Default)]
 pub struct Shell {
     line: Vec<u8>,
+    /// Dónde está el cursor en `line`.
+    at: usize,
+    history: Vec<Vec<u8>>,
+    /// La entrada del historial que se ve; `history.len()` es la línea nueva.
+    seen: usize,
+    draft: Vec<u8>,
+    /// Lo leído de una secuencia ANSI a medias.
+    escape: Vec<u8>,
+    /// Lo que `less` aún no ha enseñado.
+    pages: VecDeque<String>,
+}
+
+fn back(out: &mut impl Write, count: usize) {
+    for _ in 0..count {
+        let _ = out.write_char('\x08');
+    }
+}
+
+fn show(out: &mut impl Write, bytes: &[u8]) {
+    for &byte in bytes {
+        let _ = out.write_char(char::from(byte));
+    }
 }
 
 impl Shell {
-    pub fn prompt(&mut self, out: &mut impl Write) {
+    /// Una línea nueva o, con `less` a medias, la página siguiente.
+    pub fn prompt(&mut self, out: &mut impl Write, files: &mut Files) {
+        if let Some(text) = files.take_page() {
+            self.pages = text.lines().map(String::from).collect();
+        }
         self.line.clear();
+        self.at = 0;
+        self.seen = self.history.len();
+        if !self.pages.is_empty() {
+            for line in self.pages.drain(..self.pages.len().min(PAGE)) {
+                let _ = writeln!(out, "{line}");
+            }
+            if !self.pages.is_empty() {
+                let _ = out.write_str(MORE);
+                return;
+            }
+        }
         let _ = out.write_str(PROMPT);
+    }
+
+    fn move_to(&mut self, to: usize, out: &mut impl Write) {
+        match to < self.at {
+            true => back(out, self.at - to),
+            false => show(out, &self.line[self.at..to]),
+        }
+        self.at = to;
+    }
+
+    /// Vuelve a dibujar desde el cursor; `gone` signos sobran al final.
+    fn rest(&self, gone: usize, out: &mut impl Write) {
+        show(out, &self.line[self.at..]);
+        for _ in 0..gone {
+            let _ = out.write_char(' ');
+        }
+        back(out, self.line.len() - self.at + gone);
+    }
+
+    fn replace(&mut self, line: Vec<u8>, out: &mut impl Write) {
+        self.move_to(0, out);
+        let gone = self.line.len().saturating_sub(line.len());
+        self.line = line;
+        self.rest(gone, out);
+        self.move_to(self.line.len(), out);
+    }
+
+    fn insert(&mut self, byte: u8, out: &mut impl Write) {
+        if self.line.len() >= LINE_BYTES {
+            return;
+        }
+        self.line.insert(self.at, byte);
+        let _ = out.write_char(char::from(byte));
+        self.at += 1;
+        self.rest(0, out);
+    }
+
+    fn delete(&mut self, out: &mut impl Write) {
+        if self.at < self.line.len() {
+            self.line.remove(self.at);
+            self.rest(1, out);
+        }
+    }
+
+    fn browse(&mut self, older: bool, out: &mut impl Write) {
+        let to = match older {
+            true => self.seen.checked_sub(1),
+            false => Some(self.seen + 1).filter(|&n| n <= self.history.len()),
+        };
+        let Some(to) = to else { return };
+        if self.seen == self.history.len() {
+            self.draft = self.line.clone();
+        }
+        self.seen = to;
+        let line = self.history.get(to).unwrap_or(&self.draft).clone();
+        self.replace(line, out);
+    }
+
+    /// Completa la palabra que hay antes del cursor: una orden al principio de
+    /// la línea; si no, una ruta.
+    fn complete(&mut self, out: &mut impl Write, files: &mut Files) {
+        let before = &self.line[..self.at];
+        let start = before.iter().rposition(|&b| b == b' ').map_or(0, |n| n + 1);
+        let word = String::from_utf8_lossy(&before[start..]).into_owned();
+        let command = before[..start].trim_ascii().is_empty() && !word.contains('/');
+        let (typed, found) = match command {
+            true => {
+                let names = COMMANDS.iter().map(|c| c.0);
+                let names = names.filter(|n| n.starts_with(&word));
+                (word.len(), names.map(|n| alloc::format!("{n} ")).collect())
+            }
+            false => files.complete(&word),
+        };
+        let found: Vec<String> = found;
+        let Some(first) = found.first() else { return };
+        let common = found.iter().fold(first.len(), |length, name| {
+            let same = first.bytes().zip(name.bytes()).take_while(|(a, b)| a == b);
+            length.min(same.count())
+        });
+        if common > typed {
+            for byte in first.as_bytes()[typed..common].iter().copied() {
+                self.insert(byte, out);
+            }
+        } else if found.len() > 1 {
+            let _ = out.write_str("\n");
+            for name in &found {
+                let _ = write!(out, "{}  ", name.trim_end());
+            }
+            let _ = write!(out, "\n{PROMPT}");
+            show(out, &self.line);
+            back(out, self.line.len() - self.at);
+        }
+    }
+
+    /// Lo que sigue a `ESC`. Devuelve el control que equivale a la secuencia.
+    fn sequence(&mut self, byte: u8) -> Option<u8> {
+        match (self.escape.len(), byte) {
+            (1, b'[' | b'O') | (2.., b'0'..=b'9' | b';') if self.escape.len() < 8 => {
+                self.escape.push(byte);
+                None
+            }
+            // `ESC` suelto: lo que sigue es una tecla cualquiera.
+            (1, _) => {
+                self.escape.clear();
+                Some(byte)
+            }
+            _ => {
+                let parameter = self.escape.get(2..).unwrap_or_default().to_vec();
+                self.escape.clear();
+                match (byte, parameter.first()) {
+                    (b'A', _) => Some(key::UP),
+                    (b'B', _) => Some(key::DOWN),
+                    (b'C', _) => Some(key::RIGHT),
+                    (b'D', _) => Some(key::LEFT),
+                    (b'H', _) | (b'~', Some(b'1' | b'7')) => Some(key::HOME),
+                    (b'F', _) | (b'~', Some(b'4' | b'8')) => Some(key::END),
+                    (b'~', Some(b'3')) => Some(key::DELETE),
+                    _ => None,
+                }
+            }
+        }
     }
 
     /// Un byte tecleado. Devuelve la orden al completar su línea; tras
     /// ejecutarla hay que volver a llamar a [`Self::prompt`].
-    pub fn feed(&mut self, byte: u8, out: &mut impl Write) -> Option<Command> {
+    pub fn feed(&mut self, byte: u8, out: &mut impl Write, files: &mut Files) -> Option<Command> {
+        if !self.pages.is_empty() {
+            let _ = write!(out, "\r{:1$}\r", "", MORE.len());
+            if matches!(byte, b'q' | key::INTERRUPT) {
+                self.pages.clear();
+            }
+            self.prompt(out, files);
+            return None;
+        }
+        let byte = match self.escape.is_empty() {
+            true => byte,
+            false => self.sequence(byte)?,
+        };
         match byte {
+            0x1B => self.escape.push(byte),
             b'\r' | b'\n' => {
                 let _ = out.write_str("\n");
-                return self.run(out);
+                return self.run(out, files);
             }
-            8 | 127 if !self.line.is_empty() => {
-                self.line.pop();
-                let _ = out.write_str("\x08 \x08");
+            8 | 127 if self.at > 0 => {
+                self.move_to(self.at - 1, out);
+                self.delete(out);
             }
-            b' '..=b'~' if self.line.len() < LINE_BYTES => {
-                self.line.push(byte);
-                let _ = out.write_char(char::from(byte));
+            key::DELETE => self.delete(out),
+            key::LEFT if self.at > 0 => self.move_to(self.at - 1, out),
+            key::RIGHT if self.at < self.line.len() => self.move_to(self.at + 1, out),
+            key::HOME => self.move_to(0, out),
+            key::END => self.move_to(self.line.len(), out),
+            key::UP => self.browse(true, out),
+            key::DOWN => self.browse(false, out),
+            key::ERASE => self.replace(Vec::new(), out),
+            key::REDRAW => {
+                let _ = write!(out, "{CLEAR}{PROMPT}");
+                show(out, &self.line);
+                back(out, self.line.len() - self.at);
             }
+            key::INTERRUPT => {
+                let _ = out.write_str("^C\n");
+                self.prompt(out, files);
+            }
+            b'\t' => self.complete(out, files),
+            b' '..=b'~' => self.insert(byte, out),
             _ => {}
         }
         None
     }
 
-    fn run(&mut self, out: &mut impl Write) -> Option<Command> {
-        let command = parse(&self.line, out);
+    fn run(&mut self, out: &mut impl Write, files: &mut Files) -> Option<Command> {
+        let line = self.line.trim_ascii().to_vec();
+        if !line.is_empty() && self.history.last() != Some(&line) {
+            if self.history.len() == HISTORY {
+                self.history.remove(0);
+            }
+            self.history.push(line.clone());
+        }
+        let command = match line.as_slice() {
+            b"history" => {
+                for (number, line) in self.history.iter().enumerate() {
+                    let _ = write!(out, "{:4}  ", number + 1);
+                    show(out, line);
+                    let _ = out.write_str("\n");
+                }
+                None
+            }
+            _ => parse(&line, out),
+        };
         if command.is_none() {
-            self.prompt(out);
+            self.prompt(out, files);
         }
         command
     }
 }
 
+fn help(topic: &str, out: &mut impl Write) {
+    if topic.is_empty() {
+        let _ = write!(out, "{}:", tr!("commands", "órdenes"));
+        for (name, _) in COMMANDS {
+            let _ = write!(out, " {name}");
+        }
+        let _ = writeln!(out);
+        return;
+    }
+    let _ = match COMMANDS.iter().find(|c| c.0 == topic) {
+        Some((_, usage)) => writeln!(out, "{usage}"),
+        None => writeln!(out, "help: {topic}: {}", tr!("unknown", "desconocida")),
+    };
+}
+
 /// La orden de `line`; lo que no necesita a la plataforma se responde aquí.
 pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
     let line = line.trim_ascii();
-    let order = line.split(|&b| b == b' ').next().unwrap_or_default();
+    let kept = &line[..line.len().min(LINE_BYTES)];
+    let mut words = line.split(|&b| b == b' ' || b == b'|' || b == b'>');
+    let order = words.next().unwrap_or_default();
     // `nano run` lanza un programa; el resto de `nano` es de archivos.
-    let manages = order == b"nano" && line.split(|&b| b == b' ').nth(1) != Some(b"run");
-    if manages
-        || matches!(
-            order,
-            b"ls"
-                | b"cd"
-                | b"pwd"
-                | b"cat"
-                | b"echo"
-                | b"rm"
-                | b"mkdir"
-                | b"cp"
-                | b"mv"
-                | b"touch"
-                | b"df"
-                | b"lsblk"
-        )
-    {
-        let length = line.len().min(LINE_BYTES);
-        return Some(Command::File(Line(line[..length].to_vec())));
+    let manages = order == b"nano" && words.next() != Some(b"run");
+    if manages || FILE.contains(&order) {
+        return Some(Command::File(Line(kept.to_vec())));
     }
     match line {
         b"free" | b"memory" => Some(Command::Memory),
@@ -111,18 +367,16 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
             let _ = writeln!(out, "Nano OS {}", env!("CARGO_PKG_VERSION"));
             None
         }
-        b"help" => {
-            let _ = writeln!(
-                out,
-                "{}: ls cd pwd cat echo cp mv rm mkdir touch df lsblk nano free ps uname reboot poweroff exit help",
-                tr!("commands", "órdenes")
-            );
+        b"clear" => {
+            let _ = out.write_str(CLEAR);
             None
         }
-        _ => {
-            let length = line.len().min(LINE_BYTES);
-            Some(Command::Run(Line(line[..length].to_vec())))
+        _ if order == b"help" => {
+            let topic = line[order.len()..].trim_ascii();
+            help(core::str::from_utf8(topic).unwrap_or_default(), out);
+            None
         }
+        _ => Some(Command::Run(Line(kept.to_vec()))),
     }
 }
 
@@ -145,39 +399,82 @@ impl Write for Output<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::String;
+    use crate::fat32::tests::format;
+    use alloc::boxed::Box;
 
-    fn type_in(shell: &mut Shell, out: &mut String, text: &str) -> Option<Command> {
-        text.bytes().find_map(|byte| shell.feed(byte, out))
+    struct Console {
+        shell: Shell,
+        files: Files,
+        out: String,
+    }
+
+    impl Console {
+        fn new() -> Self {
+            Console {
+                shell: Shell::default(),
+                files: Files::new(alloc::vec![Box::new(format(0))]),
+                out: String::new(),
+            }
+        }
+
+        fn typed(&mut self, text: &str) -> Option<Command> {
+            text.bytes()
+                .find_map(|byte| self.shell.feed(byte, &mut self.out, &mut self.files))
+        }
+
+        fn run(&mut self, text: &str) -> Vec<u8> {
+            let command = self.typed(text);
+            self.shell.prompt(&mut self.out, &mut self.files);
+            match command {
+                Some(Command::Run(line)) => line.0,
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]
     fn reads_lines_with_corrections() {
-        let (mut shell, mut out) = (Shell::default(), String::new());
-        assert_eq!(
-            type_in(&mut shell, &mut out, "memorz\x7fy\n"),
-            Some(Command::Memory)
-        );
-        shell.prompt(&mut out);
+        let mut console = Console::new();
+        assert_eq!(console.typed("memorz\x7fy\n"), Some(Command::Memory));
+        console.shell.prompt(&mut console.out, &mut console.files);
         // Lo que no es una orden propia se busca como aplicación.
+        assert_eq!(console.run("hello 3\n"), b"hello 3");
+        assert!(console.out.ends_with(PROMPT));
+        assert_eq!(console.typed(" exit \r"), Some(Command::Exit));
+    }
+
+    #[test]
+    fn edits_and_remembers_lines() {
+        let mut console = Console::new();
+        // Izquierda, Inicio, Supr y Fin, por el puerto serie.
         assert_eq!(
-            type_in(&mut shell, &mut out, "hello 3\n"),
-            Some(Command::Run(Line(b"hello 3".to_vec())))
+            console.run("bd\x1b[Dc\x1b[Hxa\x1b[D\x1b[3~\x1b[F!\n"),
+            b"xbcd!"
         );
-        shell.prompt(&mut out);
-        assert!(out.ends_with(PROMPT));
-        assert_eq!(
-            type_in(&mut shell, &mut out, " exit \r"),
-            Some(Command::Exit)
-        );
+        assert_eq!(console.run("two\n"), b"two");
+        assert_eq!(console.run("\x1b[A\x1b[A\n"), b"xbcd!");
+        assert_eq!(console.run("new\x1b[A\x1b[B\n"), b"new");
+        assert_eq!(console.run("abc\x15def\n"), b"def");
+        console.out.clear();
+        assert_eq!(console.typed("oops\x03"), None);
+        assert!(console.out.ends_with("^C\nnano> "));
+    }
+
+    #[test]
+    fn completes_commands_and_paths() {
+        let mut console = Console::new();
+        assert!(console.typed("mkd\t/0/folder\n").is_some());
+        console.files.run(b"mkdir /0/folder", &mut String::new());
+        console.shell.prompt(&mut console.out, &mut console.files);
+        assert_eq!(console.run("x /0/fo\t.\n"), b"x /0/folder/.");
     }
 
     #[test]
     fn long_lines_are_cut() {
-        let (mut shell, mut out) = (Shell::default(), String::new());
+        let mut console = Console::new();
         for _ in 0..LINE_BYTES + 20 {
-            assert_eq!(shell.feed(b'a', &mut out), None);
+            assert_eq!(console.typed("a"), None);
         }
-        assert_eq!(out.len(), LINE_BYTES);
+        assert_eq!(console.out.len(), LINE_BYTES);
     }
 }

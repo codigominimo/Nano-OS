@@ -23,6 +23,7 @@ pub enum Error {
     Full,
     IsDirectory,
     Exists,
+    NotEmpty,
 }
 
 impl From<DiskError> for Error {
@@ -598,6 +599,25 @@ impl Volume {
         disk.write(slot.sector, &sector)?;
         self.release(disk, entry.cluster)
     }
+    /// Borra una carpeta vacía.
+    pub fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
+        let (directory, name) = self.parent(disk, path)?;
+        let (entry, slot, long_name) = self.find(disk, directory, name)?.ok_or(Error::NotFound)?;
+        if !entry.directory {
+            return Err(Error::NotFound);
+        }
+        if !self.scan(disk, entry.cluster)?.is_empty() {
+            return Err(Error::NotEmpty);
+        }
+        self.forget_free_count(disk)?;
+        for slot in long_name.into_iter().chain([slot]) {
+            let mut sector = read_sector(disk, slot.sector)?;
+            sector[slot.offset] = FREE_MARK;
+            disk.write(slot.sector, &sector)?;
+        }
+        self.release(disk, entry.cluster)
+    }
+
     pub fn remove(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
         let (directory, name) = self.parent(disk, path)?;
         let (entry, slot, long_name) = self.find(disk, directory, name)?.ok_or(Error::NotFound)?;

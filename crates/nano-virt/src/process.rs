@@ -15,6 +15,7 @@ use nano_abi::{
 };
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
+use nano_kernel::input::key;
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
 use nano_kernel::paging39::{self, Kind, Tables};
@@ -748,21 +749,25 @@ pub fn run(
                 screen::mirror();
             }
             println!("NANO shell=ready");
-            shell.prompt(&mut Serial);
+            shell.prompt(&mut Serial, &mut runtime.files);
         }
         if runtime.foreground() && runtime.job.as_ref().is_some_and(|j| j.status.is_some()) {
             if let Some(job) = runtime.reap() {
                 job.report(&mut Serial);
             }
-            shell.prompt(&mut Serial);
+            shell.prompt(&mut Serial, &mut runtime.files);
         }
         // La aplicación que espera una línea se lleva las teclas.
         let waiting = runtime.job.as_mut().filter(|job| job.input.waiting);
         if let Some(job) = waiting
             && let Some(byte) = screen::key()
         {
-            if job.input.key(byte, &mut Serial) {
-                let pid = job.pid;
+            let pid = job.pid;
+            if byte == key::INTERRUPT {
+                println!("^C");
+                runtime.scheduler.finish(pid);
+                runtime.ended(pid, Exit::Killed);
+            } else if job.input.key(byte, &mut Serial) {
                 runtime.scheduler.wake(pid);
             }
             continue;
@@ -771,14 +776,14 @@ pub fn run(
             && !runtime.foreground()
             && let Some(byte) = screen::key()
         {
-            if let Some(command) = shell.feed(byte, &mut Serial) {
+            if let Some(command) = shell.feed(byte, &mut Serial, &mut runtime.files) {
                 let ends = matches!(command, Command::Exit | Command::Poweroff);
                 runtime.execute(command, &mut Serial);
                 if ends {
                     break;
                 }
                 if !runtime.foreground() {
-                    shell.prompt(&mut Serial);
+                    shell.prompt(&mut Serial, &mut runtime.files);
                 }
             }
             continue;

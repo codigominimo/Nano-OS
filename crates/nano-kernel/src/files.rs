@@ -7,13 +7,12 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
 
-/// Lo más que enseña `cat`.
-const CAT_BYTES: usize = 4096;
-
 pub struct Files {
     disks: Vec<Box<dyn Disk>>,
     /// Carpeta actual, sin la barra final; vacía es la raíz.
     current: String,
+    /// Lo que `less` deja para que la consola lo enseñe por páginas.
+    page: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,6 +24,7 @@ pub(crate) enum Error {
     Full,
     IsDirectory,
     Exists,
+    NotEmpty,
     ReadOnly,
     Unsupported,
 }
@@ -39,6 +39,7 @@ impl From<fat32::Error> for Error {
             fat32::Error::Full => Error::Full,
             fat32::Error::IsDirectory => Error::IsDirectory,
             fat32::Error::Exists => Error::Exists,
+            fat32::Error::NotEmpty => Error::NotEmpty,
         }
     }
 }
@@ -207,6 +208,14 @@ impl Volume {
         }
     }
 
+    /// Solo FAT32 borra carpetas por ahora.
+    fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
+        match self {
+            Volume::Fat(v) => Ok(v.rmdir(disk, path)?),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
     /// Si dos rutas son el mismo archivo: FAT no distingue mayúsculas.
     fn same(&self, a: &str, b: &str) -> bool {
         match self {
@@ -268,6 +277,11 @@ impl Failure {
         Failure::Fs(Error::Corrupt)
     }
 
+    /// Si es que el archivo no está.
+    pub(crate) fn missing(&self) -> bool {
+        matches!(self, Failure::Fs(Error::NotFound))
+    }
+
     pub(crate) fn explain(&self) -> &'static str {
         explain(self)
     }
@@ -309,6 +323,7 @@ fn explain(failure: &Failure) -> &'static str {
             Error::Full => tr!("no space left", "no queda espacio"),
             Error::IsDirectory => tr!("is a directory", "es un directorio"),
             Error::Exists => tr!("already exists", "ya existe"),
+            Error::NotEmpty => tr!("directory not empty", "la carpeta no está vacía"),
             Error::ReadOnly => tr!("read-only file system", "sistema de solo lectura"),
             Error::Unsupported => tr!("not supported yet", "aún no se admite"),
         },
@@ -332,6 +347,7 @@ impl Files {
         Files {
             disks,
             current: String::new(),
+            page: None,
         }
     }
 
@@ -457,24 +473,7 @@ impl Files {
         ))
     }
 
-    fn list(&mut self, path: &str, out: &mut dyn Write) -> Result<(), Failure> {
-        let Some((disk, volume, inside)) = self.locate(path)? else {
-            for number in 0..self.volumes().len() {
-                let _ = writeln!(out, "{number}/");
-            }
-            return Ok(());
-        };
-        let disk = self.disks[disk].as_mut();
-        for entry in volume.list(disk, inside.as_bytes())? {
-            let _ = match entry.directory {
-                true => writeln!(out, "{}/", entry.name),
-                false => writeln!(out, "{}  {}", entry.name, entry.size),
-            };
-        }
-        Ok(())
-    }
-
-    fn change(&mut self, path: &str) -> Result<(), Failure> {
+    pub(crate) fn change(&mut self, path: &str) -> Result<(), Failure> {
         if let Some((disk, volume, inside)) = self.locate(path)? {
             volume.list(self.disks[disk].as_mut(), inside.as_bytes())?;
         }
@@ -482,61 +481,50 @@ impl Files {
         Ok(())
     }
 
-    fn cat(&mut self, path: &str, out: &mut dyn Write) -> Result<(), Failure> {
-        let (disk, volume, inside) = self.locate(path)?.ok_or(Error::IsDirectory)?;
-        let disk = self.disks[disk].as_mut();
-        let (data, size) = volume.read(disk, inside.as_bytes(), CAT_BYTES)?;
-        for &byte in data.iter().filter(|&&b| b != b'\r') {
-            let shown = match byte {
-                b'\n' | b'\t' | b' '..=b'~' => char::from(byte),
-                _ => '.',
-            };
-            let _ = out.write_char(shown);
+    pub(crate) fn rmdir(&mut self, path: &str) -> Result<(), Failure> {
+        let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
+        if inside.is_empty() {
+            return Err(Failure::ReadOnlyRoot);
         }
-        if size > CAT_BYTES as u64 {
-            let _ = writeln!(out, "\n... ({size} bytes)");
-        }
-        Ok(())
+        Ok(volume.rmdir(self.disks[disk].as_mut(), inside.as_bytes())?)
     }
 
-    fn copy(&mut self, from: &str, to: &str, then_remove: bool) -> Result<(), Failure> {
-        // Copiar sobre sí mismo y luego borrar perdería el archivo.
-        let (a, b) = (resolve(&self.current, from), resolve(&self.current, to));
-        if self.locate(from)?.is_some_and(|(_, v, _)| v.same(&a, &b)) {
-            return Ok(());
-        }
-        let data = self.whole(from)?;
-        self.save(to, &data)?;
-        match then_remove {
-            true => self.remove(from),
-            false => Ok(()),
-        }
+    /// `path` absoluta; la raíz es la cadena vacía.
+    pub(crate) fn full(&self, path: &str) -> String {
+        resolve(&self.current, path)
     }
 
-    fn echo(&mut self, rest: &str, out: &mut dyn Write) -> Result<(), Failure> {
-        let Some((text, target)) = rest.split_once('>') else {
-            let _ = writeln!(out, "{rest}");
-            return Ok(());
-        };
-        let (append, target) = match target.strip_prefix('>') {
-            Some(target) => (true, target),
-            None => (false, target),
-        };
-        let target = target.trim();
-        let mut data = match append {
-            true => match self.whole(target) {
-                Ok(data) => data,
-                Err(Failure::Fs(Error::NotFound)) => Vec::new(),
-                Err(failure) => return Err(failure),
-            },
-            false => Vec::new(),
-        };
-        data.extend_from_slice(text.trim().trim_matches(['"', '\'']).as_bytes());
-        data.push(b'\n');
-        self.save(target, &data)
+    /// Si dos rutas absolutas son el mismo archivo.
+    pub(crate) fn same(&mut self, a: &str, b: &str) -> bool {
+        matches!(self.locate(a), Ok(Some((_, volume, _))) if volume.same(a, b))
     }
 
-    fn df(&mut self, out: &mut dyn Write) {
+    pub(crate) fn page(&mut self, text: String) {
+        self.page = Some(text);
+    }
+
+    pub(crate) fn take_page(&mut self) -> Option<String> {
+        self.page.take()
+    }
+
+    /// Las formas de acabar la ruta `word`: cuánto de ella es el principio del
+    /// nombre y los nombres que empiezan así.
+    pub(crate) fn complete(&mut self, word: &str) -> (usize, Vec<String>) {
+        let cut = word.rfind('/').map_or(0, |at| at + 1);
+        let (folder, start) = word.split_at(cut);
+        let folder = if folder.is_empty() { "." } else { folder };
+        let found = self.entries(folder).unwrap_or_default();
+        let names = found
+            .into_iter()
+            .filter(|e| e.name.starts_with(start))
+            .map(|e| {
+                let end = if e.directory { "/" } else { " " };
+                [&e.name, end].concat()
+            })
+            .collect();
+        (start.len(), names)
+    }
+    pub(crate) fn df(&mut self, out: &mut dyn Write) {
         let _ = writeln!(
             out,
             "{}",
@@ -551,54 +539,10 @@ impl Files {
 
     /// Ejecuta `line`, una de las órdenes de [`crate::shell::parse`].
     pub fn run(&mut self, line: &[u8], out: &mut dyn Write) {
-        let line = core::str::from_utf8(line).unwrap_or_default().trim();
-        let (order, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let rest = rest.trim();
-        let mut words = rest.split_whitespace();
-        let (first, second) = (words.next(), words.next());
-        let done = match (order, first, second) {
-            ("pwd", ..) => {
-                let _ = match self.current.is_empty() {
-                    true => writeln!(out, "/"),
-                    false => writeln!(out, "{}", self.current),
-                };
-                Ok(())
-            }
-            ("nano", ..) => {
-                crate::manager::command(self, rest, out);
-                Ok(())
-            }
-            ("df" | "lsblk", ..) => {
-                self.df(out);
-                Ok(())
-            }
-            ("ls", path, _) => self.list(path.unwrap_or("."), out),
-            ("cd", path, _) => self.change(path.unwrap_or("/")),
-            ("echo", ..) => self.echo(rest, out),
-            ("cat", Some(path), _) => self.cat(path, out),
-            ("rm", Some(path), _) => self.remove(path),
-            ("mkdir", Some(path), _) => self.mkdir(path),
-            ("touch", Some(path), _) => match self.whole(path) {
-                Err(Failure::Fs(Error::NotFound)) => self.save(path, b""),
-                other => other.map(|_| ()),
-            },
-            ("cp", Some(from), Some(to)) => self.copy(from, to, false),
-            ("mv", Some(from), Some(to)) => self.copy(from, to, true),
-            _ => {
-                let _ = writeln!(
-                    out,
-                    "{}: {order}",
-                    tr!("missing operand", "falta un argumento")
-                );
-                Ok(())
-            }
-        };
-        if let Err(failure) = done {
-            let _ = writeln!(out, "{order}: {}", explain(&failure));
-        }
+        let line = core::str::from_utf8(line).unwrap_or_default();
+        crate::commands::run(self, line, out);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,7 +568,7 @@ mod tests {
         assert_eq!(run("mv c.txt C.TXT"), "");
         assert_eq!(run("ls /0"), "a.txt  12\nc.txt  12\n");
         assert_eq!(run("rm a.txt"), "");
-        assert_eq!(run("cat a.txt"), "cat: no such file or directory\n");
+        assert_eq!(run("cat a.txt"), "cat: a.txt: no such file or directory\n");
         assert_eq!(run("cd .."), "");
         assert_eq!(run("pwd"), "/\n");
     }
