@@ -3,6 +3,6 @@ name = mptsas
 version = 1.0.0
 kind = driver
 arch = x86_64 aarch64 riscv64
-abi = 3
+abi = 4
 delivery = package
 hardware = 1000:0054 1000:0056 1000:0058

@@ -144,6 +144,7 @@ pub unsafe fn run(
         // que no retorna mientras quede un proceso preparado.
         unsafe {
             *RUNTIME.0.get() = &mut *runtime;
+            crate::power::watch(true);
             loop {
                 asm!("int 0x31");
                 // Nadie preparado: si alguien espera un dispositivo, dormir
@@ -153,12 +154,22 @@ pub unsafe fn run(
                 }
                 while !runtime.scheduler.any_ready() {
                     runtime.poll();
+                    crate::power::check_button();
+                    crate::power::watch(true);
+                    #[cfg(feature = "selftest-hang")]
+                    if timer::ticks() > 500 {
+                        // Colgado sin interrupciones: debe actuar el watchdog.
+                        loop {
+                            core::hint::spin_loop();
+                        }
+                    }
                     if !runtime.scheduler.any_ready() {
                         timer::idle();
                     }
                 }
             }
             *RUNTIME.0.get() = core::ptr::null_mut();
+            crate::power::watch(false);
         }
 
         for index in 0..runtime.processes.len() {
@@ -553,6 +564,15 @@ pub fn syscall(frame: &mut Frame) {
                         let _ = writeln!(Serial, "NANO net.listening port={PORT} pid={pid}");
                     }
                     runtime.poll();
+                    crate::power::check_button();
+                    crate::power::watch(true);
+                    #[cfg(feature = "selftest-hang")]
+                    if timer::ticks() > 500 {
+                        // Colgado sin interrupciones: debe actuar el watchdog.
+                        loop {
+                            core::hint::spin_loop();
+                        }
+                    }
                     let request = runtime.net.as_ref().and_then(|net| net.request());
                     if let Some(request) = request {
                         let length = request.len().min(buffer.len());

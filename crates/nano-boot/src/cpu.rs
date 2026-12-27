@@ -49,6 +49,8 @@ pub static TRIAL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 
 /// Reinicia por el controlador 8042 y, si no, por el puerto 0xCF9.
 pub fn reboot() -> ! {
+    crate::power::watch(false);
+    crate::power::reset();
     outb(0x64, 0xFE);
     // Margen para que el primero actúe.
     for _ in 0..1_000_000 {
@@ -70,6 +72,10 @@ pub fn exit(code: ExitCode) -> ! {
         reboot();
     }
     outb(0xF4, code as u8);
+    // Sin ese dispositivo se sigue aquí: que el botón pueda apagar.
+    if code == ExitCode::Success && crate::power::ready() {
+        crate::power::halt();
+    }
     loop {
         // SAFETY: detener la CPU no afecta a la memoria.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
@@ -224,6 +230,8 @@ extern "win64" fn nano_interrupt(frame: &mut Frame) {
         32..=47 => {
             timer::interrupt(frame.vector as u8);
             if frame.vector == 32 && frame.is_user() {
+                crate::power::check_button();
+                crate::power::watch(true);
                 process::preempt(frame);
             }
             return;

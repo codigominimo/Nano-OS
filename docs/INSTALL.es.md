@@ -145,6 +145,7 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. De momento
 | `pvscsi` | discos paravirtuales de VMware | QEMU (su firmware no arranca de ellos) |
 | `megaraid` | discos lógicos de LSI MegaRAID SAS 1078 y 2108 | QEMU (su firmware no arranca de ellos) |
 | `mptsas` | LSI SAS 1064 y 1068 | QEMU (su firmware no arranca de ellos) |
+| `i6300esb` | watchdog Intel 6300ESB: reinicia el equipo si el kernel deja de responder unos 20 s con programas en marcha (solo x86-64) | QEMU: `i6300esb` |
 
 Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
 
@@ -168,6 +169,16 @@ Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han pro
 `usb-input` maneja el controlador xHCI (USB 2 y 3) y los teclados y ratones con protocolo de arranque. Probado en QEMU, no en hardware real.
 
 Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinco niveles); no hay conexión en caliente. De los concentradores solo se ha probado el de QEMU (USB 1.1): los de USB 2 y 3 están sin probar. La distribución del teclado (PS/2 y USB) es la estadounidense; la española, con AltGr, se compila con `NANO_KEYBOARD=es`. Solo se escriben signos ASCII: la ñ, ç, ¿, ¡, · y las tildes no hacen nada, y `` ` `` y `^` salen solas, sin componer.
+
+## Apagado y reloj
+
+Van en el kernel, solo en x86-64:
+
+- **Botón de encendido:** apaga el equipo por ACPI. El instalador no lo atiende mientras trabaja.
+- **Reinicio:** usa el registro que declara la placa y, después, el controlador de teclado y el puerto 0xCF9.
+- **Reloj:** al arrancar se escribe en la consola la fecha y hora del reloj de la placa (`NANO time=`), tal como está guardada: UTC u hora local. Los programas todavía no pueden leerlo.
+
+El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU, no en hardware real.
 
 ## Lo que todavía no hace
 

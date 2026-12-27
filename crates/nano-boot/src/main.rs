@@ -15,6 +15,7 @@ mod loader;
 mod modules;
 mod packages;
 mod paging;
+mod power;
 mod process;
 mod ps2;
 mod selftest;
@@ -245,6 +246,7 @@ extern "efiapi" fn run() -> ! {
     check_frames(&mut frames);
     check_heap();
     let mut devices = hardware::report(handoff.rsdp, regions);
+    power::report_time();
     let (mut disks, mut nics) = (Vec::new(), Vec::new());
     let mut platform = modules::Platform {
         disks: &mut disks,
@@ -272,6 +274,7 @@ extern "efiapi" fn run() -> ! {
         fail("the timer does not interrupt");
     }
     let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
+    power::start();
 
     // Con varias tarjetas, la primera que consigue dirección.
     let (mut nic, mut network) = (None, None);

@@ -14,7 +14,7 @@ pub mod virtio_net;
 use core::ffi::c_void;
 
 /// Cambia cuando [`Host`], [`PciDevice`] o [`Block`] dejan de ser compatibles.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// `bus` de un [`PciDevice`] que en realidad es un disco USB.
 pub const USB_BUS: u8 = 0xFF;
@@ -34,6 +34,14 @@ pub struct PciDevice {
 
 /// Lo que el kernel presta. Solo es válido durante la llamada de entrada.
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Watchdog {
+    pub state: u64,
+    /// Con `true` lo alimenta, armándolo si no lo estaba; con `false` lo para.
+    pub feed: extern "C" fn(state: u64, run: bool),
+}
+
+#[repr(C)]
 pub struct Host {
     pub version: u32,
     pub context: *mut c_void,
@@ -46,6 +54,8 @@ pub struct Host {
     pub page: extern "C" fn(*mut c_void) -> u64,
     /// Entrega un disco; un dispositivo puede tener varios.
     pub disk: extern "C" fn(*mut c_void, *const Block),
+    /// Ofrece un watchdog al kernel.
+    pub watchdog: extern "C" fn(*mut c_void, *const Watchdog),
     /// Transferencia masiva del disco USB `device`, de o hacia una dirección
     /// física dentro de una página. Sigue siendo válida tras la entrada.
     pub usb_bulk: extern "C" fn(u8, bool, u64, u32) -> bool,

@@ -6,6 +6,7 @@ mod image;
 mod install_tests;
 mod net_tests;
 mod pe;
+mod platform_tests;
 mod png;
 mod qemu;
 mod repo;
@@ -362,6 +363,7 @@ fn test() -> Result<(), String> {
     inventory()?;
     userland()?;
     install_tests::run()?;
+    platform_tests::run()?;
     setup_tests::run()?;
     net_tests::run()?;
     gui_tests::run()?;

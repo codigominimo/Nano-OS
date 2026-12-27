@@ -66,6 +66,8 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
         return;
     }
     let read = |address, length| firmware_bytes(regions, address, length);
+    let mut fadt = acpi::Fadt::EMPTY;
+    let mut off = None;
     let summary = acpi::walk(rsdp, read, |table| {
         let name = core::str::from_utf8(&table.signature).unwrap_or("????");
         let _ = writeln!(Serial, "NANO acpi.table={name}");
@@ -84,9 +86,16 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
                     );
                 }
             }
+            b"FACP" => fadt = acpi::fadt(table.data),
+            b"SSDT" => off = off.or_else(|| acpi::s5(table.data)),
             _ => {}
         }
     });
+    // La DSDT no está en el índice: la señala la FADT.
+    let dsdt = acpi::load(fadt.dsdt, read);
+    let off = dsdt.and_then(|t| acpi::s5(t.data)).or(off);
+    let _ = writeln!(Serial, "NANO acpi.poweroff={}", off.is_some());
+    crate::power::set(fadt, off);
     // Un ACPI defectuoso no impide arrancar: se informa y se sigue.
     let _ = match summary {
         Ok(s) => writeln!(

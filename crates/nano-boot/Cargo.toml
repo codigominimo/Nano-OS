@@ -14,6 +14,8 @@ bench = false
 selftest-panic = []
 # Falla antes de confirmar una actualización.
 selftest-early-panic = []
+# Se cuelga con los programas en marcha, para probar el watchdog.
+selftest-hang = []
 selftest-fault = []
 selftest-null = []
 selftest-write-code = []

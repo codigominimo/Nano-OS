@@ -58,6 +58,101 @@ fn table<'a>(
     Ok(Table { signature, data })
 }
 
+/// La tabla que empieza en `address`, si es válida.
+pub fn load<'a>(address: u64, read: impl Fn(u64, usize) -> Option<&'a [u8]>) -> Option<Table<'a>> {
+    table(address, &read).ok()
+}
+
+/// Lo que se usa de la FADT (`FACP`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Fadt {
+    pub dsdt: u64,
+    pub smi_command: u16,
+    pub acpi_enable: u8,
+    pub pm1a_event: u16,
+    /// Registro que habilita los eventos, en la segunda mitad del bloque.
+    pub pm1a_enable: u16,
+    pub pm1a_control: u16,
+    pub pm1b_control: u16,
+    /// Puerto y valor que reinician el equipo.
+    pub reset: Option<(u16, u8)>,
+    /// Registro CMOS del siglo, o 0.
+    pub century: u8,
+}
+
+impl Fadt {
+    pub const EMPTY: Self = Self {
+        dsdt: 0,
+        smi_command: 0,
+        acpi_enable: 0,
+        pm1a_event: 0,
+        pm1a_enable: 0,
+        pm1a_control: 0,
+        pm1b_control: 0,
+        reset: None,
+        century: 0,
+    };
+}
+
+pub fn fadt(data: &[u8]) -> Fadt {
+    let byte = |at: usize| data.get(at).copied().unwrap_or(0);
+    // Un puerto de 16 bits; lo que no quepa se ignora.
+    let port = |at: usize| {
+        u32_at(data, at)
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(0)
+    };
+    // Registro de reinicio: anunciado en las banderas y en espacio de puertos.
+    let supported = u32_at(data, 112).is_some_and(|flags| flags & 1 << 10 != 0);
+    let reset = u64_at(data, 120)
+        .and_then(|address| u16::try_from(address).ok())
+        .filter(|_| supported && byte(116) == 1)
+        .map(|address| (address, byte(128)));
+    Fadt {
+        dsdt: u64_at(data, 140)
+            .filter(|&address| address != 0)
+            .or_else(|| u32_at(data, 40).map(u64::from))
+            .unwrap_or(0),
+        smi_command: port(48),
+        acpi_enable: byte(52),
+        pm1a_event: port(56),
+        pm1a_enable: match (port(56), byte(88) / 2) {
+            (0, _) | (_, 0) => 0,
+            (base, half) => base.saturating_add(u16::from(half)),
+        },
+        pm1a_control: port(64),
+        pm1b_control: port(68),
+        reset,
+        century: byte(108),
+    }
+}
+
+/// Los `SLP_TYP` de apagado, del objeto `\_S5_` del AML de una DSDT o SSDT.
+pub fn s5(data: &[u8]) -> Option<(u8, u8)> {
+    let aml = data.get(HEADER..)?;
+    let at = aml
+        .windows(5)
+        .position(|w| &w[..4] == b"_S5_" && w[4] == 0x12)?;
+    let mut rest = aml.get(at + 5..)?;
+    // Longitud del paquete (los dos bits altos dicen cuántos bytes más) y
+    // número de elementos.
+    let extra = usize::from(rest.first()? >> 6);
+    rest = rest.get(extra + 2..)?;
+    let mut element = || match *rest {
+        [0x0A, value, ref after @ ..] => {
+            rest = after;
+            Some(value)
+        }
+        // Cero y uno tienen su propio código.
+        [value @ (0 | 1), ref after @ ..] => {
+            rest = after;
+            Some(value)
+        }
+        _ => None,
+    };
+    Some((element()?, element()?))
+}
+
 /// Recorre las tablas a partir del RSDP. `read` devuelve memoria física.
 pub fn walk<'a>(
     rsdp: u64,
@@ -157,6 +252,29 @@ pub fn mcfg(data: &[u8]) -> impl Iterator<Item = Ecam> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_off_values() {
+        let mut aml = vec![0; HEADER];
+        aml.extend(b"\x08_S5_\x12\x08\x04\x0a\x05\x00\x00\x00");
+        assert_eq!(s5(&aml), Some((5, 0)));
+        assert_eq!(s5(&[0; HEADER]), None);
+    }
+
+    #[test]
+    fn reset_needs_flag_and_port() {
+        let mut data = vec![0; 244];
+        data[64] = 4;
+        data[116] = 1;
+        data[120] = 0xF9;
+        data[121] = 0x0C;
+        data[128] = 0x0F;
+        assert_eq!(fadt(&data).reset, None);
+        data[113] = 4;
+        assert_eq!(fadt(&data).reset, Some((0xCF9, 0x0F)));
+        assert_eq!(fadt(&data).pm1a_control, 4);
+        assert_eq!(fadt(&[]), Fadt::EMPTY);
+    }
 
     fn fix_sum(data: &mut [u8], at: usize) {
         data[at] = 0;

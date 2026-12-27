@@ -30,6 +30,7 @@ pub mod paging_x86_64;
 pub mod pci;
 pub mod pe;
 pub mod process;
+pub mod rtc;
 pub mod virtio;
 
 use core::fmt::{self, Write};

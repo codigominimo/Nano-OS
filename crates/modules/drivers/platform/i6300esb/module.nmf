@@ -1,0 +1,8 @@
+[module]
+name = i6300esb
+version = 1.0.0
+kind = driver
+arch = x86_64
+abi = 4
+delivery = package
+hardware = 8086:25ab

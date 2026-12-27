@@ -9,7 +9,7 @@ use core::ffi::c_void;
 use core::fmt::Write;
 use ed25519_dalek::{Signature, VerifyingKey};
 use nano_driver::virtio::Bus;
-use nano_driver::{Block, Entry, Host, OK, PciDevice, VERSION};
+use nano_driver::{Block, Entry, Host, OK, PciDevice, VERSION, Watchdog};
 use nano_kernel::catalog::{self, Item};
 use nano_kernel::https;
 use nano_kernel::module::{Kind, Version};
@@ -211,6 +211,9 @@ fn place(platform: &mut Platform, file: &[u8], base: u64) -> Result<(Entry, u64)
     Ok((entry, base + size + PAGE))
 }
 
+/// Aquí ningún controlador de watchdog tiene versión, ni hay quien lo use.
+extern "C" fn watchdog(_: *mut c_void, _: *const Watchdog) {}
+
 fn run(
     platform: &mut Platform,
     entry: Entry,
@@ -238,6 +241,7 @@ fn run(
             map_mmio,
             page,
             disk,
+            watchdog,
             usb_bulk,
         };
         // SAFETY: punteros válidos durante la llamada.

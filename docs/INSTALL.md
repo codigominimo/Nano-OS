@@ -145,6 +145,7 @@ They run with full privileges: a fault in one stops the system. For now they can
 | `pvscsi` | VMware paravirtual disks | QEMU (its firmware cannot boot from them) |
 | `megaraid` | LSI MegaRAID SAS 1078 and 2108 logical disks | QEMU (its firmware cannot boot from them) |
 | `mptsas` | LSI SAS 1064 and 1068 | QEMU (its firmware cannot boot from them) |
+| `i6300esb` | Intel 6300ESB watchdog: reboots the machine if the kernel stops responding for about 20 s while programs run (x86-64 only) | QEMU: `i6300esb` |
 
 None has been tested on real hardware. On a machine with disks, the installer writes to the one you choose among the empty ones.
 
@@ -168,6 +169,16 @@ The I219, I225/I226 and every Realtek gigabit and 2.5 gigabit card are **unteste
 `usb-input` drives the xHCI controller (USB 2 and 3) and keyboards and mice with the boot protocol. Tested in QEMU, not on real hardware.
 
 It only sees what is plugged in at power-on, directly or behind hubs (up to five levels); there is no hot plugging. Only QEMU's hub (USB 1.1) has been tested: USB 2 and 3 hubs are untested. The keyboard layout (PS/2 and USB) is US; the Spanish one, with AltGr, is built with `NANO_KEYBOARD=es`. Only ASCII signs are typed: ñ, ç, ¿, ¡, · and accents do nothing, and `` ` `` and `^` come out alone, without composing.
+
+## Power and clock
+
+Built into the kernel, x86-64 only:
+
+- **Power button:** powers the machine off through ACPI. The installer does not watch it while it works.
+- **Reboot:** uses the reset register the board declares, then the keyboard controller and port 0xCF9.
+- **Clock:** the date and time of the board's clock are written to the console at boot (`NANO time=`), as they are stored: UTC or local time. Programs cannot read it yet.
+
+The watchdog is a repository driver (table above). Tested in QEMU, not on real hardware.
 
 ## What it does not do yet
 

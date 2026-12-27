@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::fmt::Write;
-use nano_driver::{Block, Entry, Host, NOT_MINE, OK, PciDevice, VERSION};
+use nano_driver::{Block, Entry, Host, NOT_MINE, OK, PciDevice, VERSION, Watchdog};
 use nano_kernel::install::{Disk, DiskError};
 use nano_kernel::memory::PAGE_SIZE;
 use nano_kernel::package::Package;
@@ -115,6 +115,11 @@ extern "C" fn disk(context: *mut c_void, block: *const Block) {
     platform.disks.push(Box::new(External(block)));
 }
 
+extern "C" fn watchdog(_: *mut c_void, watchdog: *const Watchdog) {
+    // SAFETY: la estructura es válida durante la llamada.
+    crate::power::register(unsafe { watchdog.read() });
+}
+
 impl Loader {
     pub const fn new() -> Self {
         Self {
@@ -213,6 +218,7 @@ impl Loader {
                 map_mmio,
                 page,
                 disk,
+                watchdog,
                 usb_bulk: crate::modules::usb_input::bulk,
             };
             // SAFETY: punteros válidos durante la llamada.
