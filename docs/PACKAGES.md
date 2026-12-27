@@ -1,0 +1,107 @@
+# Application packages
+
+[Castellano](PACKAGES.es.md)
+
+A `.nano` file is one application: a manifest, one program per architecture and optional resources. Installed, it is still that one file.
+
+## Try it
+
+```powershell
+cargo xtask app pack calculator
+cargo xtask app pack calculator 1.1.0
+cargo xtask app put build\nano.calculator_1.0.0.nano
+cargo xtask app put build\nano.calculator_1.1.0.nano
+cargo xtask iso live
+cargo xtask app run x86_64
+```
+
+In the Nano OS terminal (`arm64` and `riscv64` work the same way):
+
+```
+nano install /0/nano.calculator_1.0.0.nano
+nano list
+nano run nano.calculator 2 + 3
+reboot
+nano run nano.calculator 6 x 7
+nano install /0/nano.calculator_1.1.0.nano
+nano remove nano.calculator
+```
+
+`app run` starts QEMU with `-no-reboot`: after `reboot`, run it again. The disk keeps what you installed.
+
+`/0` is the first volume; `df` lists them.
+
+## Format
+
+`NANOAPP1`, the manifest length (u32, little endian), the manifest and then the files it declares, in order:
+
+```
+id=nano.calculator
+version=1.0.0
+abi=1
+runtime=native
+requires=console
+exec=x86_64 <bytes> <sha256>
+exec=arm64 <bytes> <sha256>
+res=help.txt <bytes> <sha256>
+```
+
+The installer rejects: a file that is not a package, truncated or with extra bytes; an invalid id or version; a resource name that leaves the package; a digest that does not match; another ABI; a runtime other than `native`; a module the system does not provide (today only `console`); and a package without a program for this machine.
+
+A Java application will declare `runtime=java…`. There is no JVM yet, so it is rejected.
+
+## Where things go
+
+| Path on the volume | Content |
+|---|---|
+| `/N/nano/apps/<id>_<version>.nano` | The application. It is its own record: the installer writes and deletes nothing else of the application |
+| `/N/home/user/.local/share/<id>/` | Personal data. Kept by `nano remove` |
+
+The directory entry of the new file is written last, so a failed install or upgrade leaves the previous version or the new one, whole. If power fails between the new file and deleting the old one, both stay and the newest is used. Some disk space can be left allocated after a power cut.
+
+An older version is not installed over a newer one: remove it first. A file with the same name that is not the application's is never overwritten.
+
+## Users
+
+There is one user, `user`, without a password, and no permissions. Accounts (`adduser`, `passwd`, `su`) are a later phase; data is already stored per user so nothing has to move.
+
+## Catalog
+
+`cargo xtask app index` writes `build\catalog\`, a local test catalog with the layout `nanoos-packages` will have:
+
+```
+nano-index=1
+sequence=1
+
+id=nano.calculator
+version=1.0.0
+arch=x86_64 arm64 riscv64
+abi=1
+runtime=native
+requires=console
+file=packages/nano.calculator_1.0.0.nano
+size=45508
+sha256=…
+```
+
+It is a static text file: one block per version. `nano update`, `search`, `install <id>` and `upgrade` do not exist yet; they will download the package and use the same local installer.
+
+### Trust (designed, not implemented)
+
+The digests in packages and index only detect damage. Before any remote install:
+
+1. A **root key** (Ed25519) is built into the kernel. Its private half stays offline.
+2. `keys` in the catalog lists the publisher keys and their validity, signed by the root key.
+3. `index.sig` signs the whole index with one of those keys. Without a valid signature the index is ignored.
+4. `sequence` only grows: an index older than the last accepted one is rejected.
+5. A downloaded package must match the size and digest of the signed index.
+6. A key is revoked by publishing a new `keys` list; changing the root key needs a new system version.
+
+Until then, installing a local file trusts whoever copied it.
+
+## Not yet
+
+- Signatures, remote catalog and dependencies between applications.
+- A data partition on installed systems: today apps live on a separate FAT32 disk or USB drive.
+- Creating folders on ext4, exFAT and NTFS, so `nano install` needs a FAT32 volume.
+- Applications cannot open files yet, so they cannot read their resources or write their data.

@@ -78,20 +78,25 @@ impl Shell {
 pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
     let line = line.trim_ascii();
     let order = line.split(|&b| b == b' ').next().unwrap_or_default();
-    if matches!(
-        order,
-        b"ls"
-            | b"cd"
-            | b"pwd"
-            | b"cat"
-            | b"echo"
-            | b"rm"
-            | b"cp"
-            | b"mv"
-            | b"touch"
-            | b"df"
-            | b"lsblk"
-    ) {
+    // `nano run` lanza un programa; el resto de `nano` es de archivos.
+    let manages = order == b"nano" && line.split(|&b| b == b' ').nth(1) != Some(b"run");
+    if manages
+        || matches!(
+            order,
+            b"ls"
+                | b"cd"
+                | b"pwd"
+                | b"cat"
+                | b"echo"
+                | b"rm"
+                | b"mkdir"
+                | b"cp"
+                | b"mv"
+                | b"touch"
+                | b"df"
+                | b"lsblk"
+        )
+    {
         let length = line.len().min(LINE_BYTES);
         return Some(Command::File(Line(line[..length].to_vec())));
     }
@@ -109,7 +114,7 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
         b"help" => {
             let _ = writeln!(
                 out,
-                "{}: ls cd pwd cat echo cp mv rm touch df lsblk free ps uname reboot poweroff exit help",
+                "{}: ls cd pwd cat echo cp mv rm mkdir touch df lsblk nano free ps uname reboot poweroff exit help",
                 tr!("commands", "órdenes")
             );
             None

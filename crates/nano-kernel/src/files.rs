@@ -9,8 +9,6 @@ use nano_abi::tr;
 
 /// Lo más que enseña `cat`.
 const CAT_BYTES: usize = 4096;
-/// Lo más que se copia o amplía: el montón del kernel es pequeño.
-const COPY_BYTES: usize = 64 * 1024;
 
 pub struct Files {
     disks: Vec<Box<dyn Disk>>,
@@ -19,13 +17,14 @@ pub struct Files {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Error {
+pub(crate) enum Error {
     Disk,
     Corrupt,
     NotFound,
     BadName,
     Full,
     IsDirectory,
+    Exists,
     ReadOnly,
     Unsupported,
 }
@@ -39,6 +38,7 @@ impl From<fat32::Error> for Error {
             fat32::Error::BadName => Error::BadName,
             fat32::Error::Full => Error::Full,
             fat32::Error::IsDirectory => Error::IsDirectory,
+            fat32::Error::Exists => Error::Exists,
         }
     }
 }
@@ -125,7 +125,7 @@ impl Volume {
                 let entries = v.list(disk, path)?.into_iter();
                 entries
                     .map(|e| Entry {
-                        name: name(&e.name),
+                        name: e.long.unwrap_or_else(|| name(&e.name)),
                         directory: e.directory,
                         size: u64::from(e.size),
                     })
@@ -199,6 +199,14 @@ impl Volume {
         }
     }
 
+    /// Solo FAT32 crea carpetas por ahora.
+    fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
+        match self {
+            Volume::Fat(v) => Ok(v.mkdir(disk, path)?),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
     /// Si dos rutas son el mismo archivo: FAT no distingue mayúsculas.
     fn same(&self, a: &str, b: &str) -> bool {
         match self {
@@ -249,10 +257,20 @@ pub(crate) fn partitions(disk: &mut dyn Disk) -> Vec<u64> {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub(crate) enum Failure {
     Fs(Error),
     ReadOnlyRoot,
     TooBig,
+}
+
+impl Failure {
+    pub(crate) fn damaged() -> Self {
+        Failure::Fs(Error::Corrupt)
+    }
+
+    pub(crate) fn explain(&self) -> &'static str {
+        explain(self)
+    }
 }
 
 impl<E: Into<Error>> From<E> for Failure {
@@ -276,20 +294,21 @@ fn resolve(current: &str, path: &str) -> String {
     parts.iter().flat_map(|part| ["/", part]).collect()
 }
 
-fn explain(failure: Failure) -> &'static str {
+fn explain(failure: &Failure) -> &'static str {
     match failure {
         Failure::ReadOnlyRoot => tr!(
             "read-only: use a volume, such as /0",
             "solo lectura: usa un volumen, como /0"
         ),
         Failure::TooBig => tr!("file too large", "archivo demasiado grande"),
-        Failure::Fs(error) => match error {
+        Failure::Fs(error) => match *error {
             Error::Disk => tr!("input/output error", "error de entrada o salida"),
             Error::Corrupt => tr!("damaged volume", "volumen dañado"),
             Error::NotFound => tr!("no such file or directory", "no existe"),
             Error::BadName => tr!("invalid file name", "nombre no válido"),
             Error::Full => tr!("no space left", "no queda espacio"),
             Error::IsDirectory => tr!("is a directory", "es un directorio"),
+            Error::Exists => tr!("already exists", "ya existe"),
             Error::ReadOnly => tr!("read-only file system", "sistema de solo lectura"),
             Error::Unsupported => tr!("not supported yet", "aún no se admite"),
         },
@@ -318,7 +337,7 @@ impl Files {
 
     /// El archivo de la aplicación `name`: con `/` es una ruta; si no, se
     /// busca en la carpeta `bin` de cada volumen.
-    pub fn program(&mut self, name: &str, limit: usize) -> Option<Vec<u8>> {
+    pub fn program(&mut self, name: &str) -> Option<Vec<u8>> {
         let paths: Vec<String> = match name.contains('/') {
             true => alloc::vec![String::from(name)],
             false => (0..self.volumes().len())
@@ -328,13 +347,7 @@ impl Files {
         paths.iter().find_map(|path| {
             let (disk, volume, inside) = self.locate(path).ok()??;
             let disk = self.disks[disk].as_mut();
-            let (data, size) = volume.read(disk, inside.as_bytes(), limit).ok()?;
-            // Cortado no vale: que falle como demasiado grande.
-            Some(if size > data.len() as u64 {
-                Vec::new()
-            } else {
-                data
-            })
+            Some(volume.read(disk, inside.as_bytes(), usize::MAX).ok()?.0)
         })
     }
 
@@ -370,16 +383,16 @@ impl Files {
     }
 
     /// El contenido entero de un archivo pequeño.
-    fn whole(&mut self, path: &str) -> Result<Vec<u8>, Failure> {
+    pub(crate) fn whole(&mut self, path: &str) -> Result<Vec<u8>, Failure> {
         let (disk, volume, inside) = self.locate(path)?.ok_or(Error::IsDirectory)?;
-        let (data, size) = volume.read(self.disks[disk].as_mut(), inside.as_bytes(), COPY_BYTES)?;
+        let (data, size) = volume.read(self.disks[disk].as_mut(), inside.as_bytes(), usize::MAX)?;
         match size > data.len() as u64 {
             true => Err(Failure::TooBig),
             false => Ok(data),
         }
     }
 
-    fn save(&mut self, path: &str, data: &[u8]) -> Result<(), Failure> {
+    pub(crate) fn save(&mut self, path: &str, data: &[u8]) -> Result<(), Failure> {
         // En la raíz solo están los volúmenes: no se crea nada.
         if resolve(&self.current, path).matches('/').count() < 2 {
             return Err(Failure::ReadOnlyRoot);
@@ -388,9 +401,29 @@ impl Files {
         Ok(volume.write(self.disks[disk].as_mut(), inside.as_bytes(), data)?)
     }
 
-    fn remove(&mut self, path: &str) -> Result<(), Failure> {
+    pub(crate) fn remove(&mut self, path: &str) -> Result<(), Failure> {
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
         Ok(volume.remove(self.disks[disk].as_mut(), inside.as_bytes())?)
+    }
+
+    pub(crate) fn mkdir(&mut self, path: &str) -> Result<(), Failure> {
+        let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
+        Ok(volume.mkdir(self.disks[disk].as_mut(), inside.as_bytes())?)
+    }
+
+    pub(crate) fn volume_count(&mut self) -> usize {
+        self.volumes().len()
+    }
+
+    pub(crate) fn is_fat(&mut self, number: usize) -> bool {
+        matches!(self.volumes().get(number), Some((_, Volume::Fat(_))))
+    }
+
+    /// Los nombres que hay en la carpeta `path`.
+    pub(crate) fn names(&mut self, path: &str) -> Result<Vec<String>, Failure> {
+        let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
+        let entries = volume.list(self.disks[disk].as_mut(), inside.as_bytes())?;
+        Ok(entries.into_iter().map(|e| e.name).collect())
     }
 
     fn list(&mut self, path: &str, out: &mut dyn Write) -> Result<(), Failure> {
@@ -500,6 +533,10 @@ impl Files {
                 };
                 Ok(())
             }
+            ("nano", ..) => {
+                crate::manager::command(self, rest, out);
+                Ok(())
+            }
             ("df" | "lsblk", ..) => {
                 self.df(out);
                 Ok(())
@@ -509,6 +546,7 @@ impl Files {
             ("echo", ..) => self.echo(rest, out),
             ("cat", Some(path), _) => self.cat(path, out),
             ("rm", Some(path), _) => self.remove(path),
+            ("mkdir", Some(path), _) => self.mkdir(path),
             ("touch", Some(path), _) => match self.whole(path) {
                 Err(Failure::Fs(Error::NotFound)) => self.save(path, b""),
                 other => other.map(|_| ()),
@@ -525,7 +563,7 @@ impl Files {
             }
         };
         if let Err(failure) = done {
-            let _ = writeln!(out, "{order}: {}", explain(failure));
+            let _ = writeln!(out, "{order}: {}", explain(&failure));
         }
     }
 }

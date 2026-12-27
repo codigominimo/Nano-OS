@@ -1,7 +1,9 @@
-//! `cargo xtask app`: el disco FAT32 con las aplicaciones y QEMU con él.
+//! `cargo xtask app`: empaquetar aplicaciones, el disco FAT32 que las lleva y
+//! QEMU con él.
 //! Sustituir una aplicación solo toca ese disco: ni kernel ni ISO.
 
 use crate::root;
+use nano_kernel::apkg;
 use nano_kernel::fat32;
 use nano_kernel::install::{Disk, DiskError};
 use std::fs;
@@ -78,7 +80,126 @@ fn default_disk() -> PathBuf {
     root().join("build").join("apps.img")
 }
 
-/// Copia `file` a `/bin` del disco, que crea si no existe.
+const TARGETS: [(&str, &str); 3] = [
+    ("x86_64", "x86_64-unknown-none"),
+    ("arm64", "aarch64-unknown-none-softfloat"),
+    ("riscv64", "riscv64imac-unknown-none-elf"),
+];
+
+/// Compila `sdk/examples/<name>` para las tres arquitecturas y compone
+/// `build/<id>_<versión>.nano` con su `app.txt`. Los ficheros de `res/`, si
+/// los hay, van como recursos.
+pub fn package(name: &str, version: Option<&str>) -> Result<(String, Vec<u8>), String> {
+    let folder = root().join("sdk").join("examples").join(name);
+    let manifest = folder.join("app.txt");
+    let text = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    let id = field("id")
+        .filter(|id| apkg::valid_id(id))
+        .ok_or("app.txt: id")?;
+    let version = version
+        .or_else(|| field("version"))
+        .ok_or("app.txt: version")?;
+    apkg::parse_version(version).ok_or("la versión es x.y.z")?;
+    let mut programs = Vec::new();
+    for (arch, target) in TARGETS {
+        crate::cargo(&[
+            "build",
+            "--quiet",
+            "--release",
+            "-p",
+            name,
+            "--target",
+            target,
+        ])?;
+        let binary = root()
+            .join("target")
+            .join(target)
+            .join("release")
+            .join(name);
+        let data = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
+        programs.push((arch, data));
+    }
+    let mut resources = Vec::new();
+    for entry in fs::read_dir(folder.join("res")).into_iter().flatten() {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let data = fs::read(entry.path()).map_err(|e| e.to_string())?;
+        resources.push((entry.file_name().to_string_lossy().into_owned(), data));
+    }
+    resources.sort();
+    let programs: Vec<(&str, &[u8])> = programs.iter().map(|(a, d)| (*a, &d[..])).collect();
+    let resources: Vec<(&str, &[u8])> = resources.iter().map(|(n, d)| (&n[..], &d[..])).collect();
+    let requires = field("requires").unwrap_or_default();
+    let package = apkg::build(id, version, requires, &programs, &resources);
+    apkg::parse(&package).map_err(|e| e.to_string())?;
+    Ok((format!("{id}_{version}.nano"), package))
+}
+
+fn pack(name: &str, version: Option<&str>) -> Result<(), String> {
+    let (file, package) = package(name, version)?;
+    let out = root().join("build").join(file);
+    fs::create_dir_all(root().join("build")).map_err(|e| e.to_string())?;
+    fs::write(&out, &package).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("{} ({} bytes)", out.display(), package.len());
+    Ok(())
+}
+
+/// `build/catalog/`: un catálogo de prueba con la forma que tendrá
+/// `nanoos-packages`, hecho con los paquetes de `build/`. Sin firmar.
+fn index() -> Result<(), String> {
+    let out = root().join("build").join("catalog");
+    fs::create_dir_all(out.join("packages")).map_err(|e| e.to_string())?;
+    let mut packages = Vec::new();
+    for entry in fs::read_dir(root().join("build")).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|x| x == "nano") {
+            let data = fs::read(&path).map_err(|e| e.to_string())?;
+            packages.push((path, data));
+        }
+    }
+    packages.sort();
+    let mut text = String::from("nano-index=1\nsequence=1\n");
+    for (path, data) in &packages {
+        let package = apkg::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = path.file_name().and_then(|n| n.to_str()).ok_or("nombre")?;
+        let (major, minor, patch) = package.version;
+        let arches: Vec<&str> = package.programs.iter().map(|p| p.0).collect();
+        text.push_str(&format!(
+            "\nid={}\nversion={major}.{minor}.{patch}\narch={}\nabi={}\nruntime={}\n\
+             requires={}\nfile=packages/{file}\nsize={}\nsha256={}\n",
+            package.id,
+            arches.join(" "),
+            package.abi,
+            package.runtime,
+            package.requires.join(" "),
+            data.len(),
+            apkg::hash(data),
+        ));
+        fs::write(out.join("packages").join(file), data).map_err(|e| e.to_string())?;
+    }
+    fs::write(out.join("index"), text).map_err(|e| e.to_string())?;
+    println!("{} paquetes en {}", packages.len(), out.display());
+    Ok(())
+}
+
+/// Un disco de aplicaciones nuevo con estos archivos en la raíz.
+pub fn disk(path: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    let mut image = format();
+    let volume = fat32::open(&mut image, 0).ok_or("el disco no es FAT32")?;
+    for (name, data) in files {
+        volume
+            .write(&mut image, name.as_bytes(), data)
+            .map_err(|e| format!("{name}: {e:?}"))?;
+    }
+    fs::write(path, &image.0).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Copia `file` al disco, que crea si no existe: un paquete `.nano` a la raíz y
+/// un ejecutable suelto a `/bin`.
 fn put(file: &Path, disk: &Path) -> Result<(), String> {
     let name = file
         .file_name()
@@ -90,19 +211,18 @@ fn put(file: &Path, disk: &Path) -> Result<(), String> {
         Err(_) => format(),
     };
     let volume = fat32::open(&mut image, 0).ok_or("el disco no es FAT32")?;
-    let path = format!("bin/{name}");
+    let path = match name.ends_with(".nano") {
+        true => name.to_string(),
+        false => format!("bin/{name}"),
+    };
     volume
         .write(&mut image, path.as_bytes(), &data)
-        .map_err(|e| format!("{path}: {e:?} (FAT32 usa nombres 8.3)"))?;
+        .map_err(|e| format!("{path}: {e:?}"))?;
     if let Some(parent) = disk.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(disk, &image.0).map_err(|e| format!("{}: {e}", disk.display()))?;
-    println!(
-        "{name} ({} bytes) -> /bin en {}",
-        data.len(),
-        disk.display()
-    );
+    println!("{path} ({} bytes) -> {}", data.len(), disk.display());
     Ok(())
 }
 
@@ -187,12 +307,15 @@ fn run(arch: &str, disk: &Path) -> Result<(), String> {
         .ok_or_else(|| format!("{qemu} terminó con {status}"))
 }
 
-/// `cargo xtask app <put <ejecutable> [disco] | run <arquitectura> [disco]>`.
+/// `cargo xtask app <pack <ejemplo> [versión] | put <archivo> [disco] |
+/// run <arquitectura> [disco]>`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let disk = args.get(2).map_or_else(default_disk, PathBuf::from);
     match (args.first().map(String::as_str), args.get(1)) {
+        (Some("pack"), Some(name)) => pack(name, args.get(2).map(String::as_str)),
+        (Some("index"), None) => index(),
         (Some("put"), Some(file)) => put(Path::new(file), &disk),
         (Some("run"), Some(arch)) => run(arch, &disk),
-        _ => Err("uso: cargo xtask app <put ejecutable|run arquitectura> [disco]".into()),
+        _ => Err("uso: cargo xtask app <pack ejemplo [versión]|index|put archivo [disco]|run arquitectura [disco]>".into()),
     }
 }

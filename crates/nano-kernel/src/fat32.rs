@@ -1,8 +1,8 @@
-//! FAT32 sobre un [`Disk`]: listar, leer, escribir y borrar. Solo nombres 8.3;
-//! los largos de otros sistemas se ven por su nombre corto.
+//! FAT32 sobre un [`Disk`]: listar, leer, escribir, borrar y crear carpetas,
+//! con nombres largos (solo ASCII; los demás caracteres se ven como `?`).
 
 use crate::install::{Disk, DiskError};
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 const SECTOR: usize = 512;
 const ENTRY: usize = 32;
@@ -22,6 +22,7 @@ pub enum Error {
     BadName,
     Full,
     IsDirectory,
+    Exists,
 }
 
 impl From<DiskError> for Error {
@@ -45,9 +46,11 @@ pub struct Volume {
 }
 
 /// Una entrada de directorio.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub name: [u8; 11],
+    /// El nombre largo, si lo tiene y corresponde a esta entrada.
+    pub long: Option<String>,
     pub directory: bool,
     pub size: u32,
     cluster: u32,
@@ -132,6 +135,116 @@ pub fn short_name(name: &[u8]) -> Option<[u8; 11]> {
     short[8..8 + extension.len()].copy_from_slice(extension);
     short.make_ascii_uppercase();
     Some(short)
+}
+
+/// La suma del nombre corto que llevan las entradas de su nombre largo.
+fn checksum(short: &[u8]) -> u8 {
+    short
+        .iter()
+        .fold(0_u8, |sum, &b| sum.rotate_right(1).wrapping_add(b))
+}
+
+/// Los trece caracteres de una entrada de nombre largo.
+const PIECES: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+
+/// Las entradas van de la última a la primera.
+fn join(pieces: &[[u8; ENTRY]], short: &[u8]) -> Option<String> {
+    let sum = checksum(short);
+    if pieces.is_empty() || pieces.iter().any(|p| p[13] != sum) {
+        return None;
+    }
+    let units = pieces
+        .iter()
+        .rev()
+        .flat_map(|p| PIECES.map(|at| u16::from_le_bytes([p[at], p[at + 1]])));
+    Some(
+        units
+            .take_while(|&unit| unit != 0)
+            .map(|unit| match u8::try_from(unit) {
+                Ok(byte) if byte.is_ascii() => char::from(byte),
+                _ => '?',
+            })
+            .collect(),
+    )
+}
+
+/// Un nombre que se puede crear.
+fn valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.ends_with(b".")
+        && !name.ends_with(b" ")
+        && name
+            .iter()
+            .all(|b| (b' '..=b'~').contains(b) && !br#"\/:*?"<>|"#.contains(b))
+}
+
+/// El nombre corto número `n` para un nombre que no cabe en 8.3.
+fn alias(name: &[u8], n: u32) -> [u8; 11] {
+    let keep = |part: &[u8]| -> Vec<u8> {
+        part.iter()
+            .filter(|b| b.is_ascii_alphanumeric() || b"_-".contains(b))
+            .map(u8::to_ascii_uppercase)
+            .collect()
+    };
+    let dot = name.iter().rposition(|&b| b == b'.').filter(|&at| at > 0);
+    let (stem, extension) = dot.map_or((name, &name[..0]), |at| (&name[..at], &name[at + 1..]));
+    let tail = alloc::format!("~{n}");
+    let mut base = keep(stem);
+    base.truncate(8 - tail.len());
+    base.extend_from_slice(tail.as_bytes());
+    let mut short = [b' '; 11];
+    short[..base.len()].copy_from_slice(&base);
+    let extension = keep(extension);
+    let length = extension.len().min(3);
+    short[8..8 + length].copy_from_slice(&extension[..length]);
+    short
+}
+
+/// Las entradas del nombre largo de `name`, en el orden del directorio.
+fn pieces(name: &[u8], short: &[u8; 11]) -> Vec<[u8; ENTRY]> {
+    let mut units: Vec<u16> = name.iter().map(|&b| u16::from(b)).collect();
+    if !units.len().is_multiple_of(PIECES.len()) {
+        units.push(0);
+    }
+    units.resize(units.len().next_multiple_of(PIECES.len()), 0xFFFF);
+    let count = units.len() / PIECES.len();
+    let mut entries: Vec<[u8; ENTRY]> = units
+        .chunks(PIECES.len())
+        .enumerate()
+        .map(|(index, part)| {
+            let mut raw = [0; ENTRY];
+            let last = if index + 1 == count { 0x40 } else { 0 };
+            raw[0] = (index + 1) as u8 | last;
+            raw[11] = LONG_NAME;
+            raw[13] = checksum(short);
+            for (&at, unit) in PIECES.iter().zip(part) {
+                raw[at..at + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            raw
+        })
+        .collect();
+    entries.reverse();
+    entries
+}
+
+/// Una entrada corta nueva. Fecha 1980-01-01: no hay reloj que consultar aquí.
+fn record(short: &[u8; 11], attributes: u8, cluster: u32, size: u32) -> [u8; ENTRY] {
+    let mut raw = [0; ENTRY];
+    raw[..11].copy_from_slice(short);
+    raw[11] = attributes;
+    raw[16..18].copy_from_slice(&0x21_u16.to_le_bytes());
+    raw[24..26].copy_from_slice(&0x21_u16.to_le_bytes());
+    raw[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+    raw[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
+    raw[28..32].copy_from_slice(&size.to_le_bytes());
+    raw
+}
+
+fn put(disk: &mut dyn Disk, slot: Slot, raw: &[u8; ENTRY]) -> Result<(), Error> {
+    let mut sector = read_sector(disk, slot.sector)?;
+    sector[slot.offset..slot.offset + ENTRY].copy_from_slice(raw);
+    Ok(disk.write(slot.sector, &sector)?)
 }
 
 impl Volume {
@@ -252,6 +365,7 @@ impl Volume {
     ) -> Result<Vec<(Entry, Slot, Vec<Slot>)>, Error> {
         let mut entries = Vec::new();
         let mut long_name = Vec::new();
+        let mut parts = Vec::new();
         let mut loaded = (u64::MAX, [0; SECTOR]);
         for slot in self.slots(disk, directory)? {
             if loaded.0 != slot.sector {
@@ -261,13 +375,25 @@ impl Volume {
             let attributes = raw[11];
             match raw[0] {
                 0 => break,
-                FREE_MARK | b'.' => long_name.clear(),
-                _ if attributes == LONG_NAME => long_name.push(slot),
-                _ if attributes & LABEL != 0 => long_name.clear(),
+                FREE_MARK | b'.' => {
+                    long_name.clear();
+                    parts.clear();
+                }
+                _ if attributes == LONG_NAME => {
+                    long_name.push(slot);
+                    let mut part = [0; ENTRY];
+                    part.copy_from_slice(raw);
+                    parts.push(part);
+                }
+                _ if attributes & LABEL != 0 => {
+                    long_name.clear();
+                    parts.clear();
+                }
                 _ => {
                     let mut name = [0; 11];
                     name.copy_from_slice(&raw[..11]);
                     let entry = Entry {
+                        long: join(&core::mem::take(&mut parts), &name),
                         name,
                         directory: attributes & DIRECTORY != 0,
                         size: long(raw, 28),
@@ -284,18 +410,21 @@ impl Volume {
         &self,
         disk: &mut dyn Disk,
         directory: u32,
-        name: [u8; 11],
+        name: &[u8],
     ) -> Result<Option<(Entry, Slot, Vec<Slot>)>, Error> {
+        let short = short_name(name);
         let entries = self.scan(disk, directory)?;
-        Ok(entries.into_iter().find(|(e, ..)| e.name == name))
+        Ok(entries.into_iter().find(|(e, ..)| {
+            let long = e.long.as_ref().map(String::as_bytes);
+            long.is_some_and(|long| long.eq_ignore_ascii_case(name)) || short == Some(e.name)
+        }))
     }
 
     /// El grupo del directorio `path` (`a/b`); vacío es la raíz.
     fn directory(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<u32, Error> {
         let mut at = self.root;
         for part in path.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
-            let name = short_name(part).ok_or(Error::BadName)?;
-            let (entry, ..) = self.find(disk, at, name)?.ok_or(Error::NotFound)?;
+            let (entry, ..) = self.find(disk, at, part)?.ok_or(Error::NotFound)?;
             if !entry.directory {
                 return Err(Error::NotFound);
             }
@@ -305,10 +434,12 @@ impl Volume {
     }
 
     /// El directorio que contiene `path` y el nombre en él.
-    fn parent(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(u32, [u8; 11]), Error> {
+    fn parent<'a>(&self, disk: &mut dyn Disk, path: &'a [u8]) -> Result<(u32, &'a [u8]), Error> {
         let cut = path.iter().rposition(|&b| b == b'/');
         let (folder, name) = cut.map_or((&path[..0], path), |at| (&path[..at], &path[at + 1..]));
-        let name = short_name(name).ok_or(Error::BadName)?;
+        if !valid(name) {
+            return Err(Error::BadName);
+        }
         Ok((self.directory(disk, folder)?, name))
     }
 
@@ -335,6 +466,9 @@ impl Volume {
         }
         let wanted = limit.min(entry.size as usize);
         let mut data = Vec::new();
+        // Sin tope fijo: lo que quepa en memoria.
+        data.try_reserve_exact(wanted.next_multiple_of(self.cluster_bytes()))
+            .map_err(|_| Error::Full)?;
         if wanted > 0 {
             for cluster in self.chain(disk, entry.cluster)? {
                 let mut part = vec![0; self.cluster_bytes()];
@@ -352,22 +486,85 @@ impl Volume {
         Ok((data, entry.size))
     }
 
-    /// Un sitio libre en el directorio; si no queda, lo amplía.
-    fn free_slot(&self, disk: &mut dyn Disk, directory: u32) -> Result<Slot, Error> {
-        for slot in self.slots(disk, directory)? {
-            let first = read_sector(disk, slot.sector)?[slot.offset];
-            if first == 0 || first == FREE_MARK {
-                return Ok(slot);
+    /// `count` sitios libres seguidos en el directorio; si no hay, lo amplía.
+    fn free_slots(
+        &self,
+        disk: &mut dyn Disk,
+        directory: u32,
+        count: usize,
+    ) -> Result<Vec<Slot>, Error> {
+        loop {
+            let mut found = Vec::new();
+            for slot in self.slots(disk, directory)? {
+                let first = read_sector(disk, slot.sector)?[slot.offset];
+                if first == 0 || first == FREE_MARK {
+                    found.push(slot);
+                    if found.len() == count {
+                        return Ok(found);
+                    }
+                } else {
+                    found.clear();
+                }
             }
+            let chain = self.chain(disk, directory)?;
+            let added = self.allocate(disk, 1)?[0];
+            disk.write(self.sector_of(added)?, &vec![0; self.cluster_bytes()])?;
+            self.link(disk, *chain.last().ok_or(Error::Corrupt)?, added)?;
         }
-        let chain = self.chain(disk, directory)?;
-        let added = self.allocate(disk, 1)?[0];
-        let sector = self.sector_of(added)?;
-        disk.write(sector, &vec![0; self.cluster_bytes()])?;
-        self.link(disk, *chain.last().ok_or(Error::Corrupt)?, added)?;
-        Ok(Slot { sector, offset: 0 })
     }
 
+    /// Añade la entrada de `name`. La corta se escribe la última: hasta
+    /// entonces no existe.
+    fn create(
+        &self,
+        disk: &mut dyn Disk,
+        directory: u32,
+        name: &[u8],
+        attributes: u8,
+        cluster: u32,
+        size: u32,
+    ) -> Result<(), Error> {
+        let (short, long) = match short_name(name) {
+            Some(short) => (short, Vec::new()),
+            None => {
+                let used = self.scan(disk, directory)?;
+                let short = (1..10_000)
+                    .map(|n| alias(name, n))
+                    .find(|short| used.iter().all(|(e, ..)| e.name != *short))
+                    .ok_or(Error::Full)?;
+                (short, pieces(name, &short))
+            }
+        };
+        let slots = self.free_slots(disk, directory, long.len() + 1)?;
+        let entries = long
+            .into_iter()
+            .chain([record(&short, attributes, cluster, size)]);
+        for (slot, raw) in slots.into_iter().zip(entries) {
+            put(disk, slot, &raw)?;
+        }
+        Ok(())
+    }
+
+    /// Crea una carpeta vacía.
+    pub fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
+        let (directory, name) = self.parent(disk, path)?;
+        if self.find(disk, directory, name)?.is_some() {
+            return Err(Error::Exists);
+        }
+        self.forget_free_count(disk)?;
+        let cluster = self.allocate(disk, 1)?[0];
+        let mut content = vec![0; self.cluster_bytes()];
+        // En `..`, la raíz se escribe como 0.
+        let above = if directory == self.root { 0 } else { directory };
+        content[..ENTRY].copy_from_slice(&record(b".          ", DIRECTORY, cluster, 0));
+        content[ENTRY..2 * ENTRY].copy_from_slice(&record(b"..         ", DIRECTORY, above, 0));
+        disk.write(self.sector_of(cluster)?, &content)?;
+        let made = self.create(disk, directory, name, DIRECTORY, cluster, 0);
+        if made.is_err() {
+            self.release(disk, cluster)?;
+        }
+        made
+    }
     /// Crea o sustituye un archivo. Primero escribe los datos nuevos, luego la
     /// entrada y al final libera lo antiguo: un corte no deja el archivo a medias.
     pub fn write(&self, disk: &mut dyn Disk, path: &[u8], data: &[u8]) -> Result<(), Error> {
@@ -385,30 +582,22 @@ impl Volume {
             disk.write(self.sector_of(cluster)?, &full)?;
         }
         let first = clusters.first().copied().unwrap_or(0);
-        let slot = match &old {
-            Some((_, slot, _)) => *slot,
-            None => self.free_slot(disk, directory)?,
+        let Some((entry, slot, _)) = old else {
+            let made = self.create(disk, directory, name, ARCHIVE, first, size);
+            if made.is_err() {
+                self.release(disk, first)?;
+            }
+            return made;
         };
         let mut sector = read_sector(disk, slot.sector)?;
         let raw = &mut sector[slot.offset..slot.offset + ENTRY];
-        if old.is_none() {
-            raw.fill(0);
-            raw[..11].copy_from_slice(&name);
-            // Fecha 1980-01-01: no hay reloj que consultar aquí.
-            raw[16..18].copy_from_slice(&0x21_u16.to_le_bytes());
-            raw[24..26].copy_from_slice(&0x21_u16.to_le_bytes());
-        }
         raw[11] = ARCHIVE;
         raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
         raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
         raw[28..32].copy_from_slice(&size.to_le_bytes());
         disk.write(slot.sector, &sector)?;
-        match old {
-            Some((entry, ..)) => self.release(disk, entry.cluster),
-            None => Ok(()),
-        }
+        self.release(disk, entry.cluster)
     }
-
     pub fn remove(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
         let (directory, name) = self.parent(disk, path)?;
         let (entry, slot, long_name) = self.find(disk, directory, name)?.ok_or(Error::NotFound)?;
@@ -514,11 +703,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keeps_long_names_and_makes_folders() {
+        let mut disk = format(0);
+        let volume = volumes(&mut disk)[0];
+        volume.mkdir(&mut disk, b"nano").unwrap();
+        volume.mkdir(&mut disk, b"nano/.local share").unwrap();
+        assert_eq!(volume.mkdir(&mut disk, b"nano"), Err(Error::Exists));
+        let first: &[u8] = b"nano/.local share/nano.calculator_1.0.0.nano";
+        let second: &[u8] = b"nano/.local share/nano.calculator_1.1.0.nano";
+        volume.write(&mut disk, first, b"one").unwrap();
+        volume.write(&mut disk, second, b"two").unwrap();
+        assert_eq!(
+            volume
+                .read(&mut disk, &first.to_ascii_uppercase(), 9)
+                .unwrap()
+                .0,
+            b"one"
+        );
+        let names: Vec<_> = volume
+            .list(&mut disk, b"nano/.local share")
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.long)
+            .collect();
+        assert_eq!(
+            names,
+            ["nano.calculator_1.0.0.nano", "nano.calculator_1.1.0.nano"]
+        );
+        volume.remove(&mut disk, first).unwrap();
+        assert_eq!(volume.read(&mut disk, first, 9), Err(Error::NotFound));
+        assert_eq!(volume.read(&mut disk, second, 9).unwrap().0, b"two");
+    }
+
+    #[test]
     fn rejects_bad_names_and_loops() {
         let mut disk = format(0);
         let volume = volumes(&mut disk)[0];
         assert_eq!(
-            volume.write(&mut disk, b"too long name", b""),
+            volume.write(&mut disk, b"bad|name", b""),
             Err(Error::BadName)
         );
         volume.link(&mut disk, 2, 2).unwrap();

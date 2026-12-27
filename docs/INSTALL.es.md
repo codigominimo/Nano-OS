@@ -246,8 +246,8 @@ escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.
 La consola usa órdenes como las de Linux: `ls`, `cd`, `pwd`, `cat`, `echo texto > archivo`
 (y `>>`), `cp`, `mv`, `rm`, `touch`, `df`, `lsblk`, `free`, `ps`, `uname`.
 Lee y escribe FAT32, exFAT, ext2, ext3, ext4 y NTFS. Los volúmenes aparecen como `/0`, `/1`… dentro
-de `/`. En FAT32 los nombres son cortos (8.3). En exFAT no escribe en un volumen marcado como sucio. En NTFS no escribe en un volumen sucio o hibernado, ni en archivos comprimidos o cifrados. En ext se niega a escribir en un volumen
+de `/`. En FAT32 los nombres largos se limitan a ASCII. En exFAT no escribe en un volumen marcado como sucio. En NTFS no escribe en un volumen sucio o hibernado, ni en archivos comprimidos o cifrados. En ext se niega a escribir en un volumen
 que no se desmontó bien o que use algo que no sabe mantener íntegro, y no puede añadir
 archivos en directorios grandes indexados; no usa el diario, así que un corte de luz al
-escribir puede dejar errores para `e2fsck`. `cp` y `mv` admiten archivos de hasta 64 KiB y
+escribir puede dejar errores para `e2fsck`. `cp` y `mv` solo dependen de la memoria, `mkdir` funciona en FAT32 y
 no hay `mkdir`. El volumen 0 puede ser la partición de arranque de otro sistema.

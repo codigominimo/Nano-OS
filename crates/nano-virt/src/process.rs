@@ -25,8 +25,6 @@ use nano_kernel::{files::Files, install::Disk};
 const STACK_PAGES: u64 = 8;
 /// Dónde ve un proceso la pantalla: lejos de su imagen y de su pila.
 const DISPLAY_BASE: u64 = USER_BASE + (256 << 20);
-/// Límite de memoria de la imagen de un programa.
-const MAX_IMAGE: u64 = 1 << 20;
 const LOG_BYTES: u64 = 128;
 /// Ticks de CPU que puede gastar un programa sin recibir trabajo.
 const TICK_BUDGET: u32 = 100;
@@ -103,7 +101,7 @@ fn load(
         let start = segment.address.checked_sub(USER_BASE);
         let end = start.and_then(|s| s.checked_add(segment.size));
         if !segment.address.is_multiple_of(PAGE_SIZE)
-            || end.is_none_or(|end| end > MAX_IMAGE)
+            || end.is_none_or(|end| end > app::MAX_IMAGE)
             || (segment.write && segment.execute)
         {
             return Err("invalid segment");
@@ -131,7 +129,7 @@ fn load(
     for page in 1..=STACK_PAGES {
         map(&mut memory, USER_END - page * PAGE_SIZE, Kind::Data)?;
     }
-    if !(USER_BASE..USER_BASE + MAX_IMAGE).contains(&image.entry) {
+    if !(USER_BASE..USER_BASE + app::MAX_IMAGE).contains(&image.entry) {
         return Err("invalid entry point");
     }
     Ok((

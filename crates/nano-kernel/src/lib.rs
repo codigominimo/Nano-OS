@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod aml;
+pub mod apkg;
 pub mod app;
 pub mod apple_spi;
 mod bitmap;
@@ -29,6 +30,7 @@ pub mod i2c;
 pub mod initrd;
 pub mod input;
 pub mod install;
+pub mod manager;
 pub mod matrix;
 pub mod memory;
 pub mod module;

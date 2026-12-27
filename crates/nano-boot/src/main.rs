@@ -482,7 +482,7 @@ fn init_memory(
     let _ = writeln!(Serial, "NANO mem.reclaimed_kib={}", reclaimed / 1024);
     let _ = writeln!(Serial, "NANO mem.page_tables_kib={}", paging.bytes / 1024);
     let _ = writeln!(Serial, "NANO mem.frame_bitmap_kib={}", bitmap_pages * 4);
-    let _ = writeln!(Serial, "NANO mem.heap_kib={}", heap::BYTES / 1024);
+    let _ = writeln!(Serial, "NANO mem.heap_kib={}", heap::bytes() / 1024);
     (frames, paging)
 }
 

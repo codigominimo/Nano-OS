@@ -38,7 +38,7 @@ Para ARM64 o RISC-V usa su target y `app run arm64` o `app run riscv64`. El disc
 (`build\apps.img`) sirve para una arquitectura cada vez.
 
 En un equipo real, copia el ejecutable a una carpeta `bin` de una memoria USB
-FAT32 o exFAT con el Explorador de Windows. En FAT32 el nombre debe ser 8.3.
+FAT32 o exFAT con el Explorador de Windows. Para instalarlas, actualizarlas y quitarlas como paquetes, mira [paquetes](PACKAGES.es.md).
 
 ## Dónde se busca
 
@@ -64,7 +64,7 @@ ELF64 estático (`ET_EXEC`), con este subconjunto:
 - Segmentos `PT_LOAD` alineados a 4 KiB, ninguno escribible y ejecutable a la
   vez, sin reubicaciones ni bibliotecas.
 - Una nota `PT_NOTE` de nombre `NanoOS`, tipo 1, con la versión de la ABI.
-- Como mucho 128 KiB de archivo, 1 MiB en memoria y 32 KiB de pila.
+- El archivo y la imagen ocupan lo que permita la memoria, hasta 256 MiB de espacio de direcciones; 32 KiB de pila.
 
 ## ABI
 

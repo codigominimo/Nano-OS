@@ -112,7 +112,7 @@ It continues a story inside QEMU. Details and limits in the [phase 9 report](doc
 | `crates/nano-user` | User programs |
 | `crates/modules`, `crates/macro-modules` | Drivers, module and macromodule manifests |
 | `xtask` | Image building, repository, QEMU, tests and measurements |
-| `sdk/` | [Application](docs/APPS.md) SDK and the `hello` example |
+| `sdk/` | [Application](docs/APPS.md) SDK, examples and [`.nano` packages](docs/PACKAGES.md) |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md), [applications](docs/APPS.md), [roadmap](docs/ROADMAP.md) and [reports](docs/reports/) |
 
 Code comments and `xtask` messages are in Spanish.

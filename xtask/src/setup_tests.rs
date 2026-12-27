@@ -3,6 +3,7 @@
 
 mod rollback;
 
+use crate::app_tests;
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, compile, expect};
 use crate::{net_tests, qemu, repo, tls};
@@ -368,7 +369,14 @@ pub fn run() -> Result<(), String> {
         return Err("el perfil core arrancó programas".into());
     }
     println!("ok setup::core-is-only-the-console");
-
+    app_tests::run("x86_64", |apps, typed| {
+        let mut args = disk_args(&blank, "").to_vec();
+        args.push("-drive".into());
+        args.push(format!("file={},format=raw,if=none,id=a0", apps.display()));
+        args.extend(["-device".into(), "virtio-blk-pci,drive=a0".into()]);
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        qemu::answer(&extra, typed, TIMEOUT)
+    })?;
     // Las tarjetas cableadas que sabe emular QEMU, y la de USB.
     for (model, module) in [
         ("e1000", "intel-net"),

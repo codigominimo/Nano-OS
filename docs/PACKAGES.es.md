@@ -1,0 +1,107 @@
+# Paquetes de aplicaciones
+
+[English](PACKAGES.md)
+
+Un archivo `.nano` es una aplicación: un manifiesto, un programa por arquitectura y recursos opcionales. Instalada, sigue siendo ese único archivo.
+
+## Probarlo
+
+```powershell
+cargo xtask app pack calculator
+cargo xtask app pack calculator 1.1.0
+cargo xtask app put build\nano.calculator_1.0.0.nano
+cargo xtask app put build\nano.calculator_1.1.0.nano
+cargo xtask iso live
+cargo xtask app run x86_64
+```
+
+En la terminal de Nano OS (`arm64` y `riscv64` funcionan igual):
+
+```
+nano install /0/nano.calculator_1.0.0.nano
+nano list
+nano run nano.calculator 2 + 3
+reboot
+nano run nano.calculator 6 x 7
+nano install /0/nano.calculator_1.1.0.nano
+nano remove nano.calculator
+```
+
+`app run` arranca QEMU con `-no-reboot`: tras `reboot`, lánzalo otra vez. El disco conserva lo instalado.
+
+`/0` es el primer volumen; `df` los enumera.
+
+## Formato
+
+`NANOAPP1`, la longitud del manifiesto (u32, little endian), el manifiesto y después los archivos que declara, en orden:
+
+```
+id=nano.calculator
+version=1.0.0
+abi=1
+runtime=native
+requires=console
+exec=x86_64 <bytes> <sha256>
+exec=arm64 <bytes> <sha256>
+res=help.txt <bytes> <sha256>
+```
+
+El instalador rechaza: un archivo que no es un paquete, cortado o con bytes de más; un identificador o versión no válidos; un nombre de recurso que se sale del paquete; un resumen que no coincide; otra ABI; un runtime distinto de `native`; un módulo que el sistema no ofrece (hoy solo `console`); y un paquete sin programa para esta máquina.
+
+Una aplicación Java declarará `runtime=java…`. Todavía no hay JVM, así que se rechaza.
+
+## Dónde va cada cosa
+
+| Ruta en el volumen | Contenido |
+|---|---|
+| `/N/nano/apps/<id>_<versión>.nano` | La aplicación. Es su propio registro: el instalador no escribe ni borra nada más de ella |
+| `/N/home/user/.local/share/<id>/` | Datos personales. `nano remove` los conserva |
+
+La entrada de directorio del archivo nuevo se escribe la última, así que una instalación o actualización que falla deja entera la versión anterior o la nueva. Si se va la luz entre el archivo nuevo y el borrado del antiguo, quedan los dos y se usa el más nuevo. Tras un corte puede quedar algo de espacio ocupado.
+
+No se instala una versión anterior sobre una más nueva: quítala antes. Nunca se sobrescribe un archivo con el mismo nombre que no sea de la aplicación.
+
+## Usuarios
+
+Hay un usuario, `user`, sin contraseña, y no hay permisos. Las cuentas (`adduser`, `passwd`, `su`) son una fase posterior; los datos ya se guardan por usuario para no tener que moverlos.
+
+## Catálogo
+
+`cargo xtask app index` genera `build\catalog\`, un catálogo de prueba local con la forma que tendrá `nanoos-packages`:
+
+```
+nano-index=1
+sequence=1
+
+id=nano.calculator
+version=1.0.0
+arch=x86_64 arm64 riscv64
+abi=1
+runtime=native
+requires=console
+file=packages/nano.calculator_1.0.0.nano
+size=45508
+sha256=…
+```
+
+Es un archivo de texto estático, con un bloque por versión. `nano update`, `search`, `install <id>` y `upgrade` todavía no existen; descargarán el paquete y usarán el mismo instalador local.
+
+### Confianza (diseñada, sin implementar)
+
+Los resúmenes de paquetes e índice solo detectan daños. Antes de instalar nada remoto:
+
+1. El kernel lleva una **clave raíz** (Ed25519). Su parte privada se guarda sin conexión.
+2. `keys`, en el catálogo, lista las claves de quienes publican y su validez, firmada con la raíz.
+3. `index.sig` firma el índice entero con una de esas claves. Sin firma válida, el índice se ignora.
+4. `sequence` solo crece: se rechaza un índice anterior al último aceptado.
+5. Un paquete descargado debe coincidir en tamaño y resumen con el índice firmado.
+6. Una clave se revoca publicando una lista `keys` nueva; cambiar la clave raíz exige una versión nueva del sistema.
+
+Hasta entonces, instalar un archivo local es confiar en quien lo copió.
+
+## Todavía no
+
+- Firmas, catálogo remoto y dependencias entre aplicaciones.
+- Partición de datos en los sistemas instalados: hoy las aplicaciones viven en un disco o USB FAT32 aparte.
+- Crear carpetas en ext4, exFAT y NTFS, así que `nano install` necesita un volumen FAT32.
+- Las aplicaciones aún no pueden abrir archivos, así que no leen sus recursos ni escriben sus datos.

@@ -96,7 +96,7 @@ fn memory(frames: &mut FrameAllocator) {
     }
 
     let mut huge: Vec<u8> = Vec::new();
-    if huge.try_reserve_exact(crate::heap::BYTES * 2).is_ok() {
+    if huge.try_reserve_exact(crate::heap::bytes() * 2).is_ok() {
         crate::fail("the heap accepted an impossible allocation");
     }
     let _ = writeln!(crate::Serial, "NANO selftest.memory=ok frames={count}");

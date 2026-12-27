@@ -246,8 +246,8 @@ virtio-gpu screen; without one you get the serial console.
 The console uses Linux-style commands: `ls`, `cd`, `pwd`, `cat`, `echo text > file`
 (and `>>`), `cp`, `mv`, `rm`, `touch`, `df`, `lsblk`, `free`, `ps`, `uname`.
 It reads and writes FAT32, exFAT, ext2, ext3, ext4 and NTFS. Volumes appear as `/0`, `/1`… under `/`.
-On FAT32, names are short (8.3). On exFAT it does not write to a volume marked dirty. On NTFS it does not write to a dirty or hibernated volume, nor to compressed or encrypted files. On ext, it refuses to write to a volume that was not
+On FAT32, long names are limited to ASCII. On exFAT it does not write to a volume marked dirty. On NTFS it does not write to a dirty or hibernated volume, nor to compressed or encrypted files. On ext, it refuses to write to a volume that was not
 cleanly unmounted or that uses features it cannot keep consistent, and it cannot add
 files to large indexed directories; it does not use the journal, so a power cut during
-a write can leave errors for `e2fsck`. `cp` and `mv` handle files up to 64 KiB, and there
+a write can leave errors for `e2fsck`. `cp` and `mv` are limited only by memory, `mkdir` works on FAT32, and there
 is no `mkdir`. Volume 0 may be the boot partition of another system.

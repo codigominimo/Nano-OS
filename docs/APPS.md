@@ -38,7 +38,7 @@ For ARM64 or RISC-V use their target and `app run arm64` or `app run riscv64`.
 The disk (`build\apps.img`) serves one architecture at a time.
 
 On real hardware, copy the executable into a `bin` folder of a FAT32 or exFAT USB
-stick with Windows Explorer. On FAT32 the name must be 8.3.
+stick with Windows Explorer. To install, update and remove applications as packages, see [packages](PACKAGES.md).
 
 ## Where it looks
 
@@ -64,7 +64,7 @@ Static ELF64 (`ET_EXEC`), with this subset:
 - `PT_LOAD` segments aligned to 4 KiB, none both writable and executable, no
   relocations or libraries.
 - A `PT_NOTE` note named `NanoOS`, type 1, holding the ABI version.
-- At most 128 KiB of file, 1 MiB in memory and 32 KiB of stack.
+- The file and the image take whatever memory the machine has, up to 256 MiB of address space; 32 KiB of stack.
 
 ## ABI
 

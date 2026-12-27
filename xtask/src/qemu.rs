@@ -293,9 +293,15 @@ fn dialogue(
                 }
                 receive(&mut output).map_err(|_| format!("no preguntó `{question}`"))?;
             }
-            writeln!(stdin, "{reply}")
-                .and_then(|()| stdin.flush())
-                .map_err(|e| e.to_string())?;
+            // A ritmo de teclado: el puerto serie solo guarda 16 bytes y el
+            // kernel lo vacía en cada tic.
+            for byte in format!("{reply}\n").bytes() {
+                stdin
+                    .write_all(&[byte])
+                    .and_then(|()| stdin.flush())
+                    .map_err(|e| e.to_string())?;
+                thread::sleep(Duration::from_millis(12));
+            }
         }
         if !exits {
             return Ok(());

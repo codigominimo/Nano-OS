@@ -2,6 +2,7 @@
 //! llamadas pueden hacer y cómo se anuncia su final. Cargar y ejecutar es de
 //! cada plataforma.
 
+use crate::apkg;
 use crate::elf::{self, Image};
 use crate::files::Files;
 use crate::memory::PAGE_SIZE;
@@ -9,10 +10,9 @@ use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::{APP_ABI, APP_ABI_MIN, USER_BASE, call, tr};
 
-/// Lo más que ocupa en memoria la imagen de una aplicación.
-pub const MAX_IMAGE: u64 = 1 << 20;
-/// Lo más que ocupa su archivo: se lee entero en el montón del kernel.
-pub const MAX_FILE: usize = 128 << 10;
+/// Hasta dónde llega la imagen de una aplicación en su espacio de direcciones:
+/// ahí empieza la pantalla. La memoria la pone la máquina.
+pub const MAX_IMAGE: u64 = 256 << 20;
 /// Lo que admite cada `WRITE`.
 pub const WRITE_BYTES: usize = 256;
 
@@ -86,19 +86,48 @@ pub fn fetch(
     let mut parts = line.splitn(2, |&b| b == b' ');
     let name = core::str::from_utf8(parts.next()?).ok()?;
     let args = parts.next().unwrap_or_default().trim_ascii();
-    let Some(file) = files.program(name, MAX_FILE) else {
+    if name == "nano" {
+        return installed(files, args, out);
+    }
+    let Some(file) = files.program(name) else {
         let text = tr!("command not found", "orden no encontrada");
         let _ = writeln!(out, "{name}: {text}");
         return None;
     };
-    // Vacío: pasa del tamaño que se admite.
-    let problem = match check(&file, machine) {
-        _ if file.is_empty() => String::from(tr!("too large", "demasiado grande")),
-        Err(reason) => alloc::format!("{reason}"),
-        Ok(_) => return Some((String::from(name), args.to_vec(), file)),
+    match check(&file, machine) {
+        Ok(_) => Some((String::from(name), args.to_vec(), file)),
+        Err(reason) => {
+            let _ = writeln!(out, "{name}: {reason}");
+            None
+        }
+    }
+}
+
+/// `nano run <id> [argumentos]`: el programa de la versión más nueva.
+fn installed(
+    files: &mut Files,
+    rest: &[u8],
+    out: &mut dyn Write,
+) -> Option<(String, Vec<u8>, Vec<u8>)> {
+    let rest = rest.strip_prefix(b"run").unwrap_or_default().trim_ascii();
+    let mut parts = rest.splitn(2, |&b| b == b' ');
+    let id = core::str::from_utf8(parts.next()?).ok()?;
+    let args = parts.next().unwrap_or_default().trim_ascii();
+    let found = crate::manager::installed(files)
+        .into_iter()
+        .rfind(|a| a.id == id);
+    let Some(data) = found.and_then(|a| files.whole(&a.path).ok()) else {
+        let text = tr!("not installed", "no está instalada");
+        let _ = writeln!(out, "{id}: {text}");
+        return None;
     };
-    let _ = writeln!(out, "{name}: {problem}");
-    None
+    match apkg::parse(&data).and_then(|p| p.program(apkg::THIS)) {
+        Ok(program) => Some((String::from(id), args.to_vec(), program.to_vec())),
+        Err(reason) => {
+            let _ = writeln!(out, "{id}: {reason}");
+            None
+        }
+    }
 }
 
 /// Lo único que una aplicación puede pedir: ni pantalla, ni red, ni órdenes.

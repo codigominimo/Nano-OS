@@ -1,6 +1,7 @@
 //! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|measure|installer|serve|desktop|ai|app|virt|iso>`.
 
 mod ai_tests;
+mod app_tests;
 mod apps;
 mod gui_tests;
 mod image;

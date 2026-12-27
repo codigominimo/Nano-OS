@@ -4,6 +4,7 @@ members = [
     "crates/nano-abi",
     "sdk/nano-sdk",
     "sdk/examples/hello",
+    "sdk/examples/calculator",
     "crates/nano-kernel",
     "crates/nano-boot",
     "crates/nano-user",

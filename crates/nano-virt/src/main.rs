@@ -145,7 +145,7 @@ extern "C" fn kernel_main(argument: u64) -> ! {
         fail("out of memory for the heap");
     }
     check_heap();
-    println!("NANO mem.heap_kib={}", heap::BYTES / 1024);
+    println!("NANO mem.heap_kib={}", heap::bytes() / 1024);
 
     let pci = machine.pci.map(|host| (host.ecam, devices::assign(&host)));
     let mmio = pci.as_ref().map(|(ecam, found)| (*ecam, found.window));

@@ -1,0 +1,365 @@
+//! `nano install|list|remove`: las aplicaciones instaladas en un volumen.
+//!
+//! Instalada, una aplicación es el archivo `/N/nano/apps/<id>_<versión>.nano`:
+//! ese archivo es su registro y lo único que el gestor escribe o borra. Sus datos
+//! van aparte, en `/N/home/user/.local/share/<id>/`, y no se tocan al quitarla.
+
+use crate::apkg::{self, Bad, Version};
+use crate::files::{Failure, Files};
+use alloc::{format, string::String, vec::Vec};
+use core::fmt::Write;
+use nano_abi::tr;
+
+/// El único usuario hasta que haya cuentas.
+const USER: &str = "user";
+
+pub struct Installed {
+    pub id: String,
+    pub version: Version,
+    pub path: String,
+    volume: usize,
+}
+
+fn shown((major, minor, patch): Version) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+/// Las aplicaciones de todos los volúmenes, por identificador y versión. Solo
+/// cuentan los archivos cuyo nombre coincide con lo que llevan dentro.
+pub fn installed(files: &mut Files) -> Vec<Installed> {
+    let mut found = Vec::new();
+    for volume in 0..files.volume_count() {
+        let folder = format!("/{volume}/nano/apps");
+        for name in files.names(&folder).unwrap_or_default() {
+            let Some((id, version)) = name
+                .strip_suffix(".nano")
+                .and_then(|stem| stem.split_once('_'))
+                .and_then(|(id, v)| Some((id, apkg::parse_version(v)?)))
+            else {
+                continue;
+            };
+            let path = format!("{folder}/{name}");
+            let holds = files.whole(&path).is_ok_and(|data| {
+                apkg::parse(&data).is_ok_and(|p| p.id == id && p.version == version)
+            });
+            if holds {
+                found.push(Installed {
+                    id: id.into(),
+                    version,
+                    path,
+                    volume,
+                });
+            }
+        }
+    }
+    found.sort_by(|a, b| (&a.id, a.version).cmp(&(&b.id, b.version)));
+    found
+}
+
+enum Problem {
+    Package(Bad),
+    Disk(Failure),
+    Already(Version),
+    Older(Version),
+    /// Hay un archivo con ese nombre que no es de la aplicación.
+    Foreign(String),
+    NoVolume,
+    NotInstalled,
+}
+
+impl From<Failure> for Problem {
+    fn from(failure: Failure) -> Self {
+        Problem::Disk(failure)
+    }
+}
+
+impl core::fmt::Display for Problem {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self {
+            Problem::Package(bad) => write!(f, "{bad}"),
+            Problem::Disk(failure) => f.write_str(failure.explain()),
+            Problem::Already(v) => write!(
+                f,
+                "{} {}",
+                tr!("already installed, version", "ya instalada, versión"),
+                shown(*v)
+            ),
+            Problem::Older(v) => write!(
+                f,
+                "{} {}; {}",
+                tr!("installed version is newer:", "hay una versión más nueva:"),
+                shown(*v),
+                tr!("remove it first", "quítala antes")
+            ),
+            Problem::Foreign(path) => {
+                write!(f, "{path}: {}", tr!("file exists", "el archivo ya existe"))
+            }
+            Problem::NoVolume => f.write_str(tr!(
+                "no FAT32 volume to install to",
+                "no hay un volumen FAT32 donde instalar"
+            )),
+            Problem::NotInstalled => f.write_str(tr!("not installed", "no está instalada")),
+        }
+    }
+}
+
+fn folders(files: &mut Files, volume: usize, path: &str) -> Result<(), Failure> {
+    let mut at = format!("/{volume}");
+    for part in path.split('/') {
+        at = format!("{at}/{part}");
+        if files.names(&at).is_err() {
+            files.mkdir(&at)?;
+        }
+    }
+    Ok(())
+}
+
+fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem> {
+    let data = files.whole(source)?;
+    let package = apkg::parse(&data).map_err(Problem::Package)?;
+    package.program(apkg::THIS).map_err(Problem::Package)?;
+    let (id, version) = (String::from(package.id), package.version);
+    let mut before: Vec<Installed> = installed(files);
+    before.retain(|a| a.id == id);
+    if let Some(newest) = before.last() {
+        if newest.version == version {
+            return Err(Problem::Already(version));
+        }
+        if newest.version > version {
+            return Err(Problem::Older(newest.version));
+        }
+    }
+    // Donde ya está; si no, donde haya otras; si no, el primer FAT32.
+    let count = files.volume_count();
+    let volume = before
+        .last()
+        .map(|a| a.volume)
+        .or_else(|| (0..count).find(|n| files.names(&format!("/{n}/nano/apps")).is_ok()))
+        .or_else(|| (0..count).find(|&n| files.is_fat(n)))
+        .ok_or(Problem::NoVolume)?;
+    folders(files, volume, "nano/apps")?;
+    folders(files, volume, &format!("home/{USER}/.local/share/{id}"))?;
+    let target = format!("/{volume}/nano/apps/{id}_{}.nano", shown(version));
+    if files.whole(&target).is_ok() {
+        return Err(Problem::Foreign(target));
+    }
+    // La entrada del directorio se escribe la última: o queda entera o no está.
+    let written = files.save(&target, &data).and_then(|()| {
+        let back = files.whole(&target)?;
+        match back == data {
+            true => Ok(()),
+            false => Err(Failure::damaged()),
+        }
+    });
+    if let Err(failure) = written {
+        let _ = files.remove(&target);
+        return Err(failure.into());
+    }
+    // La nueva ya está: las anteriores sobran.
+    for old in before {
+        files.remove(&old.path)?;
+    }
+    Ok((id, version))
+}
+
+fn remove(files: &mut Files, id: &str) -> Result<(), Problem> {
+    let mut found = installed(files);
+    found.retain(|a| a.id == id);
+    if found.is_empty() {
+        return Err(Problem::NotInstalled);
+    }
+    for app in found {
+        files.remove(&app.path)?;
+    }
+    Ok(())
+}
+
+/// `rest` es lo escrito tras `nano`. `nano run` no llega aquí.
+pub fn command(files: &mut Files, rest: &str, out: &mut dyn Write) {
+    let mut words = rest.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("install"), Some(source), None) => match install(files, source) {
+            Ok((id, version)) => {
+                let text = tr!("installed", "instalada");
+                let _ = writeln!(out, "{id} {}: {text}", shown(version));
+            }
+            Err(problem) => {
+                let _ = writeln!(out, "nano install: {problem}");
+            }
+        },
+        (Some("list"), None, None) => {
+            let apps = installed(files);
+            for (index, app) in apps.iter().enumerate() {
+                // Si un corte dejó dos, vale la más nueva.
+                if apps.get(index + 1).is_none_or(|next| next.id != app.id) {
+                    let _ = writeln!(out, "{} {}", app.id, shown(app.version));
+                }
+            }
+        }
+        (Some("remove"), Some(id), None) => match remove(files, id) {
+            Ok(()) => {
+                let text = tr!(
+                    "removed; its data is kept",
+                    "quitada; sus datos se conservan"
+                );
+                let _ = writeln!(out, "{id}: {text}");
+            }
+            Err(problem) => {
+                let _ = writeln!(out, "nano remove: {problem}");
+            }
+        },
+        _ => {
+            let _ = writeln!(
+                out,
+                "nano install <file.nano> | list | run <id> [args] | remove <id>"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::program;
+    use crate::fat32::tests::{Ram, format};
+    use crate::install::{Disk, DiskError};
+    use alloc::boxed::Box;
+    use alloc::rc::Rc;
+    use core::cell::{Cell, RefCell};
+    use nano_abi::APP_ABI;
+
+    fn package(version: &str) -> Vec<u8> {
+        let binary = program(apkg::THIS.1, APP_ABI);
+        apkg::build(
+            "nano.demo",
+            version,
+            "console",
+            &[(apkg::THIS.0, &binary)],
+            &[("doc/help.txt", version.as_bytes())],
+        )
+    }
+
+    /// Un disco que comparte su contenido y deja de escribir tras `left` veces.
+    #[derive(Clone)]
+    struct Shared(Rc<RefCell<Ram>>, Rc<Cell<usize>>);
+
+    impl Disk for Shared {
+        fn sectors(&self) -> u64 {
+            self.0.borrow().sectors()
+        }
+        fn read(&mut self, sector: u64, data: &mut [u8]) -> Result<(), DiskError> {
+            self.0.borrow_mut().read(sector, data)
+        }
+        fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DiskError> {
+            self.1.set(self.1.get().checked_sub(1).ok_or(DiskError)?);
+            self.0.borrow_mut().write(sector, data)
+        }
+    }
+
+    /// Un disco con las dos versiones copiadas en la raíz.
+    fn disk() -> Shared {
+        let ram = Rc::new(RefCell::new(format(0)));
+        let disk = Shared(ram, Rc::new(Cell::new(usize::MAX)));
+        let mut files = open(&disk);
+        files.save("/0/v1.nano", &package("1.0.0")).unwrap();
+        files.save("/0/v2.nano", &package("2.0.0")).unwrap();
+        disk
+    }
+
+    fn open(disk: &Shared) -> Files {
+        Files::new(alloc::vec![Box::new(disk.clone())])
+    }
+
+    fn run(files: &mut Files, line: &str) -> String {
+        let mut out = String::new();
+        files.run(line.as_bytes(), &mut out);
+        out
+    }
+
+    #[test]
+    fn installs_upgrades_and_removes() {
+        let disk = disk();
+        let mut files = open(&disk);
+        assert!(run(&mut files, "nano install /0/v1.nano").contains("installed"));
+        // Como tras reiniciar: todo sale del disco.
+        let mut files = open(&disk);
+        assert_eq!(run(&mut files, "nano list"), "nano.demo 1.0.0\n");
+        assert!(run(&mut files, "nano install /0/v1.nano").contains("already"));
+        assert!(run(&mut files, "nano install /0/v2.nano").contains("installed"));
+        assert_eq!(run(&mut files, "nano list"), "nano.demo 2.0.0\n");
+        assert!(run(&mut files, "nano install /0/v1.nano").contains("newer"));
+        files
+            .save("/0/home/user/.local/share/nano.demo/note", b"mine")
+            .unwrap();
+        assert!(run(&mut files, "nano remove nano.demo").contains("kept"));
+        assert_eq!(run(&mut files, "nano list"), "");
+        assert_eq!(
+            run(&mut files, "cat /0/home/user/.local/share/nano.demo/note"),
+            "mine"
+        );
+        assert!(run(&mut files, "nano remove nano.demo").contains("not installed"));
+    }
+
+    #[test]
+    fn keeps_other_files_and_rejects_bad_packages() {
+        let disk = disk();
+        let mut files = open(&disk);
+        run(&mut files, "mkdir /0/nano");
+        run(&mut files, "mkdir /0/nano/apps");
+        let target = "/0/nano/apps/nano.demo_1.0.0.nano";
+        files.save(target, b"not a package").unwrap();
+        assert!(run(&mut files, "nano install /0/v1.nano").contains("exists"));
+        assert!(run(&mut files, "nano remove nano.demo").contains("not installed"));
+        assert_eq!(files.whole(target).unwrap(), b"not a package");
+
+        let good = package("3.0.0");
+        let reason = |data: &[u8]| apkg::parse(data).and_then(|p| p.program(apkg::THIS)).err();
+        assert_eq!(reason(&good), None);
+        assert_eq!(reason(b"text"), Some(Bad::Format));
+        assert_eq!(reason(&good[..good.len() - 1]), Some(Bad::Format));
+        let mut altered = good.clone();
+        *altered.last_mut().unwrap() ^= 1;
+        assert_eq!(reason(&altered), Some(Bad::Damaged));
+        let binary = program(apkg::THIS.1, APP_ABI);
+        let with = |requires: &str, arch: &str, resource: &str| {
+            let data = apkg::build(
+                "nano.demo",
+                "1.0.0",
+                requires,
+                &[(arch, &binary)],
+                &[(resource, b"x")],
+            );
+            reason(&data)
+        };
+        let here = apkg::THIS.0;
+        assert_eq!(with("java", here, "a"), Some(Bad::Missing("java".into())));
+        assert_eq!(with("", "mips", "a"), Some(Bad::NoArch));
+        assert_eq!(with("", here, "../a"), Some(Bad::Path));
+        assert_eq!(with("", here, "/a"), Some(Bad::Path));
+        let id = apkg::build("../x", "1.0.0", "", &[(here, &binary)], &[]);
+        assert_eq!(reason(&id), Some(Bad::Manifest));
+    }
+
+    #[test]
+    fn a_failed_install_leaves_one_whole_version() {
+        for writes in 0..200 {
+            let disk = disk();
+            let mut files = open(&disk);
+            run(&mut files, "nano install /0/v1.nano");
+            disk.1.set(writes);
+            let out = run(&mut files, "nano install /0/v2.nano");
+            disk.1.set(usize::MAX);
+            let mut files = open(&disk);
+            let listed = run(&mut files, "nano list");
+            assert!(
+                ["nano.demo 1.0.0\n", "nano.demo 2.0.0\n"].contains(&listed.as_str()),
+                "writes={writes}: {listed}"
+            );
+            if out.contains(": installed") {
+                assert_eq!(listed, "nano.demo 2.0.0\n");
+                return;
+            }
+        }
+        panic!("la instalación no llegó a completarse");
+    }
+}

@@ -404,7 +404,15 @@ fn installs(machine: &Machine) -> Result<(), String> {
             .map_err(|e| format!("{} tras {command}: {e}", machine.name))?;
     }
     println!("ok {}::adds-and-removes-a-profile", machine.name);
-
+    crate::app_tests::run(machine.name, |apps, typed| {
+        let drive = format!("file={},format=raw,if=none,id=a0", apps.display());
+        let extra = [
+            &network[..],
+            &["-drive", &drive, "-device", "virtio-blk-pci,drive=a0"],
+        ]
+        .concat();
+        uefi_run(machine, &target, &extra, typed)
+    })?;
     // Medio sin conexión: instala y arranca sin tarjeta de red.
     let offline = offline_disk(machine, "10.0.2.2:1", Some("server"))?;
     let steps = [(WHAT, "server"), (DISK, "2"), (CONFIRM, "YES")];
