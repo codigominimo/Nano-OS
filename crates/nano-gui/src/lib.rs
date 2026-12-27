@@ -431,12 +431,12 @@ impl Desktop {
         for window in Window::ALL {
             let left = 10 + window as i32 * BUTTON_STEP;
             if (left..left + BUTTON_WIDTH).contains(&x) && (2..BAR_HEIGHT - 2).contains(&y) {
-                let lit = font::lit(window.title(), x - left - 3, y - 7, 2);
+                let lit = font::lit(window.title(), x - left - 3, y - 6);
                 return if lit { PAPER } else { TITLE };
             }
         }
         let label = nano_abi::tr!(&b"ESC: EXIT"[..], b"ESC: SALIR");
-        let lit = font::lit(label, x - (self.width - 130), y - 7, 2);
+        let lit = font::lit(label, x - (self.width - 130), y - 6);
         if lit { PAPER } else { BAR }
     }
 
@@ -448,13 +448,13 @@ impl Desktop {
             return if cross { PAPER } else { CLOSE };
         }
         if y < TITLE_HEIGHT {
-            let lit = font::lit(window.title(), x - 8, y - 5, 2);
+            let lit = font::lit(window.title(), x - 8, y - 4);
             return if lit { PAPER } else { TITLE };
         }
         if x == 0 || x == WINDOW_WIDTH - 1 || y == WINDOW_HEIGHT - 1 {
             return TITLE;
         }
-        let row = |text: &[u8], top: i32| font::lit(text, x - 8, y - top, 2);
+        let row = |text: &[u8], top: i32| font::lit(text, x - 8, y - top);
         let lit = match window {
             Window::Notes => {
                 let (first, second) = self.text().split_at(self.length.min(COLUMNS));
@@ -468,7 +468,7 @@ impl Desktop {
                 match usize::try_from(at) {
                     Ok(at) if at < self.used => row(self.lines[at].bytes(), top),
                     Ok(at) if at == self.used => {
-                        row(b">", top) || font::lit(self.input.bytes(), x - 32, y - top, 2)
+                        row(b">", top) || font::lit(self.input.bytes(), x - 24, y - top)
                     }
                     _ => false,
                 }

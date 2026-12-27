@@ -4,7 +4,7 @@
 
 Sistema operativo propio, minimalista y modular, escrito en Rust. No es una distribución Linux.
 
-**Estado: fase 10 completada.** Todo está probado solo en QEMU; **no se ha probado en hardware real**. En x86-64 se puede [actualizar el sistema, con vuelta atrás](docs/KERNEL-UPDATE.es.md).
+**Versión 0.2.0.** Probado en QEMU y, en hardware real, en un único portátil (x86-64, Intel Cherry Trail), donde la imagen en vivo arranca en el escritorio y el teclado USB funciona. ARM64 y RISC-V solo se han probado en QEMU. Los controladores UHCI, OHCI, EHCI, SPI y de teclado matricial por GPIO, y el Bluetooth, **no se han ejecutado nunca**. En x86-64 se puede [actualizar el sistema, con vuelta atrás](docs/KERNEL-UPDATE.es.md).
 
 | | x86-64 | ARM64 y RISC-V |
 |---|---|---|
@@ -36,6 +36,8 @@ rustup target add aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf
 En un host que no sea Windows: `rustup target add x86_64-pc-windows-msvc` (no probado).
 
 ## Uso
+
+Para probarlo sin instalar, `cargo xtask iso live` genera [imágenes en vivo](docs/INSTALL.es.md#imagen-en-vivo) para las tres arquitecturas. `cargo xtask iso <base|core|server|desktop>` genera medios de instalación.
 
 La ISO abre un instalador que descarga del repositorio los controladores y módulos que hacen falta: ver [instalación modular](docs/INSTALL.es.md), que explica también cómo probar en un PC real.
 

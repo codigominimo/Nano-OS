@@ -4,7 +4,7 @@
 
 A minimal, modular operating system of its own, written in Rust. It is not a Linux distribution.
 
-**Status: phase 10 complete.** Everything has been tested in QEMU only; **it has not been tested on real hardware**. On x86-64 the system can be [updated, with rollback](docs/KERNEL-UPDATE.md).
+**Version 0.2.0.** Tested in QEMU and, on real hardware, on a single laptop (x86-64, Intel Cherry Trail), where the live image boots to the desktop and the USB keyboard works. ARM64 and RISC-V have only been tested in QEMU. The UHCI, OHCI, EHCI, SPI and GPIO matrix keyboard drivers and Bluetooth **have never been run**. On x86-64 the system can be [updated, with rollback](docs/KERNEL-UPDATE.md).
 
 | | x86-64 | ARM64 and RISC-V |
 |---|---|---|
@@ -36,6 +36,8 @@ rustup target add aarch64-unknown-none-softfloat riscv64imac-unknown-none-elf
 On a non-Windows host: `rustup target add x86_64-pc-windows-msvc` (untested).
 
 ## Usage
+
+To try it without installing, `cargo xtask iso live` builds [live images](docs/INSTALL.md#live-image) for the three architectures. `cargo xtask iso <base|core|server|desktop>` builds installation media.
 
 The ISO opens an installer that downloads the drivers and modules it needs from the repository: see [modular installation](docs/INSTALL.md), which also explains how to try it on a real PC.
 
