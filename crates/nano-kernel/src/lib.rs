@@ -51,6 +51,7 @@ pub mod shell;
 pub mod system;
 pub mod tablet;
 pub mod usb;
+mod users;
 pub mod virtio;
 
 use core::fmt::{self, Write};

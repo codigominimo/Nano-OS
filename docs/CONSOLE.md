@@ -28,6 +28,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Text | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspecting | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware and log | `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
+| Users | `whoami`, `id`, `adduser [--admin]`, `deluser`, `passwd`, `su`, `logout` |
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
 | System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
@@ -51,3 +52,9 @@ They work between file and text commands, not with `ps`, `free` or applications.
 - `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.
 - Network commands block the machine until they end and Ctrl+C does not stop them. `wget` speaks plain HTTP only, and the file goes to the current folder (`-O -` shows it).
 - `less` goes forward only: space for more, `q` to leave.
+
+## Users
+
+At first there is only `user`, an administrator with no password. `adduser ana` creates a normal user with a home folder `/N/home/ana` and asks for a password, which may be empty. Only administrators add, delete or change other users. `su` switches user (an administrator needs no password) and `exit` comes back. Once somebody has a password, the system asks `login:` at boot.
+
+They are kept in `/N/etc/passwd` on the first FAT32 volume, so a disk is needed; passwords are stored as a salted hash. **Users are not a security boundary yet:** files have no permissions, so any user can read or change anything, including that file.

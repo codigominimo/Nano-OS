@@ -28,6 +28,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Texto | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspección | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware y registro | `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
+| Usuarios | `whoami`, `id`, `adduser [--admin]`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
 | Sistema | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
@@ -51,3 +52,9 @@ Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con 
 - `lspci` y `lsusb` enseñan números, no nombres: lo que había al arrancar o se ha conectado después.
 - Las órdenes de red ocupan la máquina hasta que acaban y Ctrl+C no las corta. `wget` solo habla HTTP sin cifrar y deja el archivo en la carpeta actual (`-O -` lo enseña).
 - `less` solo avanza: espacio para seguir, `q` para salir.
+
+## Usuarios
+
+Al principio solo está `user`, administrador y sin contraseña. `adduser ana` crea un usuario normal con su carpeta `/N/home/ana` y pide una contraseña, que puede quedar vacía. Solo los administradores añaden, borran o cambian a otros. `su` cambia de usuario (a un administrador no le pide contraseña) y `exit` vuelve. En cuanto alguien tiene contraseña, el sistema pregunta `login:` al arrancar.
+
+Se guardan en `/N/etc/passwd` del primer volumen FAT32, así que hace falta un disco; de las contraseñas se guarda un resumen con sal. **Los usuarios aún no protegen nada:** los archivos no tienen permisos, así que cualquiera puede leer o cambiar lo que quiera, ese archivo incluido.

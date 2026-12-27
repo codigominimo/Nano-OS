@@ -352,13 +352,23 @@ fn one(
     let options = options(words, valued);
     let rest = &options.rest;
     match order.as_str() {
+        "whoami" => out.extend_from_slice(format!("{}\n", files.user).as_bytes()),
+        "id" => {
+            let role = if crate::users::is_admin(files) {
+                "admin"
+            } else {
+                "normal"
+            };
+            out.extend_from_slice(format!("user={} role={role}\n", files.user).as_bytes());
+        }
         "pwd" => {
             let current = files.full(".");
             let current = if current.is_empty() { "/" } else { &current };
             out.extend_from_slice(format!("{current}\n").as_bytes());
         }
         "cd" => {
-            let path = rest.first().copied().unwrap_or("/");
+            let home = crate::users::home_of(files);
+            let path = rest.first().copied().or(home.as_deref()).unwrap_or("/");
             on(path, files.change(path))?;
         }
         "df" | "lsblk" => {

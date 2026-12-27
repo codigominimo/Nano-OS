@@ -13,6 +13,8 @@ pub struct Files {
     current: String,
     /// Lo que `less` deja para que la consola lo enseñe por páginas.
     page: Option<String>,
+    /// Quién usa la consola.
+    pub(crate) user: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -348,6 +350,7 @@ impl Files {
             disks,
             current: String::new(),
             page: None,
+            user: crate::users::FIRST.into(),
         }
     }
 

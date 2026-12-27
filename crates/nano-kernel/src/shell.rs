@@ -9,6 +9,7 @@
 
 use crate::files::Files;
 use crate::input::key;
+use crate::users::{self, Ask};
 use alloc::collections::VecDeque;
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
@@ -23,11 +24,13 @@ const CLEAR: &str = "\x1b[2J\x1b[H";
 
 /// Cada orden y cómo se usa.
 pub const COMMANDS: &[(&str, &str)] = &[
+    ("adduser", "adduser [--admin] <name>"),
     ("cat", "cat <file>..."),
     ("cd", "cd [dir]"),
     ("clear", "clear"),
     ("cp", "cp [-r] <from> <to>"),
     ("date", "date"),
+    ("deluser", "deluser <name>"),
     ("df", "df"),
     ("dmesg", "dmesg"),
     ("du", "du [-s] [path]"),
@@ -40,9 +43,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("help", "help [command]"),
     ("hexdump", "hexdump [file]"),
     ("history", "history"),
+    ("id", "id"),
     ("ip", "ip [addr]"),
     ("less", "less [file]"),
     ("ls", "ls [-l] [-a] [path]..."),
+    ("logout", "logout"),
     ("lsblk", "lsblk"),
     ("lsmod", "lsmod"),
     ("lspci", "lspci"),
@@ -50,6 +55,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mkdir", "mkdir [-p] <dir>..."),
     ("mv", "mv <from> <to>"),
     ("nslookup", "nslookup <host>"),
+    ("passwd", "passwd [name]"),
     ("ping", "ping [-c count] <host>"),
     (
         "nano",
@@ -63,11 +69,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rmdir", "rmdir <dir>..."),
     ("sha256sum", "sha256sum [file]..."),
     ("stat", "stat <path>..."),
+    ("su", "su [name]"),
     ("tail", "tail [-n lines] [file]"),
     ("touch", "touch <file>..."),
     ("uname", "uname"),
     ("uptime", "uptime"),
     ("wc", "wc [-l] [-w] [-c] [file]"),
+    ("whoami", "whoami"),
     ("wget", "wget [-O file|-] http://host[:port]/path"),
 ];
 
@@ -102,6 +110,8 @@ const FILE: &[&[u8]] = &[
     b"sha256sum",
     b"stat",
     b"uptime",
+    b"whoami",
+    b"id",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +153,13 @@ pub struct Shell {
     escape: Vec<u8>,
     /// Lo que `less` aún no ha enseñado.
     pages: VecDeque<String>,
+    /// Lo que se está preguntando, en vez de leer una orden.
+    asking: Option<Ask>,
+    /// Los usuarios de antes de cada `su`.
+    previous: Vec<String>,
+    started: bool,
+    /// `nano> `, con el nombre delante si no es el usuario de siempre.
+    shown: String,
 }
 
 fn back(out: &mut impl Write, count: usize) {
@@ -166,6 +183,17 @@ impl Shell {
         self.line.clear();
         self.at = 0;
         self.seen = self.history.len();
+        if !core::mem::replace(&mut self.started, true) && users::protected(files) {
+            self.asking = Some(Ask::Login);
+        }
+        if let Some(ask) = &self.asking {
+            let _ = out.write_str(ask.prompt());
+            return;
+        }
+        self.shown = match files.user.as_str() {
+            users::FIRST => PROMPT.into(),
+            name => alloc::format!("{name}@{PROMPT}"),
+        };
         if !self.pages.is_empty() {
             for line in self.pages.drain(..self.pages.len().min(PAGE)) {
                 let _ = writeln!(out, "{line}");
@@ -175,7 +203,45 @@ impl Shell {
                 return;
             }
         }
-        let _ = out.write_str(PROMPT);
+        let _ = out.write_str(&self.shown);
+    }
+
+    /// Un byte de la respuesta a una pregunta.
+    fn reply(&mut self, byte: u8, out: &mut impl Write, files: &mut Files) {
+        let Some(hidden) = self.asking.as_ref().map(Ask::hidden) else {
+            return;
+        };
+        match byte {
+            b'\r' | b'\n' => {
+                let _ = out.write_str("\n");
+                let text = String::from_utf8_lossy(&self.line).into_owned();
+                if let Some(ask) = self.asking.take() {
+                    self.asking = ask.answer(&text, files, &mut self.previous, out);
+                }
+                self.prompt(out, files);
+            }
+            8 | 127 => {
+                if self.line.pop().is_some() && !hidden {
+                    let _ = out.write_str("\x08 \x08");
+                }
+            }
+            key::INTERRUPT => {
+                let _ = out.write_str("^C\n");
+                // Sin identificarse no se sale de la pregunta.
+                self.asking = match self.asking {
+                    Some(Ask::LoginPassword(_) | Ask::Login) => Some(Ask::Login),
+                    _ => None,
+                };
+                self.prompt(out, files);
+            }
+            b' '..=b'~' if self.line.len() < LINE_BYTES => {
+                self.line.push(byte);
+                if !hidden {
+                    let _ = out.write_char(char::from(byte));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn move_to(&mut self, to: usize, out: &mut impl Write) {
@@ -264,7 +330,7 @@ impl Shell {
             for name in &found {
                 let _ = write!(out, "{}  ", name.trim_end());
             }
-            let _ = write!(out, "\n{PROMPT}");
+            let _ = write!(out, "\n{}", self.shown);
             show(out, &self.line);
             back(out, self.line.len() - self.at);
         }
@@ -310,6 +376,10 @@ impl Shell {
             self.prompt(out, files);
             return None;
         }
+        if self.asking.is_some() {
+            self.reply(byte, out, files);
+            return None;
+        }
         let byte = match self.escape.is_empty() {
             true => byte,
             false => self.sequence(byte)?,
@@ -333,7 +403,7 @@ impl Shell {
             key::DOWN => self.browse(false, out),
             key::ERASE => self.replace(Vec::new(), out),
             key::REDRAW => {
-                let _ = write!(out, "{CLEAR}{PROMPT}");
+                let _ = write!(out, "{CLEAR}{}", self.shown);
                 show(out, &self.line);
                 back(out, self.line.len() - self.at);
             }
@@ -365,7 +435,24 @@ impl Shell {
                 }
                 None
             }
-            _ => parse(&line, out),
+            b"exit" | b"logout" if users::leave(files, &mut self.previous) => None,
+            b"logout" if users::created(files) => {
+                self.asking = Some(Ask::Login);
+                None
+            }
+            _ => {
+                let text = core::str::from_utf8(&line).unwrap_or_default();
+                let mut words = text.split_ascii_whitespace();
+                match words.next() {
+                    Some(order @ ("adduser" | "deluser" | "passwd" | "su")) => {
+                        let words: Vec<&str> = words.collect();
+                        let previous = &mut self.previous;
+                        self.asking = users::command(order, &words, files, previous, out);
+                        None
+                    }
+                    _ => parse(&line, out),
+                }
+            }
         };
         if command.is_none() {
             self.prompt(out, files);
@@ -505,6 +592,47 @@ mod tests {
         console.out.clear();
         assert_eq!(console.typed("oops\x03"), None);
         assert!(console.out.ends_with("^C\nnano> "));
+    }
+
+    #[test]
+    fn keeps_users_and_passwords() {
+        let mut console = Console::new();
+        // Como la plataforma: ejecuta las órdenes de archivos y vuelve a preguntar.
+        let step = |console: &mut Console, text: &str| {
+            console.out.clear();
+            if let Some(command) = console.typed(text) {
+                let Command::File(line) = command else {
+                    panic!("{command:?}");
+                };
+                console.files.run(line.bytes(), &mut console.out);
+                console.shell.prompt(&mut console.out, &mut console.files);
+            }
+            console.out.clone()
+        };
+        assert!(step(&mut console, "whoami\n").contains("user\n"));
+        assert!(step(&mut console, "adduser ana\n").ends_with("New password: "));
+        assert!(step(&mut console, "secret\n").ends_with("Retype new password: "));
+        // La contraseña no se ve.
+        assert!(!step(&mut console, "secret\n").contains("secret"));
+        assert!(step(&mut console, "adduser ana\n").contains("already exists"));
+        assert!(step(&mut console, "adduser Bad\n").contains("bad name"));
+        assert!(step(&mut console, "logout\n").ends_with("login: "));
+        assert!(step(&mut console, "ana\n").ends_with("Password: "));
+        assert!(step(&mut console, "wrong\n").contains("Login incorrect"));
+        step(&mut console, "ana\n");
+        assert!(step(&mut console, "secret\n").ends_with("ana@nano> "));
+        assert!(step(&mut console, "pwd\n").contains("/0/home/ana\n"));
+        assert!(step(&mut console, "adduser bob\n").contains("administrator"));
+        // `user` no tiene contraseña: `su` entra y `exit` vuelve.
+        assert!(step(&mut console, "su user\n").ends_with("\nnano> "));
+        assert!(step(&mut console, "deluser ana\n").contains("logged in"));
+        assert!(step(&mut console, "exit\n").ends_with("ana@nano> "));
+        assert!(step(&mut console, "id\n").contains("user=ana role=normal"));
+        // Al arrancar de nuevo, hay que identificarse.
+        console.shell = Shell::default();
+        console.out.clear();
+        console.shell.prompt(&mut console.out, &mut console.files);
+        assert_eq!(console.out, "login: ");
     }
 
     #[test]
