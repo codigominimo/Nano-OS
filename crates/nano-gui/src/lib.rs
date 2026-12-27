@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod console_font;
 pub mod font;
 pub mod term;
 

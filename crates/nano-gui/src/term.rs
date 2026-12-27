@@ -1,16 +1,15 @@
 //! Texto en pantalla para las consolas: sin desplazamiento, al llenarse se
 //! empieza otra. Los colores son grises azulados: no importa el orden RGB/BGR.
 
-use crate::font;
+use crate::console_font as font;
 
-/// Celda de un signo sin ampliar, con su margen.
-const CELL_X: u32 = font::WIDTH as u32 + 1;
-const CELL_Y: u32 = font::HEIGHT as u32 + 2;
+const CELL_X: u32 = font::WIDTH;
+const CELL_Y: u32 = font::HEIGHT;
 
-/// Aumento de la letra según la pantalla: que quepan al menos unas cien
-/// columnas y cuarenta líneas, sin quedar diminuta en las grandes.
+/// Aumento entero de la letra: a 1366x768 y 1920x1080, ninguno, como la consola
+/// de Linux; en pantallas muy densas, al doble o más.
 fn scale_for(width: u32, height: u32) -> u32 {
-    (width / 640).min(height / 360).clamp(1, 4)
+    (width / 1280).min(height / 720).clamp(1, 4)
 }
 const INK: u32 = 0x00EC_EFF4;
 const PAPER: u32 = 0x0010_2A3B;
@@ -72,11 +71,13 @@ impl Term {
         }
         let (x, y) = (self.column * cell_x, self.row * cell_y);
         self.fill(x, y, cell_x, cell_y, PAPER, paint);
-        for (line, bits) in (0..).zip(font::glyph(byte)) {
-            for dot in 0..font::WIDTH as u32 {
-                if bits & (0x10 >> dot) != 0 {
-                    let (x, y) = (x + dot * self.scale, y + line * self.scale);
-                    self.fill(x, y, self.scale, self.scale, INK, paint);
+        let scale = self.scale;
+        for line in 0..font::HEIGHT {
+            let bits = font::row(byte, line);
+            for dot in 0..font::WIDTH {
+                if bits & (0x80 >> dot) != 0 {
+                    let (x, y) = (x + dot * scale, y + line * scale);
+                    self.fill(x, y, scale, scale, INK, paint);
                 }
             }
         }
