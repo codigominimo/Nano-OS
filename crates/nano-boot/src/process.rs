@@ -402,8 +402,9 @@ impl Runtime {
         }
         while let Some(byte) = terminal.keys.key() {
             if let Some(command) = terminal.shell.feed(byte, &mut Serial) {
+                let exit = command == Command::Exit;
                 self.execute(command, &mut Serial);
-                if command == Command::Exit {
+                if exit {
                     terminal.quit = true;
                     break;
                 }
@@ -743,7 +744,7 @@ pub fn syscall(frame: &mut Frame) {
             }
         }
         call::COMMAND => {
-            let mut line = [0; 32];
+            let mut line = alloc::vec![0; nano_abi::LINE_BYTES];
             let length = second.min(line.len() as u64) as usize;
             let mut answer = [0; OUTPUT_BYTES];
             if runtime.viewer != Some(pid) {

@@ -407,7 +407,7 @@ impl Runtime<'_, '_> {
                 }
             }
             call::COMMAND => {
-                let mut line = [0; 32];
+                let mut line = alloc::vec![0; nano_abi::LINE_BYTES];
                 let length = second.min(line.len() as u64) as usize;
                 let mut answer = [0; OUTPUT_BYTES];
                 if self.viewer != Some(pid) {
@@ -553,8 +553,9 @@ pub fn run(
         }
         if open && let Some(byte) = screen::key() {
             if let Some(command) = shell.feed(byte, &mut Serial) {
+                let ends = matches!(command, Command::Exit | Command::Poweroff);
                 runtime.execute(command, &mut Serial);
-                if matches!(command, Command::Exit | Command::Poweroff) {
+                if ends {
                     break;
                 }
                 shell.prompt(&mut Serial);

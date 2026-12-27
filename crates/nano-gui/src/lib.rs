@@ -8,7 +8,7 @@ mod console_font;
 pub mod font;
 pub mod term;
 
-use nano_abi::input::Event;
+use nano_abi::{LINE_BYTES, input::Event};
 
 pub const BACKGROUND: u32 = 0x001E_4D6B;
 pub const BAR: u32 = 0x0010_2A3B;
@@ -30,8 +30,8 @@ const COLUMNS: usize = 32;
 pub const TEXT_MAX: usize = 2 * COLUMNS;
 /// Líneas del terminal sobre la que se está escribiendo.
 const ROWS: usize = 8;
-/// Caracteres de una orden, tras `> `.
-const INPUT_MAX: usize = COLUMNS - 3;
+/// Caracteres de una orden que caben en la fila del `> `; el resto sigue debajo.
+const FIRST: usize = COLUMNS - 2;
 const BUTTON_WIDTH: i32 = 100;
 const BUTTON_STEP: i32 = 110;
 
@@ -126,6 +126,38 @@ impl Line {
     }
 }
 
+/// Una orden entera.
+#[derive(Clone, Copy)]
+struct Input {
+    text: [u8; LINE_BYTES],
+    length: usize,
+}
+
+const NOTHING: Input = Input {
+    text: [0; LINE_BYTES],
+    length: 0,
+};
+
+impl Input {
+    fn bytes(&self) -> &[u8] {
+        &self.text[..self.length]
+    }
+
+    /// Las filas que ocupa en el terminal.
+    fn rows(&self) -> usize {
+        1 + self.length.saturating_sub(FIRST).div_ceil(COLUMNS)
+    }
+
+    fn row(&self, index: usize) -> &[u8] {
+        let (from, width) = match index {
+            0 => (0, FIRST),
+            n => (FIRST + (n - 1) * COLUMNS, COLUMNS),
+        };
+        let rest = self.bytes().get(from..).unwrap_or_default();
+        &rest[..rest.len().min(width)]
+    }
+}
+
 pub struct Desktop {
     pub width: i32,
     pub height: i32,
@@ -140,8 +172,8 @@ pub struct Desktop {
     text: [u8; TEXT_MAX],
     length: usize,
     /// Lo escrito en el terminal y la orden enviada.
-    input: Line,
-    sent: Line,
+    input: Input,
+    sent: Input,
     lines: [Line; ROWS],
     used: usize,
 }
@@ -158,8 +190,8 @@ impl Desktop {
             pressed: false,
             text: [0; TEXT_MAX],
             length: 0,
-            input: EMPTY,
-            sent: EMPTY,
+            input: NOTHING,
+            sent: NOTHING,
             lines: [EMPTY; ROWS],
             used: 0,
         };
@@ -318,15 +350,19 @@ impl Desktop {
                 let mut action = Action::None;
                 if key == BACKSPACE && self.input.length > 0 {
                     self.input.length -= 1;
-                } else if printable && self.input.length < INPUT_MAX {
-                    self.input.push(key);
+                } else if printable && self.input.length < LINE_BYTES {
+                    self.input.text[self.input.length] = key;
+                    self.input.length += 1;
                 } else if key == b'\n' || key == b'\r' {
-                    let mut echoed = EMPTY;
-                    for &byte in b"> ".iter().chain(self.input.bytes()) {
-                        echoed.push(byte);
+                    for index in 0..self.input.rows() {
+                        let mut echoed = EMPTY;
+                        let prompt: &[u8] = if index == 0 { b"> " } else { b"" };
+                        for &byte in prompt.iter().chain(self.input.row(index)) {
+                            echoed.push(byte);
+                        }
+                        self.scroll(echoed);
                     }
-                    self.scroll(echoed);
-                    self.sent = core::mem::replace(&mut self.input, EMPTY);
+                    self.sent = core::mem::replace(&mut self.input, NOTHING);
                     if !self.sent.bytes().is_empty() {
                         action = Action::Command;
                     }
@@ -465,11 +501,15 @@ impl Desktop {
                 // Las líneas y, debajo, la que se escribe.
                 let at = (y - 30).div_euclid(18);
                 let top = 30 + at * 18;
+                // Una orden larga empuja hacia arriba lo anterior.
+                let skip = (self.used + self.input.rows()).saturating_sub(ROWS + 1);
                 match usize::try_from(at) {
-                    Ok(at) if at < self.used => row(self.lines[at].bytes(), top),
-                    Ok(at) if at == self.used => {
-                        row(b">", top) || font::lit(self.input.bytes(), x - 24, y - top)
-                    }
+                    Ok(at) if at <= ROWS => match (skip + at).checked_sub(self.used) {
+                        None => row(self.lines[skip + at].bytes(), top),
+                        Some(0) => row(b">", top) || font::lit(self.input.row(0), x - 24, y - top),
+                        Some(n) if n < self.input.rows() => row(self.input.row(n), top),
+                        Some(_) => false,
+                    },
                     _ => false,
                 }
             }
@@ -596,6 +636,14 @@ mod tests {
         }
         assert_eq!(check(&mut d, Event::Key(b'\n')), Action::Command);
         assert_eq!(d.command(), b"help");
+        // Una orden larga llega entera y ocupa varias filas.
+        let (x, y) = d.window(Window::Terminal).unwrap();
+        for _ in 0..400 {
+            d.handle(Event::Key(b'a'));
+        }
+        assert!((0..WINDOW_WIDTH).any(|dx| d.color(x + dx, y + 30 + 8 * 18 + 8) == INK));
+        d.handle(Event::Key(b'\n'));
+        assert_eq!(d.command(), &[b'a'; 400]);
         assert_eq!(d.text(), b"", "las notas no reciben lo del terminal");
         for line in 0..2 * ROWS {
             d.output(&[b'a' + line as u8, b'\n']);

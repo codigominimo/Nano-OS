@@ -3,13 +3,13 @@
 //! que lo ejecute la plataforma. Vive en el kernel: sirve aunque los programas
 //! fallen.
 
+use alloc::vec::Vec;
 use core::fmt::Write;
-use nano_abi::tr;
+use nano_abi::{LINE_BYTES, tr};
 
 const PROMPT: &str = "nano> ";
-const MAX: usize = 80;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Memory,
     Services,
@@ -22,35 +22,23 @@ pub enum Command {
     File(Line),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Line {
-    bytes: [u8; MAX],
-    length: usize,
-}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line(Vec<u8>);
 
 impl Line {
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.length]
+        &self.0
     }
 }
 
+#[derive(Default)]
 pub struct Shell {
-    line: [u8; MAX],
-    length: usize,
-}
-
-impl Default for Shell {
-    fn default() -> Self {
-        Shell {
-            line: [0; MAX],
-            length: 0,
-        }
-    }
+    line: Vec<u8>,
 }
 
 impl Shell {
     pub fn prompt(&mut self, out: &mut impl Write) {
-        self.length = 0;
+        self.line.clear();
         let _ = out.write_str(PROMPT);
     }
 
@@ -62,13 +50,12 @@ impl Shell {
                 let _ = out.write_str("\n");
                 return self.run(out);
             }
-            8 | 127 if self.length > 0 => {
-                self.length -= 1;
+            8 | 127 if !self.line.is_empty() => {
+                self.line.pop();
                 let _ = out.write_str("\x08 \x08");
             }
-            b' '..=b'~' if self.length < MAX => {
-                self.line[self.length] = byte;
-                self.length += 1;
+            b' '..=b'~' if self.line.len() < LINE_BYTES => {
+                self.line.push(byte);
                 let _ = out.write_char(char::from(byte));
             }
             _ => {}
@@ -77,7 +64,7 @@ impl Shell {
     }
 
     fn run(&mut self, out: &mut impl Write) -> Option<Command> {
-        let command = parse(&self.line[..self.length], out);
+        let command = parse(&self.line, out);
         if command.is_none() {
             self.prompt(out);
         }
@@ -103,10 +90,8 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
             | b"df"
             | b"lsblk"
     ) {
-        let length = line.len().min(MAX);
-        let mut bytes = [0; MAX];
-        bytes[..length].copy_from_slice(&line[..length]);
-        return Some(Command::File(Line { bytes, length }));
+        let length = line.len().min(LINE_BYTES);
+        return Some(Command::File(Line(line[..length].to_vec())));
     }
     match line {
         b"free" | b"memory" => Some(Command::Memory),
@@ -185,9 +170,9 @@ mod tests {
     #[test]
     fn long_lines_are_cut() {
         let (mut shell, mut out) = (Shell::default(), String::new());
-        for _ in 0..100 {
+        for _ in 0..LINE_BYTES + 20 {
             assert_eq!(shell.feed(b'a', &mut out), None);
         }
-        assert_eq!(out.len(), MAX);
+        assert_eq!(out.len(), LINE_BYTES);
     }
 }

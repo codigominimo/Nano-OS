@@ -94,6 +94,8 @@ pub const MESSAGE_BYTES: usize = 64;
 
 /// Lo que puede ocupar la respuesta a una orden.
 pub const OUTPUT_BYTES: usize = 256;
+/// Lo más largo de una orden, como en la terminal de Linux.
+pub const LINE_BYTES: usize = 4096;
 
 pub mod call {
     /// `rdi`, `rsi`: una orden de la consola; `rdx`: búfer de
