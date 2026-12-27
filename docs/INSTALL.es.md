@@ -240,3 +240,11 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 `nanoos-live-riscv64.img`. Arrancan directas en el escritorio o la consola,
 no abren el instalador ni escriben en ningún disco. En ARM64 y RISC-V el
 escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.
+
+## Archivos
+
+La consola usa órdenes como las de Linux: `ls`, `cd`, `pwd`, `cat`, `echo texto > archivo`
+(y `>>`), `cp`, `mv`, `rm`, `touch`, `df`, `lsblk`, `free`, `ps`, `uname`.
+Los volúmenes FAT32 aparecen como `/0`, `/1`… dentro de `/`. Los nombres son cortos
+(8.3), `cp` y `mv` admiten archivos de hasta 64 KiB y no hay `mkdir`. El volumen 0
+puede ser la partición de arranque de otro sistema.

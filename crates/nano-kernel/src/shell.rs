@@ -7,7 +7,7 @@ use core::fmt::Write;
 use nano_abi::tr;
 
 const PROMPT: &str = "nano> ";
-const MAX: usize = 32;
+const MAX: usize = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -18,12 +18,34 @@ pub enum Command {
     Poweroff,
     /// Terminar el sistema como al acabar sus programas.
     Exit,
+    /// Una orden de archivos, entera: la ejecuta [crate::files::run].
+    File(Line),
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    bytes: [u8; MAX],
+    length: usize,
+}
+
+impl Line {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
 pub struct Shell {
     line: [u8; MAX],
     length: usize,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Shell {
+            line: [0; MAX],
+            length: 0,
+        }
+    }
 }
 
 impl Shell {
@@ -65,17 +87,42 @@ impl Shell {
 
 /// La orden de `line`; lo que no necesita a la plataforma se responde aquí.
 pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
-    match line.trim_ascii() {
-        b"memory" => Some(Command::Memory),
-        b"services" => Some(Command::Services),
+    let line = line.trim_ascii();
+    let order = line.split(|&b| b == b' ').next().unwrap_or_default();
+    if matches!(
+        order,
+        b"ls"
+            | b"cd"
+            | b"pwd"
+            | b"cat"
+            | b"echo"
+            | b"rm"
+            | b"cp"
+            | b"mv"
+            | b"touch"
+            | b"df"
+            | b"lsblk"
+    ) {
+        let length = line.len().min(MAX);
+        let mut bytes = [0; MAX];
+        bytes[..length].copy_from_slice(&line[..length]);
+        return Some(Command::File(Line { bytes, length }));
+    }
+    match line {
+        b"free" | b"memory" => Some(Command::Memory),
+        b"ps" | b"services" => Some(Command::Services),
         b"reboot" => Some(Command::Reboot),
-        b"poweroff" => Some(Command::Poweroff),
-        b"exit" => Some(Command::Exit),
+        b"poweroff" | b"shutdown" | b"halt" => Some(Command::Poweroff),
+        b"exit" | b"logout" => Some(Command::Exit),
         b"" => None,
+        b"uname" | b"uname -a" => {
+            let _ = writeln!(out, "Nano OS {}", env!("CARGO_PKG_VERSION"));
+            None
+        }
         b"help" => {
             let _ = writeln!(
                 out,
-                "{}: help memory services reboot poweroff exit",
+                "{}: ls cd pwd cat echo cp mv rm touch df lsblk free ps uname reboot poweroff exit help",
                 tr!("commands", "órdenes")
             );
             None

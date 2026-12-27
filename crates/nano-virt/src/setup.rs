@@ -37,6 +37,23 @@ impl Disk for External<'_> {
     }
 }
 
+/// Un disco que se queda la consola.
+pub struct Owned(pub Block);
+
+impl Disk for Owned {
+    fn sectors(&self) -> u64 {
+        External(&self.0).sectors()
+    }
+
+    fn read(&mut self, sector: u64, data: &mut [u8]) -> Result<(), DiskError> {
+        External(&self.0).read(sector, data)
+    }
+
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DiskError> {
+        External(&self.0).write(sector, data)
+    }
+}
+
 /// El volumen que se instala: el ejecutable y el repositorio.
 fn clean(
     platform: &mut Platform,

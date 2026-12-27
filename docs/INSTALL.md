@@ -240,3 +240,11 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 `nanoos-live-riscv64.img`. They boot straight into the desktop or console,
 run no installer and write to no disk. On ARM64 and RISC-V the desktop needs a
 virtio-gpu screen; without one you get the serial console.
+
+## Files
+
+The console uses Linux-style commands: `ls`, `cd`, `pwd`, `cat`, `echo text > file`
+(and `>>`), `cp`, `mv`, `rm`, `touch`, `df`, `lsblk`, `free`, `ps`, `uname`.
+FAT32 volumes appear as `/0`, `/1`… under `/`. Names are short (8.3), `cp` and
+`mv` handle files up to 64 KiB, and there is no `mkdir`. Volume 0 may be the boot
+partition of another system.

@@ -26,6 +26,7 @@ use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
 use nano_kernel::pe;
 use nano_kernel::process::{Scheduler, SendError, State};
 use nano_kernel::shell::{self, Command, Output, Shell};
+use nano_kernel::{files::Files, install::Disk};
 
 /// Un proceso que consume más CPU se da por perdido (ticks de 10 ms): el
 /// arranque tiene que terminar.
@@ -79,6 +80,8 @@ struct Runtime {
     model: Option<&'static [u8]>,
     /// Proceso que abrió el modelo y en qué tick.
     reader: Option<(usize, u64)>,
+    /// Los discos, para las órdenes de archivos.
+    files: Files,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -101,6 +104,7 @@ fn load_root(root: u64) {
 ///
 /// # Safety
 /// Tablas propias, IDT y temporizador listos.
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn run(
     frames: &mut FrameAllocator<'static>,
     paging: &Paging,
@@ -109,6 +113,7 @@ pub unsafe fn run(
     display: Option<Display>,
     model: Option<&'static [u8]>,
     console: bool,
+    disks: Vec<Box<dyn Disk>>,
 ) {
     let free_before = frames.free_bytes();
     let heap_before = heap::used_bytes();
@@ -130,6 +135,7 @@ pub unsafe fn run(
             terminal: console.then(Terminal::default),
             model,
             reader: None,
+            files: Files::new(disks),
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -424,6 +430,7 @@ impl Runtime {
             Command::Reboot => crate::cpu::reboot(),
             Command::Poweroff => crate::power::off(),
             Command::Exit => {}
+            Command::File(line) => self.files.run(line.bytes(), out),
         }
     }
 

@@ -19,6 +19,7 @@ use nano_kernel::net::{PORT, Service};
 use nano_kernel::paging39::{self, Kind, Tables};
 use nano_kernel::process::{Scheduler, SendError, State};
 use nano_kernel::shell::{self, Command, Output, Shell};
+use nano_kernel::{files::Files, install::Disk};
 
 const STACK_PAGES: u64 = 8;
 /// Dónde ve un proceso la pantalla: lejos de su imagen y de su pila.
@@ -199,6 +200,8 @@ struct Runtime<'a, 'b> {
     /// El proceso que tiene la pantalla.
     viewer: Option<usize>,
     khz: u64,
+    /// Los discos, para las órdenes de archivos.
+    files: Files,
 }
 
 impl Runtime<'_, '_> {
@@ -480,6 +483,7 @@ impl Runtime<'_, '_> {
             }
             Command::Reboot => arch::reboot(),
             Command::Poweroff | Command::Exit => {}
+            Command::File(line) => self.files.run(line.bytes(), out),
         }
     }
 }
@@ -491,6 +495,7 @@ pub fn run(
     programs: &[(String, Vec<u8>)],
     net: Option<Service>,
     frequency: u64,
+    disks: Vec<Box<dyn Disk>>,
 ) {
     let mut runtime = Runtime {
         frames,
@@ -500,6 +505,7 @@ pub fn run(
         listener: None,
         viewer: None,
         khz: (frequency / 1000).max(1),
+        files: Files::new(disks),
     };
     for (name, image) in programs {
         let pid = runtime.processes.len() + 1;

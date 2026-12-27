@@ -12,6 +12,7 @@ use nano_driver::virtio::{Bus, Part, Transport};
 use nano_driver::virtio_net;
 use nano_kernel::fat;
 use nano_kernel::fdt::PciHost;
+use nano_kernel::install::Disk;
 use nano_kernel::memory::FrameAllocator;
 use nano_kernel::net::{Nic, Service};
 use nano_kernel::netcfg::{self, Config};
@@ -165,7 +166,7 @@ fn check(platform: &mut Platform) {
     let Some(data) = platform.page() else {
         fail("out of memory to read the disk");
     };
-    for disk in core::mem::take(&mut platform.disks) {
+    for disk in &platform.disks {
         // SAFETY: marco propio, mapeado en identidad.
         let buffer = unsafe { core::slice::from_raw_parts_mut(data as *mut u8, 512) };
         let read = disk.read;
@@ -195,6 +196,7 @@ pub struct Started {
     pub net: Option<Service>,
     /// Nombre e imagen de los programas de los perfiles elegidos.
     pub programs: Vec<(String, Vec<u8>)>,
+    pub disks: Vec<Box<dyn Disk>>,
 }
 
 /// Con la paginación activa: pone en marcha lo que reconozca y pide al
@@ -286,6 +288,10 @@ pub fn start(
     }
     check(&mut platform);
     Started {
+        disks: core::mem::take(&mut platform.disks)
+            .into_iter()
+            .map(|block| Box::new(setup::Owned(block)) as Box<dyn Disk>)
+            .collect(),
         net: link.map(|(card, config)| Service::new(Box::new(card), config.ip)),
         programs,
     }

@@ -176,7 +176,8 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     if volume.and_then(|v| fat::read(v, b"SESSION    ")).is_some() {
         let frequency = arch::timer_frequency(machine.timebase);
         let net = started.net;
-        process::run(&mut frames, root, &started.programs, net, frequency);
+        let disks = started.disks;
+        process::run(&mut frames, root, &started.programs, net, frequency, disks);
     }
     println!("NANO mem.free_kib={}", frames.free_bytes() / 1024);
     println!("NANO READY");

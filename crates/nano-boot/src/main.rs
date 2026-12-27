@@ -375,6 +375,7 @@ extern "efiapi" fn run() -> ! {
                     screen,
                     handoff.model,
                     handoff.console,
+                    disks,
                 )
             };
         }
