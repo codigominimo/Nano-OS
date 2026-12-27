@@ -75,7 +75,7 @@ fn read_sector(disk: &mut dyn Disk, sector: u64) -> Result<[u8; SECTOR], Error> 
 }
 
 /// El volumen que empieza en `start`, si es FAT32 con sectores de 512 bytes.
-fn open(disk: &mut dyn Disk, start: u64) -> Option<Volume> {
+pub fn open(disk: &mut dyn Disk, start: u64) -> Option<Volume> {
     let boot = read_sector(disk, start).ok()?;
     let per_cluster = u32::from(boot[13]);
     let (reserved, fats, fat_sectors) = (word(&boot, 14), u32::from(boot[16]), long(&boot, 36));
@@ -109,46 +109,12 @@ fn open(disk: &mut dyn Disk, start: u64) -> Option<Volume> {
     })
 }
 
-/// Los volúmenes FAT32 del disco: entero, por particiones MBR o por GPT.
-pub fn volumes(disk: &mut dyn Disk) -> Vec<Volume> {
-    if let Some(whole) = open(disk, 0) {
-        return vec![whole];
-    }
-    let mut found = Vec::new();
-    let Ok(first) = read_sector(disk, 0) else {
-        return found;
-    };
-    if first[510..] != [0x55, 0xAA] {
-        return found;
-    }
-    let (entries, _) = first[446..510].as_chunks::<16>();
-    let entries = entries.iter();
-    if entries.clone().any(|e| e[4] == 0xEE) {
-        let Ok(header) = read_sector(disk, 1) else {
-            return found;
-        };
-        if &header[..8] != b"EFI PART" || long(&header, 84) != 128 {
-            return found;
-        }
-        let table = u64::from(long(&header, 72));
-        for index in 0..long(&header, 80).min(128) {
-            let Ok(sector) = read_sector(disk, table + u64::from(index / 4)) else {
-                break;
-            };
-            let entry = &sector[(index % 4) as usize * 128..][..128];
-            let start = u64::from(long(entry, 32)) | u64::from(long(entry, 36)) << 32;
-            if entry[..16] != [0; 16] {
-                found.extend(open(disk, start));
-            }
-        }
-    } else {
-        for entry in entries.filter(|e| e[4] != 0) {
-            found.extend(open(disk, u64::from(long(entry, 8))));
-        }
-    }
-    found
+/// Los volúmenes FAT32 del disco.
+#[cfg(test)]
+fn volumes(disk: &mut dyn Disk) -> Vec<Volume> {
+    let starts = crate::files::partitions(disk);
+    starts.into_iter().filter_map(|at| open(disk, at)).collect()
 }
-
 /// `nombre.ext` como se guarda en el directorio.
 pub fn short_name(name: &[u8]) -> Option<[u8; 11]> {
     let mut parts = name.splitn(2, |&b| b == b'.');

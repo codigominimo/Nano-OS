@@ -14,6 +14,7 @@ pub mod boot_state;
 pub mod catalog;
 pub mod elf;
 pub mod entropy;
+pub mod ext4;
 pub mod fat;
 pub mod fat32;
 pub mod fdt;
