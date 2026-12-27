@@ -170,6 +170,14 @@ Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han pro
 
 Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinco niveles); no hay conexión en caliente. De los concentradores solo se ha probado el de QEMU (USB 1.1): los de USB 2 y 3 están sin probar. La distribución del teclado (PS/2 y USB) es la estadounidense; la española, con AltGr, se compila con `NANO_KEYBOARD=es`. Solo se escriben signos ASCII: la ñ, ç, ¿, ¡, · y las tildes no hacen nada, y `` ` `` y `^` salen solas, sin componer.
 
+Otros controladores de entrada que van en la ISO, solo en x86-64 y probados solo en QEMU:
+
+| Controlador | Dispositivos |
+|---|---|
+| `virtio-input` | teclado, ratón y tableta de máquinas virtuales |
+| `usb-input` | también punteros absolutos: tabletas USB y consolas remotas que describa su descriptor de informe HID |
+| ratón de VMware | puntero absoluto de VMware, VirtualBox y QEMU; solo se usa mientras un programa tiene la pantalla |
+
 ## Apagado y reloj
 
 Van en el kernel, solo en x86-64:

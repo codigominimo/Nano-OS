@@ -5,11 +5,11 @@
 //! proceso es sustituir el [`Frame`] de la interrupción y el CR3.
 
 use crate::cpu::Frame;
-use crate::modules::usb_input;
+use crate::modules::{usb_input, virtio_input};
 use crate::paging::{Paging, Physical, Walk};
 use crate::serial::Serial;
 use crate::uefi::Display;
-use crate::{Exclusive, heap, ps2, timer};
+use crate::{Exclusive, heap, ps2, timer, vmmouse};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::asm;
@@ -330,8 +330,10 @@ impl Runtime {
             }
         }
         if let Some(pid) = self.viewer {
-            ps2::poll(&mut self.decoder, &mut self.events);
+            let absolute = vmmouse::poll(|event| self.events.push(event));
+            ps2::poll(&mut self.decoder, &mut self.events, absolute);
             usb_input::poll(|event| self.events.push(event));
+            virtio_input::poll(|event| self.events.push(event));
             if !self.events.is_empty() {
                 self.scheduler.wake(pid);
             }
@@ -371,6 +373,7 @@ impl Runtime {
         if !ps2::init() {
             let _ = writeln!(Serial, "NANO input=partial no mouse");
         }
+        vmmouse::init();
         self.viewer = Some(pid);
         let _ = writeln!(
             Serial,

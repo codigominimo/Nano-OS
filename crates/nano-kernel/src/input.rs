@@ -235,6 +235,15 @@ impl Default for Queue {
 impl Queue {
     pub fn push(&mut self, event: Event) {
         let mut moving = false;
+        // De la posición absoluta solo interesa la última.
+        if let Event::Pointer { buttons, .. } = event {
+            moving = buttons == self.buttons;
+            self.buttons = buttons;
+            if moving && let Some((last @ Event::Pointer { .. }, true)) = self.events.back_mut() {
+                *last = event;
+                return;
+            }
+        }
         if let Event::Mouse { dx, dy, buttons } = event {
             moving = buttons == self.buttons;
             self.buttons = buttons;

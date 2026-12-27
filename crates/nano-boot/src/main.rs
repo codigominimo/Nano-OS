@@ -22,6 +22,7 @@ mod selftest;
 mod serial;
 mod timer;
 mod uefi;
+mod vmmouse;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;

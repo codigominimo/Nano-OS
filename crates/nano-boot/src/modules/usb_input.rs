@@ -18,6 +18,7 @@ use nano_abi::input::Event;
 use nano_kernel::input::Hid;
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::pci;
+use nano_kernel::tablet::Tablet;
 
 #[path = "usb_net.rs"]
 mod net;
@@ -175,6 +176,8 @@ impl Ring {
 enum Protocol {
     Keyboard,
     Mouse,
+    /// Puntero absoluto, descrito por su descriptor de informe.
+    Tablet,
 }
 
 /// El punto de acceso de interrupción de una interfaz HID.
@@ -189,6 +192,9 @@ struct Endpoint {
     interface: u8,
     protocol: Protocol,
     hid: Hid,
+    /// Bytes del descriptor de informe y lo que dice.
+    described: u16,
+    tablet: Option<Tablet>,
 }
 
 /// Los dos puntos de transferencia masiva de un disco.
@@ -309,6 +315,11 @@ impl Controller {
             Protocol::Keyboard => endpoint.hid.keyboard(report, push),
             Protocol::Mouse => {
                 if let Some(event) = Hid::mouse(report) {
+                    push(event);
+                }
+            }
+            Protocol::Tablet => {
+                if let Some(event) = endpoint.tablet.and_then(|t| t.event(report)) {
                     push(event);
                 }
             }
@@ -604,6 +615,7 @@ impl Controller {
         // Interfaces HID de arranque y sus puntos de interrupción.
         let mut found: Vec<Endpoint> = Vec::new();
         let (mut at, mut interface) = (0, None);
+        let mut described = 0;
         // Disco: puntos masivos (contexto, paquete, ráfaga) de entrada y salida.
         let mut bulk: [Option<(u32, u32, u32)>; 2] = [None, None];
         let (mut in_storage, mut last_bulk) = (false, None);
@@ -613,6 +625,7 @@ impl Controller {
                     let protocol = match [byte(at + 5), byte(at + 6), byte(at + 7)] {
                         [3, 1, 1] => Some(Protocol::Keyboard),
                         [3, 1, 2] => Some(Protocol::Mouse),
+                        [3, 0, 0] => Some(Protocol::Tablet),
                         _ => None,
                     };
                     interface = protocol.map(|p| (byte(at + 2), p));
@@ -627,6 +640,10 @@ impl Controller {
                     let packet = u16::from_le_bytes([byte(at + 4), byte(at + 5)]) & 0x7FF;
                     bulk[out] = Some((dci, u32::from(packet), 0));
                     last_bulk = Some(out);
+                }
+                // Descriptor HID: longitud del de informe.
+                0x21 if interface.is_some() => {
+                    described = u16::from_le_bytes([byte(at + 7), byte(at + 8)]);
                 }
                 // Acompañante de SuperSpeed: tamaño de ráfaga.
                 0x30 => {
@@ -646,6 +663,8 @@ impl Controller {
                             interface: number,
                             protocol,
                             hid: Hid::default(),
+                            described,
+                            tablet: None,
                         });
                     }
                 }
@@ -706,13 +725,27 @@ impl Controller {
         self.order(input, CONFIGURE_ENDPOINT << 10 | slot << 24)?;
 
         for mut endpoint in found {
-            // Protocolo de arranque: informes de forma conocida.
-            let boot = [0x21, 0x0B, 0, 0];
             let interface = u16::from(endpoint.interface);
-            self.control(slot, &mut ring, boot, interface, 0, 0)?;
+            if endpoint.protocol == Protocol::Tablet {
+                let length = endpoint.described.min(4096);
+                let request = [0x81, 6, 0, 0x22];
+                self.control(slot, &mut ring, request, interface, data, length)?;
+                // SAFETY: `length <= 4096`, dentro del marco de datos.
+                let report =
+                    unsafe { core::slice::from_raw_parts(data as *const u8, usize::from(length)) };
+                endpoint.tablet = Tablet::parse(report);
+                if endpoint.tablet.is_none() {
+                    continue;
+                }
+            } else {
+                // Protocolo de arranque: informes de forma conocida.
+                let boot = [0x21, 0x0B, 0, 0];
+                self.control(slot, &mut ring, boot, interface, 0, 0)?;
+            }
             let kind = match endpoint.protocol {
                 Protocol::Keyboard => "keyboard",
                 Protocol::Mouse => "mouse",
+                Protocol::Tablet => "tablet",
             };
             let _ = writeln!(Serial, "NANO usb.hid={kind} port={}", port + 1);
             let packet = u32::from(endpoint.packet);

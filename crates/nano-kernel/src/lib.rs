@@ -31,6 +31,7 @@ pub mod pci;
 pub mod pe;
 pub mod process;
 pub mod rtc;
+pub mod tablet;
 pub mod virtio;
 
 use core::fmt::{self, Write};

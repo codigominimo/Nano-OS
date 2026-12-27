@@ -32,6 +32,7 @@ pub const MODEL_BASE: u64 = USER_BASE + 0x2000_0000;
 pub mod input {
     const KEY: u64 = 1;
     const MOUSE: u64 = 2;
+    const POINTER: u64 = 3;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event {
@@ -39,6 +40,8 @@ pub mod input {
         Key(u8),
         /// Movimiento relativo (y hacia abajo) y botones (1 = izquierdo).
         Mouse { dx: i16, dy: i16, buttons: u8 },
+        /// Posición absoluta: de 0 a 32767 en cada eje de la pantalla.
+        Pointer { x: u16, y: u16, buttons: u8 },
     }
 
     pub fn pack(event: Event) -> u64 {
@@ -50,6 +53,9 @@ pub mod input {
                     | (u64::from(dx as u16) << 16)
                     | (u64::from(dy as u16) << 32)
             }
+            Event::Pointer { x, y, buttons } => {
+                (POINTER << 56) | u64::from(buttons) | (u64::from(x) << 16) | (u64::from(y) << 32)
+            }
         }
     }
 
@@ -59,6 +65,11 @@ pub mod input {
             MOUSE => Some(Event::Mouse {
                 dx: (value >> 16) as u16 as i16,
                 dy: (value >> 32) as u16 as i16,
+                buttons: value as u8,
+            }),
+            POINTER => Some(Event::Pointer {
+                x: (value >> 16) as u16,
+                y: (value >> 32) as u16,
                 buttons: value as u8,
             }),
             _ => None,

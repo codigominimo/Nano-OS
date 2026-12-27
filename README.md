@@ -13,7 +13,7 @@ A minimal, modular operating system of its own, written in Rust. It is not a Lin
 | Drivers from the signed repository | disk | disk |
 | Disks | virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID | virtio, SATA, NVMe, SD/eMMC, SCSI/SAS/RAID |
 | Network | virtio, Intel, Realtek, PCnet, vmxnet3, USB (CDC-ECM) | virtio |
-| Keyboard, mouse and screen | PS/2 and USB (with hubs) | no |
+| Keyboard, mouse and screen | PS/2, USB (with hubs and tablets), virtio, VMware mouse | no |
 | Processes, HTTP server, desktop, AI | yes | no |
 
 The system speaks English and uses a US keyboard. `NANO_LANG=es` builds the installers and the desktop in Spanish (diagnostics stay in English), and `NANO_KEYBOARD=es` selects the Spanish layout (ASCII signs only).

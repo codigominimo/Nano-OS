@@ -2,7 +2,7 @@
 //! firmware, y lee líneas del puerto serie o de un teclado PS/2 o USB.
 
 use crate::cpu::{inb, rdtsc};
-use crate::modules::usb_input;
+use crate::modules::{usb_input, virtio_input};
 use crate::serial::{self, Serial};
 use crate::uefi::Display;
 use alloc::string::String;
@@ -162,11 +162,13 @@ impl Console {
             return Some(key);
         }
         let mut typed = None;
-        usb_input::poll(|event| {
+        let mut keep = |event| {
             if let Event::Key(key) = event {
                 typed.get_or_insert(key);
             }
-        });
+        };
+        usb_input::poll(&mut keep);
+        virtio_input::poll(&mut keep);
         typed
     }
 

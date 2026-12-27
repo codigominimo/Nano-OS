@@ -170,6 +170,14 @@ The I219, I225/I226 and every Realtek gigabit and 2.5 gigabit card are **unteste
 
 It only sees what is plugged in at power-on, directly or behind hubs (up to five levels); there is no hot plugging. Only QEMU's hub (USB 1.1) has been tested: USB 2 and 3 hubs are untested. The keyboard layout (PS/2 and USB) is US; the Spanish one, with AltGr, is built with `NANO_KEYBOARD=es`. Only ASCII signs are typed: ñ, ç, ¿, ¡, · and accents do nothing, and `` ` `` and `^` come out alone, without composing.
 
+Other input drivers built into the ISO, x86-64 only and tested only in QEMU:
+
+| Driver | Devices |
+|---|---|
+| `virtio-input` | keyboard, mouse and tablet of virtual machines |
+| `usb-input` | also absolute pointers: USB tablets and remote consoles described by their HID report descriptor |
+| VMware mouse | absolute pointer of VMware, VirtualBox and QEMU; only used while a program has the screen |
+
 ## Power and clock
 
 Built into the kernel, x86-64 only:

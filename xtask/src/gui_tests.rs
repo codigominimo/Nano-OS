@@ -8,7 +8,7 @@ use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, png, qemu
 use nano_abi::input::Event;
 use nano_gui::{Desktop, ESCAPE, TITLE_HEIGHT, WINDOW_WIDTH};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::thread;
@@ -18,6 +18,53 @@ use std::time::{Duration, Instant};
 struct Monitor {
     stream: TcpStream,
     dump: PathBuf,
+    /// Con un puntero absoluto, las órdenes van por QMP.
+    absolute: Option<Qmp>,
+}
+
+/// Protocolo de máquina de QEMU: el monitor de texto no mueve punteros absolutos.
+struct Qmp(BufReader<TcpStream>);
+
+impl Qmp {
+    fn connect(port: u16) -> Result<Self, String> {
+        let stream =
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("qmp: {e}"))?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| e.to_string())?;
+        let mut qmp = Self(BufReader::new(stream));
+        qmp.answer("QMP")?;
+        qmp.send(r#"{"execute":"qmp_capabilities"}"#)?;
+        Ok(qmp)
+    }
+
+    /// Lee hasta la línea que lleva `wanted`; entre medias llegan avisos.
+    fn answer(&mut self, wanted: &str) -> Result<(), String> {
+        let mut line = String::new();
+        while !line.contains(wanted) {
+            if line.contains("\"error\"") {
+                return Err(format!("qmp: {line}"));
+            }
+            line.clear();
+            if self.0.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Err("qmp cerrado".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, command: &str) -> Result<(), String> {
+        writeln!(self.0.get_mut(), "{command}").map_err(|e| e.to_string())?;
+        self.answer("\"return\"")?;
+        thread::sleep(Duration::from_millis(50));
+        Ok(())
+    }
+
+    fn events(&mut self, events: &str) -> Result<(), String> {
+        self.send(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{events}]}}}}"#
+        ))
+    }
 }
 
 struct Image {
@@ -52,6 +99,7 @@ impl Monitor {
         let mut monitor = Self {
             stream,
             dump: root().join("build/screen.ppm"),
+            absolute: None,
         };
         monitor.prompt()?;
         Ok(monitor)
@@ -122,6 +170,23 @@ impl Monitor {
         y: i32,
         buttons: u8,
     ) -> Result<(), String> {
+        if let Some(qmp) = &mut self.absolute {
+            // El menor valor del eje que cae en ese punto.
+            let value = |at: i32, size: i32| {
+                (i64::from(at) * 0x7FFF + i64::from(size - 2)).div_euclid(i64::from(size - 1))
+                    as u16
+            };
+            let (vx, vy) = (value(x, desktop.width), value(y, desktop.height));
+            qmp.events(&format!(
+                r#"{{"type":"abs","data":{{"axis":"x","value":{vx}}}}},{{"type":"abs","data":{{"axis":"y","value":{vy}}}}}"#
+            ))?;
+            desktop.handle(Event::Pointer {
+                x: vx,
+                y: vy,
+                buttons,
+            });
+            return Ok(());
+        }
         while desktop.cursor != (x, y) {
             let dx = (x - desktop.cursor.0).clamp(-100, 100);
             let dy = (y - desktop.cursor.1).clamp(-100, 100);
@@ -136,7 +201,14 @@ impl Monitor {
     }
 
     fn button(&mut self, desktop: &mut Desktop, buttons: u8) -> Result<(), String> {
-        self.command(&format!("mouse_button {buttons}"))?;
+        if let Some(qmp) = &mut self.absolute {
+            let down = buttons != 0;
+            qmp.events(&format!(
+                r#"{{"type":"btn","data":{{"button":"left","down":{down}}}}}"#
+            ))?;
+        } else {
+            self.command(&format!("mouse_button {buttons}"))?;
+        }
         desktop.handle(Event::Mouse {
             dx: 0,
             dy: 0,
@@ -160,8 +232,9 @@ fn save(name: &str, image: &Image) -> Result<(), String> {
     fs::write(&path, png::encode(width, height, &half)).map_err(|e| e.to_string())
 }
 
-fn drive(port: u16) -> Result<(), String> {
+fn drive(port: u16, absolute: Option<u16>) -> Result<(), String> {
     let mut monitor = Monitor::connect(port)?;
+    monitor.absolute = absolute.map(Qmp::connect).transpose()?;
     let first = monitor.screen()?;
     let mut desktop = Desktop::new(first.width as i32, first.height as i32);
     monitor.shows(&desktop, "inicio")?;
@@ -230,9 +303,42 @@ pub fn run() -> Result<(), String> {
         "-device",
         "usb-mouse,bus=xhci.0,port=2",
     ];
-    for (name, devices, loaded) in [
-        ("window-keyboard-and-mouse", &[][..], "NANO modules"),
-        ("usb-keyboard-and-mouse", &usb[..], "NANO usb.hid=mouse"),
+    let virtio = [
+        "-device",
+        "virtio-keyboard-pci",
+        "-device",
+        "virtio-mouse-pci",
+    ];
+    let virtio_tablet = [
+        "-device",
+        "virtio-keyboard-pci",
+        "-device",
+        "virtio-tablet-pci",
+    ];
+    let usb_tablet = ["-device", "qemu-xhci", "-device", "usb-tablet"];
+    // El ratón de VMware acapara botones y posición: solo se deja en su caso.
+    for (name, devices, loaded, absolute) in [
+        ("window-keyboard-and-mouse", &[][..], "NANO modules", false),
+        (
+            "usb-keyboard-and-mouse",
+            &usb[..],
+            "NANO usb.hid=mouse",
+            false,
+        ),
+        (
+            "virtio-keyboard-and-mouse",
+            &virtio[..],
+            "NANO module.virtio-input=active devices=2",
+            false,
+        ),
+        (
+            "virtio-tablet",
+            &virtio_tablet[..],
+            "NANO module.virtio-input=active devices=2",
+            true,
+        ),
+        ("usb-tablet", &usb_tablet[..], "NANO usb.hid=tablet", true),
+        ("vmware-mouse", &[][..], "NANO input.vmmouse", true),
     ] {
         let port = free_port()?;
         let monitor = [
@@ -241,7 +347,17 @@ pub fn run() -> Result<(), String> {
             "-mon".into(),
             "chardev=mon0".into(),
         ];
-        let args = [&args[..], &monitor].concat();
+        let qmp = free_port()?;
+        let mut args = [&args[..], &monitor].concat();
+        args.extend([
+            "-chardev".into(),
+            format!("socket,id=qmp0,host=127.0.0.1,port={qmp},server=on,wait=off"),
+            "-mon".into(),
+            "chardev=qmp0,mode=control".into(),
+        ]);
+        if name != "vmware-mouse" {
+            args.extend(["-machine".into(), "vmport=off".into()]);
+        }
         let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
         extra.extend(devices);
         qemu::serve(
@@ -259,7 +375,7 @@ pub fn run() -> Result<(), String> {
                 "NANO READY",
             ],
             TIMEOUT,
-            || drive(port),
+            || drive(port, absolute.then_some(qmp)),
         )?;
         println!("ok gui::{name}");
     }

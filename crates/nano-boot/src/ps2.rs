@@ -61,7 +61,8 @@ pub fn init() -> bool {
     ack == Some(0xFA)
 }
 
-pub fn poll(decoder: &mut Decoder, queue: &mut Queue) {
+/// Con `absolute`, los paquetes de ratón son solo el aviso del de VMware.
+pub fn poll(decoder: &mut Decoder, queue: &mut Queue, absolute: bool) {
     for _ in 0..64 {
         let status = inb(STATUS);
         if status & OUTPUT_FULL == 0 {
@@ -73,7 +74,9 @@ pub fn poll(decoder: &mut Decoder, queue: &mut Queue) {
         } else {
             decoder.keyboard(byte)
         };
-        if let Some(event) = event {
+        if let Some(event) = event
+            && !(absolute && status & FROM_MOUSE != 0)
+        {
             queue.push(event);
         }
     }

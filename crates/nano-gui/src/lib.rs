@@ -131,7 +131,17 @@ impl Desktop {
         match event {
             Event::Key(ESCAPE) => (Rect::default(), Action::Quit),
             Event::Key(key) => self.key(key),
-            Event::Mouse { dx, dy, buttons } => self.mouse(dx, dy, buttons & 1 != 0),
+            Event::Mouse { dx, dy, buttons } => {
+                let to = (self.cursor.0 + i32::from(dx), self.cursor.1 + i32::from(dy));
+                self.mouse(to, buttons & 1 != 0)
+            }
+            Event::Pointer { x, y, buttons } => {
+                let scale = |at: u16, size: i32| {
+                    (i64::from(at.min(0x7FFF)) * i64::from(size - 1) / 0x7FFF) as i32
+                };
+                let to = (scale(x, self.width), scale(y, self.height));
+                self.mouse(to, buttons & 1 != 0)
+            }
         }
     }
 
@@ -151,13 +161,10 @@ impl Desktop {
         (self.window_rect(), Action::Typed)
     }
 
-    fn mouse(&mut self, dx: i16, dy: i16, pressed: bool) -> (Rect, Action) {
+    fn mouse(&mut self, (x, y): (i32, i32), pressed: bool) -> (Rect, Action) {
         let mut dirty = self.cursor_rect();
         let mut action = Action::None;
-        self.cursor = (
-            (self.cursor.0 + i32::from(dx)).clamp(0, self.width - 1),
-            (self.cursor.1 + i32::from(dy)).clamp(0, self.height - 1),
-        );
+        self.cursor = (x.clamp(0, self.width - 1), y.clamp(0, self.height - 1));
         let (cx, cy) = self.cursor;
 
         if pressed
