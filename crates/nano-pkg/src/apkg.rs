@@ -12,9 +12,12 @@
 //! res=help.txt <bytes> <sha256>
 //! ```
 //!
+//! Opcionales: `name`, `description`, `author`, `type`, `min_os` y
+//! `permissions`.
+//!
 //! Los resúmenes solo detectan un archivo dañado: no dicen quién lo hizo.
 
-use crate::{app, elf};
+use crate::{elf, exec};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::{APP_ABI, APP_ABI_MIN, tr};
@@ -22,7 +25,15 @@ use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"NANOAPP1";
 /// Lo que ofrece el sistema a una aplicación; `requires` no puede pedir más.
-pub const PROVIDED: &[&str] = &["console"];
+pub const PROVIDED: &[&str] = &["console", "files"];
+/// Lo que puede declarar `permissions`; el kernel niega lo que no se declare.
+pub const FILES_READ: &str = "files.read";
+pub const PERMISSIONS: &[&str] = &[FILES_READ];
+pub const TYPES: &[&str] = &["console", "desktop", "service", "game"];
+/// La versión del sistema, contra la que se compara `min_os`.
+pub const OS_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Las claves opcionales, de una sola línea.
+const EXTRA: &[&str] = &["name", "description", "author", "type", "min_os"];
 
 /// La arquitectura de este sistema, como se escribe en el manifiesto, y su ELF.
 pub const THIS: (&str, u16) = if cfg!(target_arch = "aarch64") {
@@ -48,7 +59,10 @@ pub enum Bad {
     Runtime(String),
     Missing(String),
     NoArch,
-    Program(app::Reject),
+    /// Pide un sistema más nuevo.
+    System(String),
+    Permission(String),
+    Program(exec::Reject),
 }
 
 impl core::fmt::Display for Bad {
@@ -72,6 +86,11 @@ impl core::fmt::Display for Bad {
                 "no program for this machine",
                 "no trae programa para esta máquina"
             )),
+            Bad::System(v) => write!(f, "{} {v}", tr!("needs Nano OS", "necesita Nano OS")),
+            Bad::Permission(p) => {
+                let text = tr!("unknown permission", "permiso desconocido");
+                write!(f, "{text} {p}")
+            }
             Bad::Program(reason) => write!(f, "{reason}"),
         }
     }
@@ -84,6 +103,9 @@ pub struct Package<'a> {
     pub abi: u32,
     pub runtime: &'a str,
     pub requires: Vec<&'a str>,
+    pub permissions: Vec<&'a str>,
+    /// Las claves opcionales, en el orden en que vienen.
+    pub extra: Vec<(&'a str, &'a str)>,
     pub programs: Vec<(&'a str, &'a [u8])>,
     pub resources: Vec<(&'a str, &'a [u8])>,
 }
@@ -132,6 +154,8 @@ pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
     let manifest = core::str::from_utf8(manifest).map_err(|_| Bad::Manifest)?;
     let (mut id, mut version, mut abi, mut runtime) = (None, None, None, None);
     let mut requires = Vec::new();
+    let mut permissions = Vec::new();
+    let mut extra: Vec<(&str, &str)> = Vec::new();
     let (mut programs, mut resources) = (Vec::new(), Vec::new());
     for line in manifest.lines() {
         let (key, value) = line.split_once('=').ok_or(Bad::Manifest)?;
@@ -143,6 +167,10 @@ pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
             "abi" if abi.is_none() => abi = Some(value.parse().map_err(|_| Bad::Manifest)?),
             "runtime" if runtime.is_none() => runtime = Some(value),
             "requires" => requires.extend(value.split_whitespace()),
+            "permissions" => permissions.extend(value.split_whitespace()),
+            _ if EXTRA.contains(&key) && extra.iter().all(|(k, _)| *k != key) => {
+                extra.push((key, value));
+            }
             "exec" | "res" => {
                 let mut words = value.split(' ');
                 let (Some(name), Some(size), Some(sum), None) =
@@ -180,12 +208,19 @@ pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
         abi: abi.ok_or(Bad::Manifest)?,
         runtime: runtime.ok_or(Bad::Manifest)?,
         requires,
+        permissions,
+        extra,
         programs,
         resources,
     })
 }
 
 impl<'a> Package<'a> {
+    /// El valor de una clave opcional.
+    pub fn get(&self, key: &str) -> Option<&'a str> {
+        self.extra.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+    }
+
     /// El ejecutable para `arch`, si el paquete puede funcionar en ella.
     pub fn program(&self, (arch, machine): (&str, u16)) -> Result<&'a [u8], Bad> {
         if !(APP_ABI_MIN..=APP_ABI).contains(&self.abi) {
@@ -197,9 +232,18 @@ impl<'a> Package<'a> {
         if let Some(missing) = self.requires.iter().find(|r| !PROVIDED.contains(r)) {
             return Err(Bad::Missing((*missing).into()));
         }
+        let unknown = |p: &&&str| !PERMISSIONS.contains(p);
+        if let Some(permission) = self.permissions.iter().find(unknown) {
+            return Err(Bad::Permission((*permission).into()));
+        }
+        if let Some(wanted) = self.get("min_os")
+            && parse_version(wanted) > parse_version(OS_VERSION)
+        {
+            return Err(Bad::System(wanted.into()));
+        }
         let found = self.programs.iter().find(|(name, _)| *name == arch);
         let (_, program) = found.ok_or(Bad::NoArch)?;
-        app::check(program, machine).map_err(Bad::Program)?;
+        exec::check(program, machine).map_err(Bad::Program)?;
         Ok(program)
     }
 }
@@ -213,8 +257,24 @@ pub fn build(
     programs: &[(&str, &[u8])],
     resources: &[(&str, &[u8])],
 ) -> Vec<u8> {
+    build_with(id, version, requires, &[], programs, resources)
+}
+
+/// Como [`build`], con las líneas opcionales (`name`, `permissions`…). Un valor
+/// con saltos de línea no pasa [`parse`].
+pub fn build_with(
+    id: &str,
+    version: &str,
+    requires: &str,
+    extra: &[(&str, &str)],
+    programs: &[(&str, &[u8])],
+    resources: &[(&str, &[u8])],
+) -> Vec<u8> {
     let mut manifest =
         format!("id={id}\nversion={version}\nabi={APP_ABI}\nruntime=native\nrequires={requires}\n");
+    for (key, value) in extra {
+        let _ = writeln!(manifest, "{key}={value}");
+    }
     let files = programs
         .iter()
         .map(|file| ("exec", file))

@@ -47,13 +47,7 @@ A path containing `/` runs that file.
 
 ## Creating an application
 
-Copy `sdk/examples/hello`, rename it and add it to the workspace. It needs:
-
-- `nano-sdk` as its only dependency.
-- The example's `build.rs`, which links with the SDK script.
-- `#![no_std]`, `#![no_main]` and `nano_sdk::entry!(main)` with `fn main() -> u64`.
-
-The SDK offers `print!`, `println!`, `args`, `exit` and `yield_now`.
+With `nano new`: the guide, manifest and API are in [SDK](SDK.md).
 
 ## Executable format
 
@@ -72,14 +66,15 @@ The contract lives in `nano-abi`: call numbers and registers, no Rust types.
 
 | | number | arguments |
 | --- | --- | --- |
-| x86-64 (`int 0x30`) | `rax` | `rdi`, `rsi` |
-| ARM64 (`svc #0`) | `x8` | `x0`, `x1` |
-| RISC-V (`ecall`) | `a7` | `a0`, `a1` |
+| x86-64 (`int 0x30`) | `rax` | `rdi`, `rsi`, `rdx` |
+| ARM64 (`svc #0`) | `x8` | `x0`, `x1`, `x2` |
+| RISC-V (`ecall`) | `a7` | `a0`, `a1`, `a2` |
 
-An application may only call `VERSION`, `EXIT`, `YIELD`, `WRITE` and `ARGS`. The
-rest return `DENIED`. Errors are the highest `u64` values.
+An application may only call `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` and,
+since ABI 2, `READ_LINE`, `STAT` and `LIST` (the last two need `files.read`).
+The rest return `DENIED`. Errors are the highest `u64` values.
 
-Each executable records `APP_ABI` (currently 1). The system accepts
+Each executable records `APP_ABI` (currently 2). The system accepts
 `APP_ABI_MIN` to `APP_ABI`: adding calls raises the latter; an incompatible
 change raises both. A version outside the range is rejected before loading.
 
@@ -88,21 +83,20 @@ change raises both. A version outside the range is rejected before loading.
 Each application runs in user mode in its own address space: a fault or an
 endless loop ends the application, not the system.
 
-Missing: application signatures (anything on the disk runs), users and
-permissions, disk limits and ASLR.
+The only permission is `files.read`, granted by declaring it. Missing:
+application signatures (anything on the disk runs), users, disk limits and ASLR.
 
 ## Limitations
 
 - One application at a time, in the foreground; there is no `Ctrl+C`.
 - It is killed after about a second of continuous CPU use.
 - In the desktop window the output appears when it ends, cut at 1 KiB.
-- No keyboard input, files, `alloc`, processes or IPC.
+- Line input only comes from the console, not from the desktop.
+- No reading or writing files, `alloc`, processes or IPC.
 
 ## Next phases
 
-1. User input and files.
+1. Reading and writing files.
 2. Memory (`alloc`), processes and IPC.
-3. The `.nano` package: executable, resources and manifest (identifier, version,
-   architecture, ABI and required modules), signed like today's packages, with
-   install and uninstall.
-4. Windows, graphics, audio and network. A `nano new | build | package | run` CLI.
+3. Signed `.nano` packages.
+4. Windows, graphics, audio and network.

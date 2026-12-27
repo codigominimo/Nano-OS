@@ -1,0 +1,10 @@
+[package]
+name = "nano-pkg"
+description = "Formato .nano y ejecutables de Nano OS: lo comparten el kernel y la herramienta nano"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[dependencies]
+nano-abi = { path = "../nano-abi" }
+sha2 = { version = "0.10", default-features = false }

@@ -1,5 +1,12 @@
-//! API de las aplicaciones de Nano OS: escribir en la terminal, leer los
-//! argumentos y terminar. Solo depende de `nano-abi`.
+//! API de las aplicaciones de Nano OS. Solo depende de `nano-abi` y no reserva
+//! memoria dinámica.
+//!
+//! - [`console`]: escribir en la terminal y leer líneas.
+//! - [`fs`]: listar carpetas y consultar archivos (permiso `files.read`).
+//! - [`process`]: argumentos, código de salida y ceder el procesador.
+//!
+//! Lo que aún no existe para una aplicación (memoria dinámica, procesos hijos,
+//! IPC, gráficos, ventanas, audio, red) no tiene módulo: ver `docs/SDK.es.md`.
 //!
 //! ```ignore
 //! #![no_std]
@@ -12,10 +19,17 @@
 //! ```
 #![no_std]
 
-use core::arch::asm;
-use core::fmt::{self, Write};
+mod sys;
+
+pub mod console;
+pub mod fs;
+pub mod process;
+
+pub use console::{Console, write};
 pub use nano_abi::{APP_ABI, ARGS_BYTES};
-use nano_abi::{call, error};
+pub use process::{args, exit, yield_now};
+
+use nano_abi::error;
 
 /// Define el punto de entrada y anota la versión de la ABI en el ejecutable.
 /// `$main` es un `fn() -> u64` que devuelve el código de salida.
@@ -54,89 +68,20 @@ impl Note {
     };
 }
 
-/// # Safety
-/// Los punteros que se pasen deben ser válidos para la llamada.
-unsafe fn syscall(number: u64, first: u64, second: u64) -> u64 {
-    let result;
-    // SAFETY: el kernel conserva todos los registros salvo el del resultado.
-    unsafe {
-        #[cfg(target_arch = "x86_64")]
-        asm!(
-            "int 0x30",
-            inlateout("rax") number => result,
-            in("rdi") first,
-            in("rsi") second,
-            in("rdx") 0_u64,
-        );
-        #[cfg(target_arch = "aarch64")]
-        asm!(
-            "svc #0",
-            in("x8") number,
-            inlateout("x0") first => result,
-            in("x1") second,
-            in("x2") 0_u64,
-        );
-        #[cfg(target_arch = "riscv64")]
-        asm!(
-            "ecall",
-            in("a7") number,
-            inlateout("a0") first => result,
-            in("a1") second,
-            in("a2") 0_u64,
-        );
-    }
-    result
-}
-
-/// Termina la aplicación. Por convenio, 0 es éxito.
-pub fn exit(code: u64) -> ! {
-    // SAFETY: sin punteros; no retorna.
-    unsafe { syscall(call::EXIT, code, 0) };
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-/// Cede el procesador.
-pub fn yield_now() {
-    // SAFETY: sin punteros.
-    unsafe { syscall(call::YIELD, 0, 0) };
-}
-
-/// Escribe en la terminal que lanzó la aplicación. El kernel acepta trozos.
-pub fn write(mut bytes: &[u8]) -> Result<(), Error> {
-    while !bytes.is_empty() {
-        let (pointer, length) = (bytes.as_ptr() as u64, bytes.len() as u64);
-        // SAFETY: los bytes son válidos durante la llamada.
-        let written = unsafe { syscall(call::WRITE, pointer, length) };
-        match usize::try_from(written)
-            .ok()
-            .filter(|&n| n > 0 && n <= bytes.len())
-        {
-            Some(n) => bytes = &bytes[n..],
-            None => return Err(Error::from_code(written)),
-        }
-    }
-    Ok(())
-}
-
-/// Lo escrito tras el nombre de la aplicación, tal cual.
-pub fn args(buffer: &mut [u8; ARGS_BYTES]) -> &str {
-    // SAFETY: el búfer es escribible y de esa longitud.
-    let length = unsafe { syscall(call::ARGS, buffer.as_mut_ptr() as u64, ARGS_BYTES as u64) };
-    let length = usize::try_from(length)
-        .ok()
-        .filter(|&n| n <= ARGS_BYTES)
-        .unwrap_or(0);
-    core::str::from_utf8(&buffer[..length]).unwrap_or_default()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// Un puntero fuera de la memoria de la aplicación.
     BadAddress,
-    /// La llamada no está permitida a una aplicación.
+    /// La llamada no está permitida: falta declarar el permiso.
     Denied,
+    /// No existe, o la ruta no es absoluta.
+    NotFound,
+    /// No hay consola que leer, o se pulsó Ctrl+D.
+    NoInput,
+    /// El disco falla o el volumen está dañado.
+    Io,
+    /// La ruta es demasiado larga.
+    TooBig,
     Other(u64),
 }
 
@@ -145,33 +90,27 @@ impl Error {
         match code {
             error::BAD_ADDRESS => Error::BadAddress,
             error::DENIED => Error::Denied,
+            error::NOT_FOUND => Error::NotFound,
+            error::NO_INPUT => Error::NoInput,
+            error::IO => Error::Io,
+            error::TOO_BIG => Error::TooBig,
             other => Error::Other(other),
         }
     }
 }
 
-/// La terminal, para usar con `write!`.
-pub struct Console;
-
-impl Write for Console {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        write(text.as_bytes()).map_err(|_| fmt::Error)
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str(match self {
+            Error::BadAddress => "bad address",
+            Error::Denied => "permission denied",
+            Error::NotFound => "no such file or directory",
+            Error::NoInput => "no input",
+            Error::Io => "input/output error",
+            Error::TooBig => "path too long",
+            Error::Other(_) => "unknown error",
+        })
     }
-}
-
-#[doc(hidden)]
-pub fn print(arguments: fmt::Arguments) {
-    let _ = Console.write_fmt(arguments);
-}
-
-#[macro_export]
-macro_rules! print {
-    ($($arg:tt)*) => { $crate::print(core::format_args!($($arg)*)) };
-}
-
-#[macro_export]
-macro_rules! println {
-    ($($arg:tt)*) => { $crate::print!("{}\n", core::format_args!($($arg)*)) };
 }
 
 #[panic_handler]

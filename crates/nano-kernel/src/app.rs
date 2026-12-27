@@ -3,86 +3,27 @@
 //! cada plataforma.
 
 use crate::apkg;
-use crate::elf::{self, Image};
-use crate::files::Files;
-use crate::memory::PAGE_SIZE;
-use alloc::{string::String, vec::Vec};
+use crate::files::{Error, Failure, Files};
+use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
-use nano_abi::{APP_ABI, APP_ABI_MIN, USER_BASE, call, tr};
+use nano_abi::{LINE_BYTES, LIST_BYTES, call, error, tr};
+pub use nano_pkg::exec::{MAX_IMAGE, Reject, check};
 
-/// Hasta dónde llega la imagen de una aplicación en su espacio de direcciones:
-/// ahí empieza la pantalla. La memoria la pone la máquina.
-pub const MAX_IMAGE: u64 = 256 << 20;
 /// Lo que admite cada `WRITE`.
 pub const WRITE_BYTES: usize = 256;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Reject {
-    /// No es un ELF64 estático para esta arquitectura.
-    Format,
-    /// No dice con qué ABI se compiló.
-    NoAbi,
-    Abi(u32),
-    /// Segmentos o entrada fuera de las reglas.
-    Layout,
-}
-
-impl core::fmt::Display for Reject {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            Reject::Format => f.write_str(tr!(
-                "not a program for this machine",
-                "no es un programa para esta máquina"
-            )),
-            Reject::NoAbi => f.write_str(tr!(
-                "not a Nano OS application",
-                "no es una aplicación de Nano OS"
-            )),
-            Reject::Abi(version) => {
-                let text = tr!("incompatible ABI version", "versión de ABI incompatible");
-                write!(f, "{text} {version}")
-            }
-            Reject::Layout => f.write_str(tr!("invalid executable", "ejecutable no válido")),
-        }
-    }
-}
-
-/// El ejecutable, si cumple el subconjunto de ELF que se admite.
-pub fn check(file: &[u8], machine: u16) -> Result<Image<'_>, Reject> {
-    let image = elf::executable(file, machine).ok_or(Reject::Format)?;
-    let note = image.note(b"NanoOS\0", 1).ok_or(Reject::NoAbi)?;
-    let abi = u32::from_le_bytes(note.try_into().map_err(|_| Reject::NoAbi)?);
-    if !(APP_ABI_MIN..=APP_ABI).contains(&abi) {
-        return Err(Reject::Abi(abi));
-    }
-    let mut entry_runs = false;
-    for segment in image.segments().filter(|s| s.size > 0) {
-        let start = segment.address.checked_sub(USER_BASE);
-        let end = start.and_then(|s| s.checked_add(segment.size));
-        if !segment.address.is_multiple_of(PAGE_SIZE)
-            || end.is_none_or(|end| end > MAX_IMAGE)
-            || (segment.write && segment.execute)
-            || image.content(segment).is_none()
-        {
-            return Err(Reject::Layout);
-        }
-        let inside = image.entry.checked_sub(segment.address);
-        entry_runs |= segment.execute && inside.is_some_and(|at| at < segment.size);
-    }
-    match entry_runs {
-        true => Ok(image),
-        false => Err(Reject::Layout),
-    }
+/// Una aplicación comprobada y lista para cargar.
+pub struct Launch {
+    pub name: String,
+    pub args: Vec<u8>,
+    pub program: Vec<u8>,
+    /// Declaró `files.read`. Un ejecutable suelto no declara nada.
+    pub reads_files: bool,
 }
 
 /// Lo que hace falta para lanzar `line`: nombre, argumentos y ejecutable ya
 /// comprobado. Si no se puede, lo explica en `out`.
-pub fn fetch(
-    files: &mut Files,
-    line: &[u8],
-    machine: u16,
-    out: &mut dyn Write,
-) -> Option<(String, Vec<u8>, Vec<u8>)> {
+pub fn fetch(files: &mut Files, line: &[u8], machine: u16, out: &mut dyn Write) -> Option<Launch> {
     let mut parts = line.splitn(2, |&b| b == b' ');
     let name = core::str::from_utf8(parts.next()?).ok()?;
     let args = parts.next().unwrap_or_default().trim_ascii();
@@ -95,7 +36,12 @@ pub fn fetch(
         return None;
     };
     match check(&file, machine) {
-        Ok(_) => Some((String::from(name), args.to_vec(), file)),
+        Ok(_) => Some(Launch {
+            name: name.into(),
+            args: args.to_vec(),
+            program: file,
+            reads_files: false,
+        }),
         Err(reason) => {
             let _ = writeln!(out, "{name}: {reason}");
             None
@@ -104,11 +50,7 @@ pub fn fetch(
 }
 
 /// `nano run <id> [argumentos]`: el programa de la versión más nueva.
-fn installed(
-    files: &mut Files,
-    rest: &[u8],
-    out: &mut dyn Write,
-) -> Option<(String, Vec<u8>, Vec<u8>)> {
+fn installed(files: &mut Files, rest: &[u8], out: &mut dyn Write) -> Option<Launch> {
     let rest = rest.strip_prefix(b"run").unwrap_or_default().trim_ascii();
     let mut parts = rest.splitn(2, |&b| b == b' ');
     let id = core::str::from_utf8(parts.next()?).ok()?;
@@ -121,8 +63,17 @@ fn installed(
         let _ = writeln!(out, "{id}: {text}");
         return None;
     };
-    match apkg::parse(&data).and_then(|p| p.program(apkg::THIS)) {
-        Ok(program) => Some((String::from(id), args.to_vec(), program.to_vec())),
+    let checked = apkg::parse(&data).and_then(|p| {
+        let reads = p.permissions.contains(&apkg::FILES_READ);
+        Ok((p.program(apkg::THIS)?, reads))
+    });
+    match checked {
+        Ok((program, reads_files)) => Some(Launch {
+            name: id.into(),
+            args: args.to_vec(),
+            program: program.to_vec(),
+            reads_files,
+        }),
         Err(reason) => {
             let _ = writeln!(out, "{id}: {reason}");
             None
@@ -134,8 +85,56 @@ fn installed(
 pub fn allowed(number: u64) -> bool {
     matches!(
         number,
-        call::VERSION | call::EXIT | call::YIELD | call::WRITE | call::ARGS
+        call::VERSION
+            | call::EXIT
+            | call::YIELD
+            | call::WRITE
+            | call::ARGS
+            | call::READ_LINE
+            | call::STAT
+            | call::LIST
     )
+}
+
+/// La ruta que pide una aplicación: texto y absoluta.
+fn absolute(path: &[u8]) -> Result<&str, u64> {
+    core::str::from_utf8(path)
+        .ok()
+        .filter(|p| p.starts_with('/'))
+        .ok_or(error::NOT_FOUND)
+}
+
+fn failed(failure: Failure) -> u64 {
+    match failure {
+        Failure::Fs(Error::Disk | Error::Corrupt) => error::IO,
+        _ => error::NOT_FOUND,
+    }
+}
+
+/// `STAT`: clase y tamaño.
+pub fn stat(files: &mut Files, path: &[u8]) -> Result<[u8; 16], u64> {
+    let (directory, size) = files.stat(absolute(path)?).map_err(failed)?;
+    let mut answer = [0; 16];
+    answer[..8].copy_from_slice(&u64::from(directory).to_le_bytes());
+    answer[8..].copy_from_slice(&size.to_le_bytes());
+    Ok(answer)
+}
+
+/// `LIST`: las entradas a partir de la número `skip` que quepan enteras.
+pub fn list(files: &mut Files, path: &[u8], skip: usize) -> Result<Vec<u8>, u64> {
+    let entries = files.entries(absolute(path)?).map_err(failed)?;
+    let mut answer = String::new();
+    let shown = entries.iter().filter(|e| e.name != "." && e.name != "..");
+    for entry in shown.skip(skip) {
+        let kind = if entry.directory { 'd' } else { 'f' };
+        let name = entry.name.replace('\n', "?");
+        let line = format!("{kind} {} {name}\n", entry.size);
+        if answer.len() + line.len() > LIST_BYTES {
+            break;
+        }
+        answer.push_str(&line);
+    }
+    Ok(answer.into_bytes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +153,51 @@ pub struct Job {
     pub caller: Option<usize>,
     pub output: Vec<u8>,
     pub status: Option<Exit>,
+    pub reads_files: bool,
+    pub input: Input,
+}
+
+/// La línea que la aplicación espera de la consola.
+#[derive(Default)]
+pub struct Input {
+    /// Está bloqueada en `READ_LINE`.
+    pub waiting: bool,
+    /// Tecleada y sin recoger; `None` dentro es Ctrl+D.
+    pub ready: Option<Option<Vec<u8>>>,
+    typed: Vec<u8>,
+    after_return: bool,
+}
+
+impl Input {
+    /// Una tecla de la consola, con su eco. Devuelve si la línea está completa.
+    pub fn key(&mut self, byte: u8, console: &mut dyn Write) -> bool {
+        let after_return = core::mem::replace(&mut self.after_return, byte == b'\r');
+        match byte {
+            b'\n' if after_return => return false,
+            b'\r' | b'\n' => {
+                let _ = console.write_char('\n');
+                self.ready = Some(Some(core::mem::take(&mut self.typed)));
+            }
+            4 if self.typed.is_empty() => {
+                let _ = console.write_char('\n');
+                self.ready = Some(None);
+            }
+            8 | 127 => {
+                if self.typed.pop().is_some() {
+                    let _ = console.write_str("\u{8} \u{8}");
+                }
+                return false;
+            }
+            b' '..=b'~' if self.typed.len() < LINE_BYTES => {
+                self.typed.push(byte);
+                let _ = console.write_char(char::from(byte));
+                return false;
+            }
+            _ => return false,
+        }
+        self.waiting = false;
+        true
+    }
 }
 
 impl Job {
@@ -195,7 +239,9 @@ impl Job {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::elf;
     use alloc::{string::String, vec};
+    use nano_abi::{APP_ABI, user_base};
 
     const MACHINE: u16 = elf::RISCV;
 
@@ -203,10 +249,11 @@ pub(crate) mod tests {
     pub(crate) fn program(machine: u16, abi: u32) -> Vec<u8> {
         let mut file = vec![0; 0x200];
         file[..6].copy_from_slice(b"\x7FELF\x02\x01");
+        let base = user_base(machine == elf::X86_64);
         let mut put = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
         put(16, &2_u16.to_le_bytes());
         put(18, &machine.to_le_bytes());
-        put(24, &USER_BASE.to_le_bytes());
+        put(24, &base.to_le_bytes());
         put(32, &64_u64.to_le_bytes());
         put(54, &56_u16.to_le_bytes());
         put(56, &2_u16.to_le_bytes());
@@ -214,7 +261,7 @@ pub(crate) mod tests {
         put(64, &1_u32.to_le_bytes());
         put(68, &5_u32.to_le_bytes());
         put(72, &0x100_u64.to_le_bytes());
-        put(80, &USER_BASE.to_le_bytes());
+        put(80, &base.to_le_bytes());
         put(96, &16_u64.to_le_bytes());
         put(104, &16_u64.to_le_bytes());
         // PT_NOTE.
@@ -261,6 +308,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn edits_a_line_and_ends_input() {
+        let (mut input, mut echo) = (Input::default(), String::new());
+        for &byte in b"lx\x08s" {
+            assert!(!input.key(byte, &mut echo));
+        }
+        assert!(input.key(b'\r', &mut echo));
+        assert_eq!(input.ready.take(), Some(Some(b"ls".to_vec())));
+        assert!(!input.key(b'\n', &mut echo), "CRLF es un solo final");
+        assert!(input.key(4, &mut echo));
+        assert_eq!(input.ready.take(), Some(None));
+        assert_eq!(echo, "lx\u{8} \u{8}s\n\n");
+    }
+
+    #[test]
+    fn answers_about_files() {
+        use crate::fat32::tests::format;
+        let mut files = Files::new(vec![alloc::boxed::Box::new(format(0))]);
+        files.save("/0/a.txt", b"hello").unwrap();
+        files.mkdir("/0/docs").unwrap();
+        assert_eq!(list(&mut files, b"/", 0).unwrap(), b"d 0 0\n");
+        assert_eq!(
+            list(&mut files, b"/0", 0).unwrap(),
+            b"f 5 a.txt\nd 0 docs\n"
+        );
+        assert_eq!(list(&mut files, b"/0", 1).unwrap(), b"d 0 docs\n");
+        assert_eq!(list(&mut files, b"/0", 2).unwrap(), b"");
+        let file = stat(&mut files, b"/0/a.txt").unwrap();
+        assert_eq!((file[0], file[8]), (0, 5));
+        assert_eq!(stat(&mut files, b"/0/docs").unwrap()[0], 1);
+        assert_eq!(stat(&mut files, b"/0/none"), Err(error::NOT_FOUND));
+        assert_eq!(stat(&mut files, b"a.txt"), Err(error::NOT_FOUND));
+    }
+
+    #[test]
     fn applications_get_few_calls_and_report_their_end() {
         assert!(allowed(call::WRITE) && allowed(call::EXIT));
         assert!(!allowed(call::DISPLAY_OPEN) && !allowed(call::COMMAND));
@@ -271,6 +352,8 @@ pub(crate) mod tests {
             caller: None,
             output: Vec::new(),
             status: Some(Exit::Code(3)),
+            reads_files: false,
+            input: Input::default(),
         };
         let mut out = String::new();
         job.write(b"a\x1b[2J\r\n", &mut out, 100);

@@ -19,15 +19,13 @@ pub fn run(
             ("v1.nano", &apps::package("calculator", Some("1.0.0"))?.1),
             ("v2.nano", &apps::package("calculator", Some("1.1.0"))?.1),
             ("bad.nano", b"not a package"),
+            ("explorer.nano", &apps::package("explorer", None)?.1),
+            ("note.txt", b"hello"),
         ],
     )?;
-    let session = |orders: &[&str], wanted: &[&str]| {
-        let typed: Vec<(&str, &str)> = orders
-            .iter()
-            .chain(&["exit"])
-            .map(|&order| (PROMPT, order))
-            .collect();
-        let run = boot(&disk, &typed)?;
+    // Cada orden, con el indicador que la pide.
+    let talk = |typed: &[(&str, &str)], wanted: &[&str]| {
+        let run = boot(&disk, typed)?;
         expect(&run, QEMU_SUCCESS, &["NANO READY"]).map_err(|e| format!("{name}: {e}"))?;
         // En orden: cada marca, después de la anterior.
         let mut rest = run.serial.replace('\r', "");
@@ -39,6 +37,35 @@ pub fn run(
         }
         Ok::<(), String>(())
     };
+    let session = |orders: &[&str], wanted: &[&str]| {
+        let typed: Vec<(&str, &str)> = orders
+            .iter()
+            .chain(&["exit"])
+            .map(|&order| (PROMPT, order))
+            .collect();
+        talk(&typed, wanted)
+    };
+    talk(
+        &[
+            (PROMPT, "nano install /0/explorer.nano"),
+            (PROMPT, "nano run nano.explorer /0"),
+            (PROMPT, "nano run nano.explorer"),
+            ("explorer /> ", "cd 0"),
+            ("explorer /0> ", "info note.txt"),
+            ("explorer /0> ", "info none"),
+            ("explorer /0> ", "exit"),
+            (PROMPT, "exit"),
+        ],
+        &[
+            "nano.explorer 1.0.0: installed",
+            "note.txt  5\n",
+            "nano.explorer: exit code 0",
+            "/0/note.txt: file, 5 bytes",
+            "/0/none: no such file or directory",
+            "nano.explorer: exit code 0",
+        ],
+    )?;
+    println!("ok {name}::app-reads-files-and-input");
     session(
         &[
             "nano install /0/bad.nano",

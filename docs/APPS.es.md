@@ -47,13 +47,7 @@ Una ruta con `/` ejecuta ese archivo.
 
 ## Crear una aplicación
 
-Copia `sdk/examples/hello`, cambia el nombre y añádela al workspace. Necesita:
-
-- `nano-sdk` como única dependencia.
-- El `build.rs` del ejemplo, que enlaza con el guion del SDK.
-- `#![no_std]`, `#![no_main]` y `nano_sdk::entry!(main)` con `fn main() -> u64`.
-
-El SDK ofrece `print!`, `println!`, `args`, `exit` y `yield_now`.
+Con `nano new`: la guía, el manifiesto y la API están en [SDK](SDK.es.md).
 
 ## Formato del ejecutable
 
@@ -72,14 +66,16 @@ El contrato está en `nano-abi`: números de llamada y registros, sin tipos de R
 
 | | número | argumentos |
 | --- | --- | --- |
-| x86-64 (`int 0x30`) | `rax` | `rdi`, `rsi` |
-| ARM64 (`svc #0`) | `x8` | `x0`, `x1` |
-| RISC-V (`ecall`) | `a7` | `a0`, `a1` |
+| x86-64 (`int 0x30`) | `rax` | `rdi`, `rsi`, `rdx` |
+| ARM64 (`svc #0`) | `x8` | `x0`, `x1`, `x2` |
+| RISC-V (`ecall`) | `a7` | `a0`, `a1`, `a2` |
 
-Una aplicación solo puede llamar a `VERSION`, `EXIT`, `YIELD`, `WRITE` y `ARGS`.
-El resto devuelve `DENIED`. Los errores son los valores más altos de `u64`.
+Una aplicación solo puede llamar a `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` y,
+desde la ABI 2, `READ_LINE`, `STAT` y `LIST` (las dos últimas, con
+`files.read`). El resto devuelve `DENIED`. Los errores son los valores más altos
+de `u64`.
 
-Cada ejecutable anota `APP_ABI` (hoy 1). El sistema acepta de `APP_ABI_MIN` a
+Cada ejecutable anota `APP_ABI` (hoy 2). El sistema acepta de `APP_ABI_MIN` a
 `APP_ABI`: añadir llamadas sube la segunda; un cambio incompatible, también la
 primera. Una versión fuera del rango se rechaza antes de cargar.
 
@@ -88,21 +84,21 @@ primera. Una versión fuera del rango se rechaza antes de cargar.
 Cada aplicación corre en modo usuario con su propio espacio de direcciones: un
 fallo o un bucle sin fin la terminan a ella, no al sistema.
 
-Falta: firma de las aplicaciones (se ejecuta cualquiera que esté en el disco),
-usuarios y permisos, límites de disco y ASLR.
+El único permiso es `files.read`, que se concede con declararlo. Falta: firma de
+las aplicaciones (se ejecuta cualquiera que esté en el disco), usuarios, límites
+de disco y ASLR.
 
 ## Limitaciones
 
 - Una aplicación a la vez y en primer plano; no hay `Ctrl+C`.
 - Se la mata si gasta cerca de un segundo de CPU seguido.
 - En la ventana del escritorio la salida aparece al terminar y se corta a 1 KiB.
-- Sin entrada de teclado, archivos, `alloc`, procesos ni IPC.
+- La entrada por líneas solo llega desde la consola, no desde el escritorio.
+- Sin leer ni escribir archivos, `alloc`, procesos ni IPC.
 
 ## Siguientes fases
 
-1. Entrada de usuario y archivos.
+1. Leer y escribir archivos.
 2. Memoria (`alloc`), procesos e IPC.
-3. Paquete `.nano`: ejecutable, recursos y manifiesto (identificador, versión,
-   arquitectura, ABI y módulos que necesita), firmado como los paquetes actuales,
-   con instalar y desinstalar.
-4. Ventanas, gráficos, audio y red. CLI `nano new | build | package | run`.
+3. Firma de los paquetes `.nano`.
+4. Ventanas, gráficos, audio y red.

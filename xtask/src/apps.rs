@@ -80,63 +80,11 @@ fn default_disk() -> PathBuf {
     root().join("build").join("apps.img")
 }
 
-const TARGETS: [(&str, &str); 3] = [
-    ("x86_64", "x86_64-unknown-none"),
-    ("arm64", "aarch64-unknown-none-softfloat"),
-    ("riscv64", "riscv64imac-unknown-none-elf"),
-];
-
-/// Compila `sdk/examples/<name>` para las tres arquitecturas y compone
-/// `build/<id>_<versión>.nano` con su `app.txt`. Los ficheros de `res/`, si
-/// los hay, van como recursos.
+/// Compila `sdk/examples/<name>` y lo empaqueta, como `nano package`.
 pub fn package(name: &str, version: Option<&str>) -> Result<(String, Vec<u8>), String> {
     let folder = root().join("sdk").join("examples").join(name);
-    let manifest = folder.join("app.txt");
-    let text = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let field = |key: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .map(str::trim)
-    };
-    let id = field("id")
-        .filter(|id| apkg::valid_id(id))
-        .ok_or("app.txt: id")?;
-    let version = version
-        .or_else(|| field("version"))
-        .ok_or("app.txt: version")?;
-    apkg::parse_version(version).ok_or("la versión es x.y.z")?;
-    let mut programs = Vec::new();
-    for (arch, target) in TARGETS {
-        crate::cargo(&[
-            "build",
-            "--quiet",
-            "--release",
-            "-p",
-            name,
-            "--target",
-            target,
-        ])?;
-        let binary = root()
-            .join("target")
-            .join(target)
-            .join("release")
-            .join(name);
-        let data = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
-        programs.push((arch, data));
-    }
-    let mut resources = Vec::new();
-    for entry in fs::read_dir(folder.join("res")).into_iter().flatten() {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let data = fs::read(entry.path()).map_err(|e| e.to_string())?;
-        resources.push((entry.file_name().to_string_lossy().into_owned(), data));
-    }
-    resources.sort();
-    let programs: Vec<(&str, &[u8])> = programs.iter().map(|(a, d)| (*a, &d[..])).collect();
-    let resources: Vec<(&str, &[u8])> = resources.iter().map(|(n, d)| (&n[..], &d[..])).collect();
-    let requires = field("requires").unwrap_or_default();
-    let package = apkg::build(id, version, requires, &programs, &resources);
-    apkg::parse(&package).map_err(|e| e.to_string())?;
-    Ok((format!("{id}_{version}.nano"), package))
+    nano_cli::build(&folder, None)?;
+    nano_cli::package(&folder, None, version)
 }
 
 fn pack(name: &str, version: Option<&str>) -> Result<(), String> {

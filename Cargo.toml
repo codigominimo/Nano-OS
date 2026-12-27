@@ -2,9 +2,12 @@
 resolver = "3"
 members = [
     "crates/nano-abi",
+    "crates/nano-pkg",
+    "tools/nano-cli",
     "sdk/nano-sdk",
     "sdk/examples/hello",
     "sdk/examples/calculator",
+    "sdk/examples/explorer",
     "crates/nano-kernel",
     "crates/nano-boot",
     "crates/nano-user",
@@ -29,7 +32,7 @@ members = [
     "xtask",
 ]
 # nano-boot y nano-user solo se construyen mediante `cargo xtask` (rust-lld).
-default-members = ["crates/nano-kernel", "crates/nano-gui", "crates/nano-ai", "xtask"]
+default-members = ["crates/nano-pkg", "tools/nano-cli", "crates/nano-kernel", "crates/nano-gui", "crates/nano-ai", "xtask"]
 
 [workspace.package]
 version = "0.2.0"

@@ -524,6 +524,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "explorer"
+version = "0.1.0"
+dependencies = [
+ "nano-sdk",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -747,6 +754,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano-cli"
+version = "0.2.0"
+dependencies = [
+ "nano-abi",
+ "nano-pkg",
+]
+
+[[package]]
 name = "nano-driver"
 version = "0.2.0"
 dependencies = [
@@ -868,6 +883,7 @@ dependencies = [
  "embedded-io",
  "embedded-tls",
  "nano-abi",
+ "nano-pkg",
  "p256 0.13.2",
  "rand_core 0.6.4",
  "sha2 0.10.9",
@@ -876,6 +892,14 @@ dependencies = [
 [[package]]
 name = "nano-loader"
 version = "0.2.0"
+
+[[package]]
+name = "nano-pkg"
+version = "0.2.0"
+dependencies = [
+ "nano-abi",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "nano-sdk"
@@ -1575,6 +1599,7 @@ dependencies = [
  "ed25519-dalek",
  "nano-abi",
  "nano-ai",
+ "nano-cli",
  "nano-driver",
  "nano-gui",
  "nano-kernel",
