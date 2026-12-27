@@ -34,6 +34,7 @@ pub mod module;
 pub mod net;
 pub mod net_client;
 pub mod netcfg;
+pub mod ntfs;
 pub mod package;
 pub mod paging39;
 pub mod paging_x86_64;

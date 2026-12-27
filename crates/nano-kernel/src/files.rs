@@ -2,7 +2,7 @@
 //! los volúmenes FAT32 de todos los discos, numerados: `/0`, `/1`…
 
 use crate::install::Disk;
-use crate::{exfat, ext4, fat32};
+use crate::{exfat, ext4, fat32, ntfs};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
@@ -27,6 +27,7 @@ enum Error {
     Full,
     IsDirectory,
     ReadOnly,
+    Unsupported,
 }
 
 impl From<fat32::Error> for Error {
@@ -56,6 +57,20 @@ impl From<ext4::Error> for Error {
     }
 }
 
+impl From<ntfs::Error> for Error {
+    fn from(error: ntfs::Error) -> Self {
+        match error {
+            ntfs::Error::Disk => Error::Disk,
+            ntfs::Error::Corrupt => Error::Corrupt,
+            ntfs::Error::NotFound => Error::NotFound,
+            ntfs::Error::Full => Error::Full,
+            ntfs::Error::IsDirectory => Error::IsDirectory,
+            ntfs::Error::ReadOnly => Error::ReadOnly,
+            ntfs::Error::Unsupported => Error::Unsupported,
+        }
+    }
+}
+
 impl From<exfat::Error> for Error {
     fn from(error: exfat::Error) -> Self {
         match error {
@@ -76,6 +91,7 @@ enum Volume {
     Fat(fat32::Volume),
     Ext(ext4::Volume),
     Exfat(exfat::Volume),
+    Ntfs(ntfs::Volume),
 }
 
 struct Entry {
@@ -90,6 +106,7 @@ impl Volume {
             Volume::Fat(_) => "FAT32",
             Volume::Ext(v) => v.kind(),
             Volume::Exfat(_) => "exFAT",
+            Volume::Ntfs(_) => "NTFS",
         }
     }
 
@@ -98,6 +115,7 @@ impl Volume {
             Volume::Fat(v) => v.bytes(),
             Volume::Ext(v) => v.bytes(),
             Volume::Exfat(v) => v.bytes(),
+            Volume::Ntfs(v) => v.bytes(),
         }
     }
 
@@ -133,6 +151,16 @@ impl Volume {
                     })
                     .collect()
             }
+            Volume::Ntfs(v) => {
+                let entries = v.list(disk, path)?.into_iter();
+                entries
+                    .map(|e| Entry {
+                        name: e.name,
+                        directory: e.directory,
+                        size: e.size,
+                    })
+                    .collect()
+            }
         })
     }
 
@@ -149,6 +177,7 @@ impl Volume {
             }
             Volume::Ext(v) => v.read(disk, path, limit)?,
             Volume::Exfat(v) => v.read(disk, path, limit)?,
+            Volume::Ntfs(v) => v.read(disk, path, limit)?,
         })
     }
 
@@ -157,6 +186,7 @@ impl Volume {
             Volume::Fat(v) => Ok(v.write(disk, path, data)?),
             Volume::Ext(v) => Ok(v.write(disk, path, data)?),
             Volume::Exfat(v) => Ok(v.write(disk, path, data)?),
+            Volume::Ntfs(v) => Ok(v.write(disk, path, data)?),
         }
     }
 
@@ -165,13 +195,14 @@ impl Volume {
             Volume::Fat(v) => Ok(v.remove(disk, path)?),
             Volume::Ext(v) => Ok(v.remove(disk, path)?),
             Volume::Exfat(v) => Ok(v.remove(disk, path)?),
+            Volume::Ntfs(v) => Ok(v.remove(disk, path)?),
         }
     }
 
     /// Si dos rutas son el mismo archivo: FAT no distingue mayúsculas.
     fn same(&self, a: &str, b: &str) -> bool {
         match self {
-            Volume::Fat(_) | Volume::Exfat(_) => a.eq_ignore_ascii_case(b),
+            Volume::Fat(_) | Volume::Exfat(_) | Volume::Ntfs(_) => a.eq_ignore_ascii_case(b),
             Volume::Ext(_) => a == b,
         }
     }
@@ -260,6 +291,7 @@ fn explain(failure: Failure) -> &'static str {
             Error::Full => tr!("no space left", "no queda espacio"),
             Error::IsDirectory => tr!("is a directory", "es un directorio"),
             Error::ReadOnly => tr!("read-only file system", "sistema de solo lectura"),
+            Error::Unsupported => tr!("not supported yet", "aún no se admite"),
         },
     }
 }
@@ -292,6 +324,7 @@ impl Files {
                 let volume = fat32::open(disk, start)
                     .map(Volume::Fat)
                     .or_else(|| exfat::open(disk, start).map(Volume::Exfat))
+                    .or_else(|| ntfs::open(disk, start).map(Volume::Ntfs))
                     .or_else(|| ext4::open(disk, start).map(Volume::Ext));
                 found.extend(volume.map(|volume| (index, volume)));
             }
