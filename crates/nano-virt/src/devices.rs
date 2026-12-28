@@ -89,6 +89,8 @@ pub struct Platform<'a, 'b> {
     pub root: u64,
     pub disks: Vec<Block>,
     khz: u64,
+    /// El dispositivo que se está ofreciendo a un controlador.
+    pub grant: Option<nano_kernel::device::Grant>,
 }
 
 impl ConfigSpace for Platform<'_, '_> {
@@ -216,6 +218,7 @@ pub fn start(
         root,
         disks: Vec::new(),
         khz,
+        grant: None,
     };
     let mut link = None;
     let mut others = Vec::new();

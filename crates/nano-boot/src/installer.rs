@@ -286,6 +286,7 @@ impl Installer<'_> {
             paging: self.paging,
             regions: self.regions,
             tsc_khz: self.tsc_khz,
+            grant: None,
         };
         self.loader
             .load_bundle(&mut platform, &bundle, self.devices);

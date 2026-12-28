@@ -127,19 +127,49 @@ extern "C" fn config_write(
         interface: 0,
     };
     // SAFETY: como en `config_read`.
-    unsafe { platform(context) }.config_write(target, offset, value);
+    let platform = unsafe { platform(context) };
+    let grant = platform.grant.as_ref();
+    if grant.is_some_and(|g| g.owns(bus, device, function)) {
+        platform.config_write(target, offset, value);
+    } else {
+        println!("NANO driver.denied config {bus:02x}:{device:02x}.{function}");
+    }
 }
 
 extern "C" fn map_mmio(context: *mut c_void, address: u64, length: u64) -> bool {
     // SAFETY: como en `config_read`.
-    unsafe { platform(context) }
-        .map_mmio(address, length)
-        .is_ok()
+    let platform = unsafe { platform(context) };
+    let Some(mut grant) = platform.grant.take() else {
+        return false;
+    };
+    if grant.windows.is_none() {
+        let device = grant.device;
+        let write = |config: &mut Platform, offset, value| {
+            config.config_write(device, offset, value);
+        };
+        grant.windows = Some(pci::windows(platform, write, device));
+    }
+    let allowed = grant.allowed(address, length);
+    platform.grant = Some(grant);
+    match allowed {
+        Some(length) => platform.map_mmio(address, length).is_ok(),
+        None => {
+            println!("NANO driver.denied mmio {address:#x}");
+            false
+        }
+    }
 }
 
 extern "C" fn page(context: *mut c_void) -> u64 {
     // SAFETY: como en `config_read`.
-    unsafe { platform(context) }.page().unwrap_or(0)
+    let platform = unsafe { platform(context) };
+    let Some(page) = platform.page() else {
+        return 0;
+    };
+    if let Some(grant) = platform.grant.as_mut() {
+        grant.pages += 1;
+    }
+    page
 }
 
 extern "C" fn disk(context: *mut c_void, block: *const Block) {
@@ -246,8 +276,13 @@ fn run(
             watchdog,
             usb_bulk,
         };
+        platform.grant = Some(nano_kernel::device::Grant::new(device));
         // SAFETY: punteros válidos durante la llamada.
-        match unsafe { entry(&host, &found) } {
+        let result = unsafe { entry(&host, &found) };
+        if let Some(grant) = platform.grant.take() {
+            nano_kernel::device::dma(device, grant.pages);
+        }
+        match result {
             OK => {
                 nano_kernel::device::claimed(device, name);
                 active += 1;

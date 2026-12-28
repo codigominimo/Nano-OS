@@ -9,6 +9,7 @@ use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 static DEVICES: Ring = Ring::new();
 static CLAIMS: Ring = Ring::new();
 static RESOURCES: Ring = Ring::new();
+static DMA: Ring = Ring::new();
 
 /// Puesto en el bus: `bb:dd.f`.
 fn place(d: pci::Device) -> String {
@@ -35,10 +36,63 @@ pub fn claimed(d: pci::Device, driver: &str) {
     CLAIMS.store(&format!("{} {driver}\n", place(d)));
 }
 
+/// Lo que un controlador puede tocar mientras arranca un dispositivo: su
+/// configuración y sus ventanas de memoria. También cuenta su memoria DMA.
+pub struct Grant {
+    pub device: pci::Device,
+    /// Se miden la primera vez que pide una: medir desactiva un momento el
+    /// dispositivo y no se hace con los que no son suyos.
+    pub windows: Option<Vec<(u64, u64)>>,
+    pub pages: u32,
+}
+
+impl Grant {
+    pub fn new(device: pci::Device) -> Self {
+        Self {
+            device,
+            windows: None,
+            pages: 0,
+        }
+    }
+
+    pub fn owns(&self, bus: u8, device: u8, function: u8) -> bool {
+        (bus, device, function) == (self.device.bus, self.device.device, self.device.function)
+    }
+
+    /// Cuánto mapear de `length` bytes en `address`: hasta donde acaba la
+    /// ventana. `None` si no empieza en ninguna.
+    pub fn allowed(&self, address: u64, length: u64) -> Option<u64> {
+        self.windows
+            .iter()
+            .flatten()
+            .find(|&&(base, size)| address >= base && address - base < size)
+            .map(|&(base, size)| length.min(size - (address - base)))
+    }
+}
+
+/// `driver` pidió `pages` marcos para que `d` lea y escriba.
+pub fn dma(d: pci::Device, pages: u32) {
+    if pages > 0 {
+        DMA.store(&format!("{} dma={}KiB\n", place(d), pages * 4));
+    }
+}
+
 /// La salida de `lshw`; con `verbose`, también dónde está cada uno.
 pub fn list(verbose: bool) -> String {
     let resources = if verbose {
-        RESOURCES.text()
+        let dma = DMA.text();
+        let dma: BTreeMap<&str, &str> = dma.lines().filter_map(|l| l.split_once(' ')).collect();
+        RESOURCES
+            .text()
+            .lines()
+            .map(|line| {
+                let memory = line.split(' ').next().and_then(|at| dma.get(at));
+                match memory {
+                    Some(memory) => format!("{} {memory}\n", line.trim_end()),
+                    None => format!("{line}\n"),
+                }
+            })
+            .collect()
     } else {
         String::new()
     };
@@ -107,6 +161,28 @@ fn render(devices: &str, claims: &str, resources: &str, log: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_driver_stays_inside_its_device() {
+        let device = pci::Device {
+            bus: 0,
+            device: 3,
+            function: 0,
+            vendor: 1,
+            id: 2,
+            class: 0,
+            subclass: 0,
+            interface: 0,
+        };
+        let mut grant = Grant::new(device);
+        assert_eq!(grant.allowed(0x1000, 4), None);
+        grant.windows = Some(alloc::vec![(0x1000, 0x1000)]);
+        assert_eq!(grant.allowed(0x1000, 0x1100), Some(0x1000));
+        assert_eq!(grant.allowed(0x1FFC, 4), Some(4));
+        assert_eq!(grant.allowed(0x2000, 4), None);
+        assert_eq!(grant.allowed(0xFFF, 4), None);
+        assert!(grant.owns(0, 3, 0) && !grant.owns(0, 4, 0));
+    }
 
     #[test]
     fn lists_drivers_and_what_has_none() {

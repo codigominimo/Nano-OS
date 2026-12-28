@@ -1,7 +1,7 @@
 //! Enumeración PCI. El acceso al espacio de configuración lo aporta la
 //! plataforma, así que la lógica se prueba en el host.
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 
 pub trait ConfigSpace {
     /// Registro de 32 bits en `offset` (múltiplo de 4).
@@ -104,6 +104,52 @@ pub fn resources(config: &mut impl ConfigSpace, device: Device) -> String {
     out.trim_start().into()
 }
 
+/// Las ventanas de memoria de `device` (dirección y bytes). Para medirlas hay
+/// que escribir en las BAR con la memoria desactivada; luego se dejan como
+/// estaban.
+pub fn windows<C: ConfigSpace>(
+    config: &mut C,
+    mut write: impl FnMut(&mut C, u8, u32),
+    device: Device,
+) -> Vec<(u64, u64)> {
+    let read = |config: &mut C, at| config.read(device.bus, device.device, device.function, at);
+    let mut found = Vec::new();
+    // Los puentes no se tocan: detrás de ellos hay otros dispositivos.
+    if (read(config, 0x0C) >> 16) & 0x7F != 0 {
+        return found;
+    }
+    let command = read(config, 4) & 0xFFFF;
+    write(config, 4, command & !0b10);
+    let mut index = 0;
+    while index < 6 {
+        let offset = 0x10 + index * 4;
+        index += 1;
+        let low = read(config, offset);
+        if low & 1 != 0 {
+            continue;
+        }
+        let wide = low & 0b110 == 0b100 && index < 6;
+        write(config, offset, u32::MAX);
+        let mut mask = u64::from(read(config, offset) & !0xF) | 0xFFFF_FFFF_0000_0000;
+        write(config, offset, low);
+        let mut address = u64::from(low & !0xF);
+        if wide {
+            index += 1;
+            let high = read(config, offset + 4);
+            write(config, offset + 4, u32::MAX);
+            mask = (u64::from(read(config, offset + 4)) << 32) | (mask & 0xFFFF_FFFF);
+            write(config, offset + 4, high);
+            address |= u64::from(high) << 32;
+        }
+        let size = (!mask).wrapping_add(1);
+        if address != 0 && mask & 0xFFFF_FFFF != 0 && size != 0 {
+            found.push((address, size));
+        }
+    }
+    write(config, 4, command);
+    found
+}
+
 /// Asigna direcciones a las BAR de memoria de `device`, para máquinas sin
 /// firmware que lo haga. Deja la memoria del dispositivo sin activar; `false`
 /// si no caben antes de `end`.
@@ -159,6 +205,47 @@ pub fn assign_bars<C: ConfigSpace>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measures_the_windows_and_leaves_them_as_they_were() {
+        /// Una BAR de 64 bits de 16 KiB y otra de 32 bits de 256 bytes.
+        struct Sized([u32; 16]);
+        impl ConfigSpace for Sized {
+            fn read(&mut self, _: u8, _: u8, _: u8, offset: u8) -> u32 {
+                self.0[usize::from(offset / 4)]
+            }
+        }
+        let mut registers = Sized([0; 16]);
+        registers.0[1] = 0b110;
+        registers.0[4] = 0xFEBF_0004;
+        registers.0[6] = 0xC000_0000;
+        let before = registers.0;
+        let device = Device {
+            bus: 0,
+            device: 1,
+            function: 0,
+            vendor: 1,
+            id: 2,
+            class: 0,
+            subclass: 0,
+            interface: 0,
+        };
+        let write = |config: &mut Sized, offset: u8, value: u32| {
+            let index = usize::from(offset / 4);
+            config.0[index] = match (offset, value) {
+                (0x10, u32::MAX) => !0x3FFF | 0b100,
+                (0x14, u32::MAX) => u32::MAX,
+                (0x18, u32::MAX) => !0xFF,
+                (0x1C..=0x24, u32::MAX) => 0,
+                _ => value,
+            };
+        };
+        assert_eq!(
+            windows(&mut registers, write, device),
+            [(0xFEBF_0000, 0x4000), (0xC000_0000, 0x100)]
+        );
+        assert_eq!(registers.0, before);
+    }
 
     #[test]
     fn reads_where_a_device_is() {

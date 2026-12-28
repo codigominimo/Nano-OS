@@ -32,6 +32,8 @@ pub struct Platform<'a> {
     pub paging: &'a mut Paging,
     pub regions: &'static [MemoryRegion],
     pub tsc_khz: u64,
+    /// El dispositivo que se está ofreciendo a un controlador cargable.
+    pub grant: Option<nano_kernel::device::Grant>,
 }
 
 impl Platform<'_> {

@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::fmt::Write;
 use nano_driver::{Block, Entry, Host, NOT_MINE, OK, PciDevice, VERSION, Watchdog};
+use nano_kernel::device::Grant;
 use nano_kernel::install::{Disk, DiskError};
 use nano_kernel::memory::PAGE_SIZE;
 use nano_kernel::package::Package;
@@ -82,30 +83,57 @@ extern "C" fn config_read(_: *mut c_void, bus: u8, device: u8, function: u8, off
 }
 
 extern "C" fn config_write(
-    _: *mut c_void,
+    context: *mut c_void,
     bus: u8,
     device: u8,
     function: u8,
     offset: u8,
     value: u32,
 ) {
-    Ports.write(bus, device, function, offset, value);
+    // SAFETY: como en `map_mmio`.
+    let grant = unsafe { platform(context) }.grant.as_ref();
+    if grant.is_some_and(|g| g.owns(bus, device, function)) {
+        Ports.write(bus, device, function, offset, value);
+    } else {
+        let _ = writeln!(
+            Serial,
+            "NANO driver.denied config {bus:02x}:{device:02x}.{function}"
+        );
+    }
 }
 
 extern "C" fn map_mmio(context: *mut c_void, address: u64, length: u64) -> bool {
     // SAFETY: el kernel solo entrega esta función junto a su `context`.
-    unsafe { platform(context) }
-        .map_mmio(address, length)
-        .is_ok()
+    let platform = unsafe { platform(context) };
+    let Some(grant) = platform.grant.as_mut() else {
+        return false;
+    };
+    if grant.windows.is_none() {
+        let write = |_: &mut Ports, offset, value| {
+            let d = grant.device;
+            Ports.write(d.bus, d.device, d.function, offset, value);
+        };
+        let found = pci::windows(&mut Ports, write, grant.device);
+        grant.windows = Some(found);
+    }
+    let Some(length) = grant.allowed(address, length) else {
+        let _ = writeln!(Serial, "NANO driver.denied mmio {address:#x}");
+        return false;
+    };
+    platform.map_mmio(address, length).is_ok()
 }
 
 extern "C" fn page(context: *mut c_void) -> u64 {
     // SAFETY: como en `map_mmio`.
-    let Some(frame) = unsafe { platform(context) }.frames.alloc() else {
+    let platform = unsafe { platform(context) };
+    let Some(frame) = platform.frames.alloc() else {
         return 0;
     };
     // SAFETY: marco libre recién reservado y mapeado en identidad.
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
+    if let Some(grant) = platform.grant.as_mut() {
+        grant.pages += 1;
+    }
     frame
 }
 
@@ -221,8 +249,13 @@ impl Loader {
                 watchdog,
                 usb_bulk: crate::modules::usb_input::bulk,
             };
+            platform.grant = Some(Grant::new(device));
             // SAFETY: punteros válidos durante la llamada.
-            match unsafe { entry(&host, &found) } {
+            let result = unsafe { entry(&host, &found) };
+            if let Some(grant) = platform.grant.take() {
+                nano_kernel::device::dma(device, grant.pages);
+            }
+            match result {
                 OK => {
                     self.claimed.push(device);
                     nano_kernel::device::claimed(device, package.name);
