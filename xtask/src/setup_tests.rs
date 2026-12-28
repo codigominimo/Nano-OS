@@ -159,6 +159,59 @@ pub fn nics() -> Result<(), String> {
     cards(&medium("nano-setup-test", host(port), None)?)
 }
 
+/// Las interrupciones llegan a los controladores cargados.
+fn device_interrupts(online: &Path) -> Result<(), String> {
+    // Una interrupción llega a un controlador cargado.
+    let disk = blank_disk("disk-irq.img")?;
+    let args = disk_args(&disk, "");
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(NETWORK);
+    extra.extend(["-device", "edu"]);
+    let run = qemu::converse(online, &extra, &answers("server"), true, TIMEOUT)?;
+    contains(
+        &run.serial,
+        &["NANO module.edu=active", "NANO install=ok disk=0"],
+    )
+    .map_err(|e| format!("interrupción, instalar: {e}"))?;
+    // El instalador no atiende interrupciones; el sistema instalado, sí.
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(["-device", "edu"]);
+    let run = qemu::answer(&extra, &[("nano> ", "exit")], TIMEOUT)?;
+    contains(&run.serial, &["NANO module.edu=active", "NANO irq=ok"])
+        .map_err(|e| format!("interrupción: {e}"))?;
+    println!("ok setup::interrupt");
+
+    // Cada clase de disco que avisa: instala en él y arranca de él.
+    for (name, device, wanted) in [
+        ("nvme", "nvme,drive=d0,serial=nano", "device=1b36:0010"),
+        ("ahci", "ide-hd,drive=d0", "device=8086:2922"),
+        ("virtio-blk", "virtio-blk-pci,drive=d0", "device=1af4:10"),
+    ] {
+        let disk = blank_disk("disk-irq-kind.img")?;
+        let drive = format!("file={},format=raw,if=none,id=d0", disk.display());
+        let target = ["-drive", &drive, "-device", device];
+        let extra = [&target[..], &NETWORK[..]].concat();
+        let run = qemu::converse(online, &extra, &answers("server"), true, TIMEOUT)?;
+        contains(&run.serial, &["NANO install=ok disk=0"])
+            .map_err(|e| format!("{name}, instalar: {e}"))?;
+        let run = qemu::answer(&target, &[("nano> ", "exit")], TIMEOUT)?;
+        contains(&run.serial, &[wanted]).map_err(|e| format!("{name}: {e}"))?;
+        println!("ok setup::{name}-interrupts");
+    }
+    Ok(())
+}
+
+/// Solo las interrupciones: `cargo xtask irqs`.
+pub fn irqs() -> Result<(), String> {
+    let port = repo::serve(
+        repo::generate()?,
+        Ipv4Addr::LOCALHOST,
+        0,
+        repo::Log::default(),
+    )?;
+    device_interrupts(&medium("nano-setup-test", host(port), None)?)
+}
+
 pub fn run() -> Result<(), String> {
     let directory = repo::generate()?;
     let log = repo::Log::default();
@@ -449,25 +502,7 @@ pub fn run() -> Result<(), String> {
     console()?;
     cards(&online)?;
 
-    // Una interrupción llega a un controlador cargado.
-    let disk = blank_disk("disk-irq.img")?;
-    let args = disk_args(&disk, "");
-    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    extra.extend(NETWORK);
-    extra.extend(["-device", "edu"]);
-    let run = qemu::converse(&online, &extra, &answers("server"), true, TIMEOUT)?;
-    contains(
-        &run.serial,
-        &["NANO module.edu=active", "NANO install=ok disk=0"],
-    )
-    .map_err(|e| format!("interrupción, instalar: {e}"))?;
-    // El instalador no atiende interrupciones; el sistema instalado, sí.
-    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    extra.extend(["-device", "edu"]);
-    let run = qemu::answer(&extra, &[("nano> ", "exit")], TIMEOUT)?;
-    contains(&run.serial, &["NANO module.edu=active", "NANO irq=ok"])
-        .map_err(|e| format!("interrupción: {e}"))?;
-    println!("ok setup::interrupt");
+    device_interrupts(&online)?;
 
     // La misma tarjeta USB de QEMU, hablando RNDIS.
     let media = Media {

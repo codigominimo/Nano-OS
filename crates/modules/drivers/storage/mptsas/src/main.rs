@@ -7,6 +7,7 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use nano_driver::disk::{Kernel, memory_bar};
 use nano_driver::scsi::{self, Adapter};
+use nano_driver::sleep::{self, Registers, Sleeper};
 use nano_driver::virtio::{Bus, wait_ms};
 use nano_driver::{FAILED, Host, NOT_MINE, PciDevice, VERSION};
 
@@ -49,6 +50,8 @@ const READY: u32 = 1;
 const DOORBELL_DONE: u32 = 1;
 const BUSY: u32 = 1 << 31;
 const EMPTY: u32 = u32::MAX;
+/// Hay respuestas en la cola.
+const REPLY_PENDING: u32 = 1 << 3;
 const REPLY_FRAME: u64 = 128;
 const CONTEXT: u32 = 0x0000_6E61;
 
@@ -57,6 +60,7 @@ const SENSE: u64 = 256;
 const FRAMES: u64 = 1024;
 
 struct Fusion {
+    sleep: Option<Sleeper>,
     base: u64,
     page: u64,
     tsc_khz: u64,
@@ -139,13 +143,13 @@ impl Adapter for Fusion {
         frame[48..52].copy_from_slice(&flags.to_le_bytes());
         frame[52..56].copy_from_slice(&(data as u32).to_le_bytes());
         fence(Ordering::SeqCst);
+        sleep::arm(self.sleep);
         write(self.base + REQUESTS, self.page as u32);
         let mut reply = EMPTY;
-        wait_ms(self.tsc_khz, TIMEOUT_MS, || {
+        sleep::until(self.sleep, self.tsc_khz, TIMEOUT_MS, || {
             reply = read(self.base + REPLIES);
             reply != EMPTY
-        })
-        .ok()?;
+        })?;
         fence(Ordering::SeqCst);
         if reply & BUSY != 0 {
             // Error: la respuesta completa está en un marco, que se devuelve.
@@ -156,7 +160,8 @@ impl Adapter for Fusion {
     }
 }
 
-fn open(kernel: &mut Kernel, device: PciDevice) -> Option<Fusion> {
+fn open(host: &Host, device: PciDevice) -> Option<Fusion> {
+    let kernel = &mut Kernel(host);
     // La BAR 0 son puertos.
     let base = memory_bar(kernel, device.pci(), 1)?;
     kernel.map_mmio(base, 0x1000).ok()?;
@@ -165,7 +170,8 @@ fn open(kernel: &mut Kernel, device: PciDevice) -> Option<Fusion> {
     if page >> 32 != 0 {
         return None;
     }
-    let adapter = Fusion {
+    let mut adapter = Fusion {
+        sleep: None,
         base,
         page,
         tsc_khz,
@@ -189,6 +195,15 @@ fn open(kernel: &mut Kernel, device: PciDevice) -> Option<Fusion> {
     for index in 0..4 {
         write(base + REPLIES, (page + FRAMES + index * REPLY_FRAME) as u32);
     }
+    // Después del saludo, que se hace sondeando.
+    let registers = Registers {
+        status: base + INTERRUPTS,
+        pending: REPLY_PENDING,
+        enable: base + MASK,
+        on: !REPLY_PENDING,
+        off: u32::MAX,
+    };
+    adapter.sleep = Sleeper::new(host, kernel, registers);
     Some(adapter)
 }
 
@@ -204,7 +219,7 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     if !(device.vendor == 0x1000 && matches!(device.id, 0x0054 | 0x0056 | 0x0058)) {
         return NOT_MINE;
     }
-    match open(&mut Kernel(host), device) {
+    match open(host, device) {
         Some(adapter) => scsi::attach(host, adapter),
         None => FAILED,
     }

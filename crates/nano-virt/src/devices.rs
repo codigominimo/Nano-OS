@@ -162,6 +162,9 @@ fn network(
     device: pci::Device,
 ) -> Result<(virtio_net::Card, Option<Config>), &'static str> {
     let mut card = virtio_net::open(platform, device)?;
+    card.interrupts(platform, device, |platform, state, handler| {
+        crate::repo::attach(platform, device, state, handler)
+    });
     let [a, b, c, d, e, f] = card.mac();
     println!("NANO module.virtio-net=active mac={a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
     let khz = platform.tsc_khz().max(1);
@@ -324,7 +327,15 @@ pub fn start(
                 let _ = crate::Serial.write_str(text);
             });
             match nano_driver::xhci::start(&mut platform, device) {
-                Ok(()) => nano_kernel::device::claimed(device, "usb-input"),
+                Ok(()) => {
+                    if let Some(state) = nano_driver::virtio::Bus::page(&mut platform) {
+                        let register = |state, handler| {
+                            crate::repo::attach(&mut platform, device, state, handler)
+                        };
+                        nano_driver::xhci::interrupts(state, register, arch::wait);
+                    }
+                    nano_kernel::device::claimed(device, "usb-input")
+                }
                 Err(reason) => println!("NANO module.usb-input=failed {reason}"),
             }
         } else {

@@ -2,6 +2,7 @@
 //! x86-64 y los kernels que lo enlazan.
 
 use crate::disk::{SECTOR, Sectors};
+use crate::irq::Handler;
 use crate::virtio::{Bus, Part, SPACE, Transport};
 use nano_kernel::pci;
 
@@ -23,6 +24,17 @@ pub fn matches(device: pci::Device) -> bool {
 }
 
 impl BlockDisk {
+    /// Ver [`Transport::interrupts`].
+    pub fn interrupts<B: Bus>(
+        &mut self,
+        platform: &mut B,
+        device: pci::Device,
+        register: impl FnOnce(&mut B, u64, Handler) -> bool,
+        sleep: extern "C" fn(),
+    ) {
+        self.transport.interrupts(platform, device, register, sleep);
+    }
+
     pub fn open(platform: &mut impl Bus, device: pci::Device) -> Result<Self, &'static str> {
         let transport = Transport::open(platform, device)?;
         let sectors = transport.config_u64().ok_or("no declared capacity")?;

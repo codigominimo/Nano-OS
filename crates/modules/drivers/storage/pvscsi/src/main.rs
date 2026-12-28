@@ -6,7 +6,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use nano_driver::disk::{Kernel, memory_bar};
 use nano_driver::scsi::{self, Adapter};
-use nano_driver::virtio::{Bus, wait_ms};
+use nano_driver::sleep::{self, Registers, Sleeper};
+use nano_driver::virtio::Bus;
 use nano_driver::{FAILED, Host, NOT_MINE, PciDevice, VERSION};
 
 #[cfg(target_arch = "x86_64")]
@@ -39,12 +40,17 @@ unsafe fn bytes<'a>(page: u64) -> &'a mut [u8] {
 const COMMAND: u64 = 0x0000;
 const COMMAND_DATA: u64 = 0x0004;
 const KICK: u64 = 0x3014;
+const INTR_STATUS: u64 = 0x100C;
+const INTR_MASK: u64 = 0x2010;
+/// Las dos causas de finalización.
+const COMPLETED: u32 = 3;
 const ADAPTER_RESET: u32 = 1;
 const SETUP_RINGS: u32 = 3;
 const TO_HOST: u32 = 0x08;
 const TO_DEVICE: u32 = 0x10;
 
 struct Pvscsi {
+    sleep: Option<Sleeper>,
     base: u64,
     /// Índices de los anillos.
     state: u64,
@@ -84,9 +90,13 @@ impl Adapter for Pvscsi {
         fence(Ordering::SeqCst);
         write(self.state, produced.wrapping_add(1));
         fence(Ordering::SeqCst);
+        write(self.base + INTR_STATUS, COMPLETED);
+        sleep::arm(self.sleep);
         write(self.base + KICK, 0);
         let done = self.state + 12;
-        wait_ms(self.tsc_khz, TIMEOUT_MS, || read(done) != consumed).ok()?;
+        sleep::until(self.sleep, self.tsc_khz, TIMEOUT_MS, || {
+            read(done) != consumed
+        })?;
         fence(Ordering::SeqCst);
         let entries = 1 << read(self.state + 20);
         let result = self.completions + u64::from(consumed % entries) * 32;
@@ -97,10 +107,12 @@ impl Adapter for Pvscsi {
     }
 }
 
-fn open(kernel: &mut Kernel, device: PciDevice) -> Option<Pvscsi> {
+fn open(host: &Host, device: PciDevice) -> Option<Pvscsi> {
+    let kernel = &mut Kernel(host);
     let base = memory_bar(kernel, device.pci(), 0)?;
     kernel.map_mmio(base, 0x8000).ok()?;
-    let adapter = Pvscsi {
+    let mut adapter = Pvscsi {
+        sleep: None,
         base,
         state: kernel.page()?,
         requests: kernel.page()?,
@@ -129,6 +141,14 @@ fn open(kernel: &mut Kernel, device: PciDevice) -> Option<Pvscsi> {
     for value in setup {
         write(base + COMMAND_DATA, value);
     }
+    let registers = Registers {
+        status: base + INTR_STATUS,
+        pending: COMPLETED,
+        enable: base + INTR_MASK,
+        on: COMPLETED,
+        off: 0,
+    };
+    adapter.sleep = Sleeper::new(host, kernel, registers);
     Some(adapter)
 }
 
@@ -144,7 +164,7 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     if !((device.vendor, device.id) == (0x15AD, 0x07C0)) {
         return NOT_MINE;
     }
-    match open(&mut Kernel(host), device) {
+    match open(host, device) {
         Some(adapter) => scsi::attach(host, adapter),
         None => FAILED,
     }

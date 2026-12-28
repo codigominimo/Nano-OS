@@ -100,6 +100,7 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
         match &table.signature {
             b"APIC" => {
                 let found = acpi::madt(table.data);
+                crate::irq::io_apic(&found);
                 let _ = writeln!(Serial, "NANO hw.cpus={}", found.cpus);
                 let _ = writeln!(Serial, "NANO hw.io_apics={}", found.io_apics);
             }

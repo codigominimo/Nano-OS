@@ -153,6 +153,7 @@ extern "C" fn kernel_main(argument: u64) -> ! {
     let (root, tables) = init_paging(&mut frames, &machine, &image, mmio);
     keypad::start(machine.gpio.zip(machine.keypad));
     println!("NANO paging=ok");
+    arch::interrupts_init(machine.aia);
     println!("NANO mem.page_tables_kib={}", tables * PAGE / 1024);
 
     check_timer(arch::timer_frequency(machine.timebase));

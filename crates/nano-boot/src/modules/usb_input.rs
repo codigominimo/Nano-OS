@@ -49,6 +49,11 @@ impl<'a> Module<Platform<'a>> for Driver {
         });
         for &device in devices {
             nano_driver::xhci::start(platform, device)?;
+            if let Some(state) = nano_driver::virtio::Bus::page(platform) {
+                let register =
+                    |state, handler| crate::irq::attach(platform, device, state, handler);
+                nano_driver::xhci::interrupts(state, register, crate::timer::wait);
+            }
         }
         platform.nics.extend(nano_driver::xhci::cards());
         Ok(())

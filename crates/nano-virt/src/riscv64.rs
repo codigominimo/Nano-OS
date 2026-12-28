@@ -4,7 +4,7 @@
 use crate::{BREAKPOINT_SEEN, Fault, TICKS, Trap};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use nano_driver::irq::Served;
 use nano_kernel::paging39::Arch;
 
@@ -26,7 +26,26 @@ const UART: u64 = 0x1000_0000;
 const TEST_DEVICE: u64 = 0x10_0000;
 /// Goldfish: nanosegundos desde 1970, la parte baja primero.
 const RTC: u64 = 0x10_1000;
-pub const DEVICES: &[u64] = &[UART, TEST_DEVICE, RTC, PLIC, PLIC + 0x2000, PLIC_CONTEXT];
+pub const DEVICES: &[u64] = &[
+    UART,
+    TEST_DEVICE,
+    RTC,
+    PLIC,
+    PLIC + 0x2000,
+    PLIC_CONTEXT,
+    IMSIC,
+    APLIC,
+    APLIC + 0x1000,
+    APLIC + 0x3000,
+];
+
+/// Con AIA: fichero de interrupciones del hart 0 y APLIC del modo S.
+const IMSIC: u64 = 0x2800_0000;
+const APLIC: u64 = 0x0D00_0000;
+/// Hay AIA y no PLIC.
+static AIA: AtomicBool = AtomicBool::new(false);
+/// Las identidades de 1 a 31 son para mensajes; las líneas usan su número.
+static NEXT_MESSAGE: AtomicU32 = AtomicU32::new(1);
 
 /// Controlador de interrupciones; el contexto 1 es el hart 0 en modo S.
 const PLIC: u64 = 0x0C00_0000;
@@ -35,11 +54,59 @@ const PLIC_CONTEXT: u64 = PLIC + 0x20_1000;
 /// La primera de las cuatro líneas INTx de PCIe.
 pub const PCI_IRQ: u32 = 32;
 
+/// Escribe un registro indirecto del IMSIC (`siselect` y `sireg`), añadiendo
+/// los bits de `value`.
+fn imsic_set(register: u64, value: u64) {
+    // SAFETY: CSR de AIA del modo S, presentes si el árbol anuncia IMSIC.
+    unsafe {
+        asm!("csrw 0x150, {}", "csrs 0x151, {}", in(reg) register, in(reg) value);
+    }
+}
+
+/// Elige el controlador de interrupciones según el árbol de dispositivos.
+pub fn interrupts_init(aia: bool) {
+    AIA.store(aia, Ordering::Relaxed);
+    if aia {
+        // Entrega activada; el umbral queda a cero: pasan todas.
+        imsic_set(0x70, 1);
+        // Dominio activado y en modo de mensajes.
+        aplic(0, 1 << 8 | 1 << 2);
+        // SAFETY: admite las interrupciones externas.
+        unsafe { asm!("csrs sie, {}", in(reg) 1_u64 << 9) };
+    }
+}
+
+fn aplic(at: u64, value: u32) {
+    // SAFETY: registro del APLIC, mapeado como dispositivo.
+    unsafe { ((APLIC + at) as *mut u32).write_volatile(value) }
+}
+
+/// Dónde escribir y qué identidad, para un aviso por mensaje.
+pub fn msi() -> Option<(u32, u32)> {
+    if !AIA.load(Ordering::Relaxed) {
+        return None;
+    }
+    let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
+    (id < 32).then_some((IMSIC as u32, id))
+}
+
+pub fn msi_enable(id: u32) {
+    imsic_set(0xC0, 1 << id);
+}
 fn plic(at: u64) -> *mut u32 {
     at as *mut u32
 }
 
 pub fn irq_enable(line: u32) {
+    if AIA.load(Ordering::Relaxed) {
+        let at = u64::from(line - 1) * 4;
+        // Activa a nivel alto, hacia el hart 0 con su número de identidad.
+        aplic(0x0004 + at, 6);
+        aplic(0x3004 + at, line);
+        msi_enable(line);
+        aplic(0x1EDC, line);
+        return;
+    }
     let bank = PLIC_ENABLE + u64::from(line / 32) * 4;
     // SAFETY: registros del PLIC, mapeados como dispositivo.
     unsafe {
@@ -50,8 +117,39 @@ pub fn irq_enable(line: u32) {
     }
 }
 
+/// Lo que haya en el IMSIC: mensajes y líneas del APLIC.
+fn external_aia() {
+    loop {
+        let top: u64;
+        // SAFETY: leer y escribir `stopei` reclama la más prioritaria.
+        unsafe { asm!("csrrw {}, 0x15C, zero", out(reg) top) };
+        let id = (top >> 16) as u32;
+        if id == 0 {
+            return;
+        }
+        let wired = id >= PCI_IRQ;
+        match nano_driver::irq::dispatch(id) {
+            // Una línea sin dueño se calla.
+            Served::Nobody if wired => aplic(0x1FDC, id),
+            Served::Nobody => {}
+            served => {
+                if let Served::First(vendor, device) = served {
+                    crate::println!("NANO irq=ok source={id} device={vendor:04x}:{device:04x}");
+                }
+                // Si la línea sigue alta, que vuelva a avisar.
+                if wired {
+                    aplic(0x1CDC, id);
+                }
+            }
+        }
+    }
+}
+
 /// Atiende la línea que anuncie el PLIC.
 fn external() {
+    if AIA.load(Ordering::Relaxed) {
+        return external_aia();
+    }
     // SAFETY: leer reclama la interrupción.
     let line = unsafe { plic(PLIC_CONTEXT + 4).read_volatile() };
     if line == 0 {
@@ -61,7 +159,9 @@ fn external() {
         // Sin dueño: se le quita la prioridad.
         // SAFETY: como en irq_enable.
         Served::Nobody => unsafe { plic(PLIC + u64::from(line) * 4).write_volatile(0) },
-        Served::First => crate::println!("NANO irq=ok source={line}"),
+        Served::First(vendor, id) => {
+            crate::println!("NANO irq=ok source={line} device={vendor:04x}:{id:04x}")
+        }
         Served::Again => {}
     }
     // SAFETY: escribir la línea la da por atendida.
@@ -433,7 +533,29 @@ fn arm(at: u64) {
     }
 }
 
+/// Se puede esperar a una interrupción: el temporizador acabará despertando.
+static TICKING: AtomicU64 = AtomicU64::new(0);
+
+/// El `wait` de los controladores. Con las interrupciones enmascaradas, como
+/// dentro del kernel, `wfi` despierta igual y se atiende aquí.
+pub extern "C" fn wait() {
+    if TICKING.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    idle();
+    let pending: u64;
+    // SAFETY: lectura de las interrupciones pendientes.
+    unsafe { asm!("csrr {}, sip", out(reg) pending) };
+    if pending & 1 << 9 != 0 {
+        external();
+    }
+    if pending & 1 << 5 != 0 {
+        tick();
+    }
+}
+
 pub fn timer_start(interval: u64) {
+    TICKING.store(1, Ordering::Relaxed);
     INTERVAL.store(interval, Ordering::Relaxed);
     arm(counter() + interval);
     // SAFETY: el vector está cargado; activa la interrupción del temporizador.
@@ -444,6 +566,7 @@ pub fn timer_start(interval: u64) {
 }
 
 pub fn timer_stop() {
+    TICKING.store(0, Ordering::Relaxed);
     // SAFETY: enmascara las interrupciones.
     unsafe { asm!("csrc sstatus, {}", in(reg) 1_u64 << 1) };
 }

@@ -1,6 +1,7 @@
 //! Transporte virtio sobre PCI: negociación y colas. [`Transport`] es el caso
 //! simple (una cola, una petición cada vez); la red maneja sus colas aparte.
 
+use crate::irq::Handler;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use nano_kernel::pci;
@@ -56,6 +57,31 @@ pub fn wait_ms(
     }
     Ok(())
 }
+/// Como [`wait_ms`], pero durmiendo entre miradas si hay `sleep`, que vuelve
+/// con la siguiente interrupción o tic. El plazo es el mismo.
+pub fn sleep_ms(
+    sleep: Option<extern "C" fn()>,
+    tsc_khz: u64,
+    milliseconds: u64,
+    mut ready: impl FnMut() -> bool,
+) -> Result<(), &'static str> {
+    let Some(sleep) = sleep else {
+        return wait_ms(tsc_khz, milliseconds, ready);
+    };
+    let deadline = rdtsc() + tsc_khz * milliseconds;
+    // Acabar puede consumir la respuesta: no se vuelve a preguntar.
+    while !ready() {
+        if rdtsc() > deadline {
+            return Err("the device does not respond");
+        }
+        // Lo que acaba enseguida no llega a dormir.
+        if wait_ms(tsc_khz, 1, &mut ready).is_ok() {
+            break;
+        }
+        sleep();
+    }
+    Ok(())
+}
 // Registros de configuración común (virtio 1.0, 4.1.4.3).
 const DEVICE_FEATURE_SELECT: u64 = 0x00;
 const DEVICE_FEATURE: u64 = 0x04;
@@ -64,6 +90,7 @@ const DRIVER_FEATURE: u64 = 0x0C;
 const STATUS: u64 = 0x14;
 const QUEUE_SELECT: u64 = 0x16;
 const QUEUE_SIZE: u64 = 0x18;
+const QUEUE_VECTOR: u64 = 0x1A;
 const QUEUE_ENABLE: u64 = 0x1C;
 const QUEUE_NOTIFY_OFF: u64 = 0x1E;
 const QUEUE_DESC: u64 = 0x20;
@@ -108,6 +135,15 @@ unsafe fn load_from<T: Copy>(address: u64) -> T {
 unsafe fn store<T>(address: u64, value: T) {
     // SAFETY: garantizado por el llamador.
     unsafe { write_volatile(address as *mut T, value) }
+}
+
+/// Con línea, leer el registro la retira; por mensaje no hay nada que mirar.
+extern "C" fn queue_interrupt(state: u64) -> bool {
+    // SAFETY: `interrupts` preparó el marco y mapeó el registro que nombra.
+    unsafe {
+        let isr = load_from::<u64>(state);
+        isr == 0 || load_from::<u8>(isr) & 1 != 0
+    }
 }
 
 /// Dispositivo negociado, antes y después de `DRIVER_OK`.
@@ -209,6 +245,48 @@ impl Device {
         }
     }
 
+    /// Con MSI-X, la cola `index` avisa por la primera entrada de la tabla.
+    fn queue_vector(&mut self, index: u16) {
+        // SAFETY: registros comunes mapeados en `open`.
+        unsafe {
+            store::<u16>(self.common + QUEUE_SELECT, index);
+            store::<u16>(self.common + QUEUE_VECTOR, 0);
+        }
+    }
+
+    /// Encamina el aviso de la cola `index`. `false` si hay que sondear.
+    pub fn interrupts<B: Bus>(
+        &mut self,
+        platform: &mut B,
+        device: pci::Device,
+        index: u16,
+        register: impl FnOnce(&mut B, u64, Handler) -> bool,
+    ) -> bool {
+        let layout = nano_kernel::virtio::layout(platform, device);
+        let Some(isr) = layout.and_then(|l| l.isr) else {
+            return false;
+        };
+        if platform.map_mmio(isr.address, 1).is_err() {
+            return false;
+        }
+        // El estado es el registro de la línea; se sabe cuál de las dos vías ha
+        // elegido el kernel solo después de registrar.
+        let Some(state) = platform.page() else {
+            return false;
+        };
+        // SAFETY: marco recién reservado.
+        unsafe { store::<u64>(state, isr.address) };
+        if !register(platform, state, queue_interrupt) {
+            return false;
+        }
+        if pci::message_signalled(platform, device) {
+            // SAFETY: el mismo marco. Cero: el aviso es solo nuestro.
+            unsafe { store::<u64>(state, 0) };
+            self.queue_vector(index);
+        }
+        true
+    }
+
     /// A partir de aquí el dispositivo usa las colas.
     pub fn start(&mut self) {
         let status = ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK;
@@ -292,6 +370,7 @@ pub struct Transport {
     device: Device,
     queue: Queue,
     tsc_khz: u64,
+    sleep: Option<extern "C" fn()>,
 }
 
 impl Transport {
@@ -303,11 +382,25 @@ impl Transport {
             device,
             queue,
             tsc_khz: platform.tsc_khz(),
+            sleep: None,
         })
     }
 
     pub fn config_u64(&self) -> Option<u64> {
         self.device.config_u64()
+    }
+
+    /// Espera las peticiones por interrupción, si el kernel puede encaminarla.
+    pub fn interrupts<B: Bus>(
+        &mut self,
+        platform: &mut B,
+        device: pci::Device,
+        register: impl FnOnce(&mut B, u64, Handler) -> bool,
+        sleep: extern "C" fn(),
+    ) {
+        if self.device.interrupts(platform, device, 0, register) {
+            self.sleep = Some(sleep);
+        }
     }
 
     /// Memoria de [`SPACE`] bytes que comparten controlador y dispositivo.
@@ -337,7 +430,7 @@ impl Transport {
         self.queue.publish(0);
         let mut written = None;
         let queue = &mut self.queue;
-        let done = wait(self.tsc_khz, || {
+        let done = sleep_ms(self.sleep, self.tsc_khz, 500, || {
             written = queue.pop();
             written.is_some()
         });

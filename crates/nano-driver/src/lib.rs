@@ -15,6 +15,7 @@ pub mod irq;
 pub mod nic;
 pub mod realtek;
 pub mod scsi;
+pub mod sleep;
 pub mod stops;
 pub mod virtio;
 pub mod virtio_blk;
@@ -27,7 +28,7 @@ pub mod xhci;
 use core::ffi::c_void;
 
 /// Cambia cuando [`Host`], [`PciDevice`] o [`Block`] dejan de ser compatibles.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// `bus` de un [`PciDevice`] que en realidad es un disco USB.
 pub const USB_BUS: u8 = 0xFF;
@@ -80,6 +81,10 @@ pub struct Host {
     /// Registra quién atiende las interrupciones del dispositivo que se le
     /// ofrece; ver [`irq`].
     pub on_interrupt: extern "C" fn(*mut c_void, u64, irq::Handler) -> bool,
+    /// Duerme hasta la siguiente interrupción, como mucho un tic, y la atiende.
+    /// Antes de que el temporizador esté en marcha vuelve enseguida. Se puede
+    /// guardar y llamar después de la entrada.
+    pub wait: extern "C" fn(),
     /// Pide firmware por su nombre; ver [`firmware`].
     pub firmware: unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut usize) -> *const u8,
 }

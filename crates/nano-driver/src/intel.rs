@@ -2,6 +2,7 @@
 //! I21x de los chipsets) y la de colas avanzadas (82576, I210, I350 e I22x).
 
 use crate::card::{self, BUFFER, Registers, Ring};
+use crate::irq::Handler;
 use crate::virtio::Bus;
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci;
@@ -46,7 +47,11 @@ pub const HARDWARE: [(u16, u16); COUNT] = hardware();
 const CTRL: u64 = 0x0000;
 const STATUS: u64 = 0x0008;
 const MDIC: u64 = 0x0020;
+const ICR: u64 = 0x00C0;
+const IMS: u64 = 0x00D0;
 const IMC: u64 = 0x00D8;
+/// Ha llegado una trama.
+const RECEIVED: u32 = 1 << 7;
 const RCTL: u64 = 0x0100;
 const TCTL: u64 = 0x0400;
 const TIPG: u64 = 0x0410;
@@ -79,6 +84,15 @@ pub struct Card {
 }
 
 /// El descriptor de recepción libre para el búfer en `address`.
+impl Card {
+    /// Que avise al recibir: despierta al kernel, que sigue leyendo el anillo.
+    pub fn interrupts(&mut self, register: impl FnOnce(u64, Handler) -> bool) {
+        if register(self.registers.address(ICR), card::read_clears) {
+            self.registers.write32(IMS, RECEIVED);
+        }
+    }
+}
+
 fn empty(address: u64) -> [u32; 4] {
     [address as u32, (address >> 32) as u32, 0, 0]
 }

@@ -40,7 +40,10 @@ impl<'a> Module<Platform<'a>> for Driver {
         devices: &[pci::Device],
     ) -> Result<(), &'static str> {
         for &device in devices {
-            let card = virtio_net::open(platform, device)?;
+            let mut card = virtio_net::open(platform, device)?;
+            card.interrupts(platform, device, |platform, state, handler| {
+                crate::irq::attach(platform, device, state, handler)
+            });
             platform.nics.push(Box::new(card));
         }
         Ok(())

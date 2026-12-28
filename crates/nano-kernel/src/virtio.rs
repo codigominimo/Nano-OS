@@ -17,6 +17,8 @@ pub struct Layout {
     pub common: Window,
     pub notify: Window,
     pub notify_multiplier: u32,
+    /// Estado de la interrupción: leerlo la retira.
+    pub isr: Option<Window>,
     /// Configuración propia del tipo de dispositivo, si la tiene.
     pub device: Option<Window>,
 }
@@ -57,7 +59,7 @@ pub fn layout(config: &mut impl ConfigSpace, d: Device) -> Option<Layout> {
         return None;
     }
     let mut at = read(0x34) as u8 & 0xFC;
-    let (mut common, mut notify, mut device) = (None, None, None);
+    let (mut common, mut notify, mut isr, mut device) = (None, None, None, None);
     // El límite corta las listas circulares.
     for _ in 0..48 {
         // Una capacidad virtio ocupa hasta 20 bytes.
@@ -72,6 +74,7 @@ pub fn layout(config: &mut impl ConfigSpace, d: Device) -> Option<Layout> {
                 let multiplier = config.read(d.bus, d.device, d.function, at + 16);
                 notify = window(config, d, at).map(|w| (w, multiplier));
             }
+            (VENDOR_CAPABILITY, 3) if isr.is_none() => isr = window(config, d, at),
             (VENDOR_CAPABILITY, 4) if device.is_none() => device = window(config, d, at),
             _ => {}
         }
@@ -82,6 +85,7 @@ pub fn layout(config: &mut impl ConfigSpace, d: Device) -> Option<Layout> {
         common: common?,
         notify,
         notify_multiplier,
+        isr,
         device,
     })
 }

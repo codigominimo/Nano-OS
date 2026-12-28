@@ -1,13 +1,15 @@
-//! Controlador NVMe: el primer espacio de nombres, una orden cada vez y sin
-//! interrupciones. Solo admite bloques de 512 bytes.
+//! Controlador NVMe: el primer espacio de nombres y una orden cada vez. Espera
+//! las de datos dormido hasta su interrupción, o girando si no puede tenerla.
+//! Solo admite bloques de 512 bytes.
 #![no_std]
 #![no_main]
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use nano_driver::disk::{self, Kernel, SECTOR, Sectors, memory_bar};
-use nano_driver::virtio::{Bus, wait_ms};
+use nano_driver::virtio::{Bus, sleep_ms, wait_ms};
 use nano_driver::{FAILED, Host, NOT_MINE, OK, PciDevice, VERSION};
+use nano_kernel::pci;
 
 #[cfg(target_arch = "x86_64")]
 #[path = "../../../../../nano-boot/src/intrinsics.rs"]
@@ -22,6 +24,9 @@ const AQA: u64 = 0x24;
 const ASQ: u64 = 0x28;
 const ACQ: u64 = 0x30;
 const DOORBELLS: u64 = 0x1000;
+/// Enmascarar y desenmascarar el vector 0.
+const INTMS: u64 = 0x0C;
+const INTMC: u64 = 0x10;
 
 const ENTRIES: u16 = 8;
 const ADMIN: u64 = 0;
@@ -78,7 +83,13 @@ impl Queue {
 
     /// Envía una orden y espera su resultado. `words` son los dobles palabra 0
     /// (código), 1 (espacio de nombres) y 10 a 12.
-    fn run(&mut self, tsc_khz: u64, words: [u32; 5], data: u64) -> Option<()> {
+    fn run(
+        &mut self,
+        tsc_khz: u64,
+        sleep: Option<Sleep>,
+        words: [u32; 5],
+        data: u64,
+    ) -> Option<()> {
         let [opcode, namespace, d10, d11, d12] = words;
         let mut command = [0_u32; 16];
         command[0] = opcode;
@@ -90,11 +101,23 @@ impl Queue {
         // SAFETY: entrada libre de la cola propia: hay una orden como mucho.
         unsafe { (slot as *mut [u32; 16]).write_volatile(command) };
         self.tail = (self.tail + 1) % ENTRIES;
-        fence(Ordering::SeqCst);
-        write(self.doorbell, u32::from(self.tail));
         let status = self.complete + u64::from(self.head) * 16 + 12;
         let phase = self.phase;
-        wait_ms(tsc_khz, TIMEOUT_MS, || (read(status) >> 16) & 1 == phase).ok()?;
+        if let Some(sleep) = sleep {
+            let expected = sleep.expected as *mut Expected;
+            // SAFETY: marco propio; el manejador no corre a la vez.
+            unsafe {
+                (&raw mut (*expected).status).write_volatile(status);
+                (&raw mut (*expected).phase).write_volatile(phase);
+                if (&raw const (*expected).line).read_volatile() != 0 {
+                    write((*expected).base + INTMC, 1);
+                }
+            }
+        }
+        fence(Ordering::SeqCst);
+        write(self.doorbell, u32::from(self.tail));
+        let done = || (read(status) >> 16) & 1 == phase;
+        sleep_ms(sleep.map(|s| s.wait), tsc_khz, TIMEOUT_MS, done).ok()?;
         fence(Ordering::SeqCst);
         let result = read(status) >> 17;
         self.head = (self.head + 1) % ENTRIES;
@@ -106,7 +129,37 @@ impl Queue {
     }
 }
 
+/// Lo que mira el manejador: está en un marco propio.
+#[repr(C)]
+struct Expected {
+    base: u64,
+    /// Última palabra de la finalización que se espera, y su fase.
+    status: u64,
+    phase: u32,
+    /// Avisa por la línea y no por mensaje, que no admite las máscaras.
+    line: u32,
+}
+
+/// Si la finalización esperada ya está, la línea es nuestra: se enmascara.
+extern "C" fn interrupt(state: u64) -> bool {
+    // SAFETY: marco propio que `open` preparó y vive lo que el sistema.
+    let expected = unsafe { (state as *const Expected).read_volatile() };
+    let done = expected.status != 0 && (read(expected.status) >> 16) & 1 == expected.phase;
+    if done && expected.line != 0 {
+        write(expected.base + INTMS, 1);
+    }
+    done
+}
+
+/// Cómo dormir hasta la interrupción.
+#[derive(Clone, Copy)]
+struct Sleep {
+    expected: u64,
+    wait: extern "C" fn(),
+}
+
 struct Namespace {
+    sleep: Option<Sleep>,
     io: Queue,
     data: u64,
     sectors: u64,
@@ -135,15 +188,17 @@ impl Sectors for Namespace {
             (sector >> 32) as u32,
             blocks,
         ];
-        self.io.run(self.tsc_khz, words, self.data)?;
+        self.io.run(self.tsc_khz, self.sleep, words, self.data)?;
         if write {
-            self.io.run(self.tsc_khz, [FLUSH, NAMESPACE, 0, 0, 0], 0)?;
+            let flush = [FLUSH, NAMESPACE, 0, 0, 0];
+            self.io.run(self.tsc_khz, self.sleep, flush, 0)?;
         }
         Some(())
     }
 }
 
-fn open(kernel: &mut Kernel, base: u64) -> Option<Namespace> {
+fn open(host: &Host, device: pci::Device, base: u64) -> Option<Namespace> {
+    let kernel = &mut Kernel(host);
     let tsc_khz = kernel.tsc_khz();
     kernel.map_mmio(base, DOORBELLS).ok()?;
     let capabilities = u64::from(read(base + CAP)) | u64::from(read(base + CAP + 4)) << 32;
@@ -170,11 +225,29 @@ fn open(kernel: &mut Kernel, base: u64) -> Option<Namespace> {
 
     let id = IO as u32;
     let queue = last << 16 | id;
-    admin.run(tsc_khz, [CREATE_CQ, 0, queue, 1, 0], io.complete)?;
-    admin.run(tsc_khz, [CREATE_SQ, 0, queue, id << 16 | 1, 0], io.submit)?;
+    // Con interrupción si el kernel puede encaminarla; hasta la primera orden
+    // de datos, enmascarada.
+    write(base + INTMS, 1);
+    let expected = kernel.page()?;
+    // SAFETY: marco propio recién reservado.
+    unsafe { (expected as *mut u64).write_volatile(base) };
+    let sleep = (host.on_interrupt)(host.context, expected, interrupt).then_some(Sleep {
+        expected,
+        wait: host.wait,
+    });
+    if sleep.is_some() && !pci::message_signalled(kernel, device) {
+        // SAFETY: el mismo marco; el manejador aún no tiene nada que esperar.
+        unsafe { (&raw mut (*(expected as *mut Expected)).line).write_volatile(1) };
+    }
+    // Bit 1: la cola avisa.
+    let flags = if sleep.is_some() { 3 } else { 1 };
+    let create = [CREATE_CQ, 0, queue, flags, 0];
+    admin.run(tsc_khz, None, create, io.complete)?;
+    let create = [CREATE_SQ, 0, queue, id << 16 | 1, 0];
+    admin.run(tsc_khz, None, create, io.submit)?;
 
     let data = kernel.page()?;
-    admin.run(tsc_khz, [IDENTIFY, NAMESPACE, 0, 0, 0], data)?;
+    admin.run(tsc_khz, None, [IDENTIFY, NAMESPACE, 0, 0, 0], data)?;
     // SAFETY: el controlador acaba de escribir los 4096 bytes del marco propio.
     let identity = unsafe { &*(data as *const [u8; 4096]) };
     let sectors = u64::from_le_bytes(*identity.first_chunk()?);
@@ -183,6 +256,7 @@ fn open(kernel: &mut Kernel, base: u64) -> Option<Namespace> {
         return None;
     }
     Some(Namespace {
+        sleep,
         io,
         data,
         sectors,
@@ -218,7 +292,7 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     let Some(base) = memory_bar(&mut kernel, device.pci(), 0) else {
         return FAILED;
     };
-    match open(&mut kernel, base).and_then(|namespace| disk::add(host, namespace)) {
+    match open(host, device.pci(), base).and_then(|namespace| disk::add(host, namespace)) {
         Some(()) => {
             (host.on_stop)(host.context, base, stop);
             OK

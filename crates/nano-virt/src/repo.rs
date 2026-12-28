@@ -256,6 +256,19 @@ extern "C" fn on_interrupt(
     let Some(device) = platform.grant.as_ref().map(|grant| grant.device) else {
         return false;
     };
+    attach(platform, device, state, handler)
+}
+
+/// Encamina las interrupciones de `device` hacia `handler`.
+pub fn attach(
+    platform: &mut Platform,
+    device: pci::Device,
+    state: u64,
+    handler: nano_driver::irq::Handler,
+) -> bool {
+    if message(platform, device, state, handler) {
+        return true;
+    }
     // La patilla INTx que usa, de la 1 a la 4; 0 es ninguna.
     let pin = platform.read(device.bus, device.device, device.function, 0x3C) >> 8 & 0xFF;
     if pin == 0 {
@@ -263,13 +276,46 @@ extern "C" fn on_interrupt(
     }
     // Las máquinas `virt` reparten las cuatro líneas por ranura y patilla.
     let source = arch::PCI_IRQ + (u32::from(device.device) + pin - 1) % 4;
-    if !nano_driver::irq::register(source, state, handler) {
+    if !nano_driver::irq::register(source, (device.vendor, device.id), state, handler) {
         return false;
     }
     // Bit 10: INTx desactivada.
     let command = platform.read(device.bus, device.device, device.function, 4) & 0xFFFF;
     platform.config_write(device, 4, command & !(1 << 10));
     arch::irq_enable(source);
+    true
+}
+
+/// Aviso por mensaje (MSI o MSI-X), si la máquina tiene quien lo reciba.
+fn message(
+    platform: &mut Platform,
+    device: pci::Device,
+    state: u64,
+    handler: nano_driver::irq::Handler,
+) -> bool {
+    // Solo tiene sentido pedir una línea si el dispositivo sabe mandarla.
+    let msix = pci::msix_table(platform, device);
+    let Some((address, line)) = arch::msi() else {
+        return false;
+    };
+    let write = |platform: &mut Platform, offset, value| {
+        platform.config_write(device, offset, value);
+    };
+    let enabled = pci::enable_msi(platform, write, device, address, line as u16)
+        || msix.is_some_and(|table| {
+            if Bus::map_mmio(platform, table, 16).is_err() {
+                return false;
+            }
+            for (index, value) in [address, 0, line, 0].into_iter().enumerate() {
+                // SAFETY: primera entrada de la tabla, dentro de la ventana PCI.
+                unsafe { ((table + 4 * index as u64) as *mut u32).write_volatile(value) };
+            }
+            pci::enable_msix(platform, write, device)
+        });
+    if !enabled || !nano_driver::irq::register(line, (device.vendor, device.id), state, handler) {
+        return false;
+    }
+    arch::msi_enable(line);
     true
 }
 
@@ -310,6 +356,7 @@ fn run(
             net,
             firmware: nano_driver::firmware::request,
             on_interrupt,
+            wait: arch::wait,
         };
         nano_driver::stops::entering(name);
         platform.grant = Some(nano_kernel::device::Grant::new(device));

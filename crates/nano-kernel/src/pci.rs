@@ -202,6 +202,34 @@ pub fn assign_bars<C: ConfigSpace>(
     true
 }
 
+/// Dónde empieza la capacidad `id` en la configuración de `device`.
+fn capability<C: ConfigSpace>(config: &mut C, device: Device, id: u8) -> Option<u8> {
+    let (bus, slot, function) = (device.bus, device.device, device.function);
+    // Estado, bit 4: hay lista de capacidades.
+    if config.read(bus, slot, function, 4) & 1 << 20 == 0 {
+        return None;
+    }
+    let mut at = config.read(bus, slot, function, 0x34) as u8 & !3;
+    // Una lista con un bucle no lo es para siempre.
+    for _ in 0..48 {
+        if at < 0x40 {
+            break;
+        }
+        let header = config.read(bus, slot, function, at);
+        if header as u8 == id {
+            return Some(at);
+        }
+        at = (header >> 8) as u8 & !3;
+    }
+    None
+}
+
+/// Deja que `device` escriba en memoria: un aviso por mensaje es eso.
+fn master<C: ConfigSpace>(config: &mut C, write: &mut impl FnMut(&mut C, u8, u32), device: Device) {
+    let command = config.read(device.bus, device.device, device.function, 4) & 0xFFFF;
+    write(config, 4, command | 0b110);
+}
+
 /// Hace que `device` avise escribiendo `data` en `address` (MSI). `false` si no
 /// sabe.
 pub fn enable_msi<C: ConfigSpace>(
@@ -211,38 +239,71 @@ pub fn enable_msi<C: ConfigSpace>(
     address: u32,
     data: u16,
 ) -> bool {
-    let (bus, slot, function) = (device.bus, device.device, device.function);
-    let read = |config: &mut C, at| config.read(bus, slot, function, at);
-    // Estado, bit 4: hay lista de capacidades.
-    if read(config, 4) & 1 << 20 == 0 {
+    let Some(at) = capability(config, device, 0x05) else {
         return false;
+    };
+    let header = config.read(device.bus, device.device, device.function, at);
+    let wide = header & 1 << 23 != 0;
+    write(config, at + 4, address);
+    if wide {
+        write(config, at + 8, 0);
     }
-    let mut at = read(config, 0x34) as u8 & !3;
-    // Una lista con un bucle no lo es para siempre.
-    for _ in 0..48 {
-        if at < 0x40 {
-            break;
-        }
-        let header = read(config, at);
-        if header as u8 == 0x05 {
-            let wide = header & 1 << 23 != 0;
-            write(config, at + 4, address);
-            if wide {
-                write(config, at + 8, 0);
-            }
-            write(config, at + if wide { 12 } else { 8 }, u32::from(data));
-            // Activada, con un solo vector.
-            write(config, at, header & !(0x70 << 16) | 1 << 16);
-            // Es una escritura en memoria: necesita ser maestro del bus.
-            let command = read(config, 4) & 0xFFFF;
-            write(config, 4, command | 0b110);
-            return true;
-        }
-        at = (header >> 8) as u8 & !3;
-    }
-    false
+    write(config, at + if wide { 12 } else { 8 }, u32::from(data));
+    // Activada, con un solo vector.
+    write(config, at, header & !(0x70 << 16) | 1 << 16);
+    master(config, &mut write, device);
+    true
 }
 
+/// La dirección física de la tabla MSI-X de `device`, si la tiene. Cada entrada
+/// son cuatro dobles palabras: dirección baja y alta, dato y máscara.
+pub fn msix_table<C: ConfigSpace>(config: &mut C, device: Device) -> Option<u64> {
+    let at = capability(config, device, 0x11)?;
+    let (bus, slot, function) = (device.bus, device.device, device.function);
+    let table = config.read(bus, slot, function, at + 4);
+    let bar = (table & 7) as u8;
+    if bar > 5 {
+        return None;
+    }
+    let low = config.read(bus, slot, function, 0x10 + bar * 4);
+    if low & 1 != 0 {
+        return None;
+    }
+    let high = if low & 0b110 == 0b100 && bar < 5 {
+        config.read(bus, slot, function, 0x14 + bar * 4)
+    } else {
+        0
+    };
+    let base = u64::from(high) << 32 | u64::from(low & !0xF);
+    (base != 0).then(|| base + u64::from(table & !7))
+}
+
+/// `device` avisa por mensaje: MSI o MSI-X activadas.
+pub fn message_signalled<C: ConfigSpace>(config: &mut C, device: Device) -> bool {
+    [(0x05, 1 << 16), (0x11, 1 << 31)]
+        .iter()
+        .any(|&(id, enabled)| {
+            capability(config, device, id).is_some_and(|at| {
+                config.read(device.bus, device.device, device.function, at) & enabled != 0
+            })
+        })
+}
+
+/// Activa MSI-X, una vez escrita la tabla.
+pub fn enable_msix<C: ConfigSpace>(
+    config: &mut C,
+    mut write: impl FnMut(&mut C, u8, u32),
+    device: Device,
+) -> bool {
+    let Some(at) = capability(config, device, 0x11) else {
+        return false;
+    };
+    let header = config.read(device.bus, device.device, device.function, at);
+    // Activada y sin la máscara general.
+    write(config, at, header & !(1 << 30) | 1 << 31);
+    master(config, &mut write, device);
+    true
+}
 #[cfg(test)]
 mod tests {
     use super::*;

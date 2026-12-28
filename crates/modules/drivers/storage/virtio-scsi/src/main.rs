@@ -4,7 +4,7 @@
 
 use nano_driver::disk::Kernel;
 use nano_driver::scsi::{self, Adapter};
-use nano_driver::virtio::{self, DEVICE_WRITES, Queue, wait_ms};
+use nano_driver::virtio::{self, DEVICE_WRITES, Queue, sleep_ms};
 use nano_driver::{FAILED, Host, NOT_MINE, PciDevice, VERSION};
 
 #[cfg(target_arch = "x86_64")]
@@ -21,6 +21,7 @@ const REQUEST: usize = 51;
 const RESPONSE: usize = 108;
 
 struct VirtioScsi {
+    sleep: Option<extern "C" fn()>,
     queue: Queue,
     tsc_khz: u64,
 }
@@ -58,19 +59,30 @@ impl Adapter for VirtioScsi {
                 .describe(slot as u16, address, size, flags | next);
         }
         self.queue.publish(0);
-        wait_ms(self.tsc_khz, TIMEOUT_MS, || self.queue.pop().is_some()).ok()?;
+        sleep_ms(self.sleep, self.tsc_khz, TIMEOUT_MS, || {
+            self.queue.pop().is_some()
+        })
+        .ok()?;
         // Estado SCSI y respuesta del adaptador.
         (shared[64 + 10] == 0 && shared[64 + 11] == 0).then_some(())
     }
 }
 
-fn open(kernel: &mut Kernel, device: PciDevice) -> Option<VirtioScsi> {
+fn open(host: &Host, device: PciDevice) -> Option<VirtioScsi> {
+    let kernel = &mut Kernel(host);
     use virtio::Bus;
     let tsc_khz = kernel.tsc_khz();
     let mut found = virtio::Device::open(kernel, device.pci(), 0).ok()?;
     let queue = found.queue(kernel, REQUEST_QUEUE).ok()?;
+    let register =
+        |_: &mut Kernel, state, handler| (host.on_interrupt)(host.context, state, handler);
+    let sleeps = found.interrupts(kernel, device.pci(), REQUEST_QUEUE, register);
     found.start();
-    Some(VirtioScsi { queue, tsc_khz })
+    Some(VirtioScsi {
+        sleep: sleeps.then_some(host.wait),
+        queue,
+        tsc_khz,
+    })
 }
 
 /// # Safety
@@ -85,7 +97,7 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     if !(device.vendor == 0x1AF4 && matches!(device.id, 0x1004 | 0x1048)) {
         return NOT_MINE;
     }
-    match open(&mut Kernel(host), device) {
+    match open(host, device) {
         Some(adapter) => scsi::attach(host, adapter),
         None => FAILED,
     }
