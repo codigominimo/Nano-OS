@@ -64,3 +64,7 @@ Se guardan en `/N/etc/passwd` del primer volumen FAT32, así que hace falta un d
 Cada archivo tiene dueño y modo (`ls -l`). Las carpetas personales son de su usuario y privadas (700); todo lo demás es de `root` y lo lee cualquiera (755 las carpetas, 644 los archivos). Un administrador puede con todo. `chmod 600 archivo`, `chmod u+x,o-r archivo` (el dueño o un administrador) y `chown ana archivo` (administradores) lo cambian; `-R` alcanza lo que contiene una carpeta. No hay grupos: la cifra del medio se guarda pero no se usa.
 
 El sistema anota los cambios en `/N/etc/permissions`, así que valen en cualquier sistema de archivos, pero solo dentro de Nano OS: el disco leído en otra máquina lo enseña todo. La terminal del escritorio aún no pide identificarse y actúa como `user`.
+
+## Verificación
+
+`cargo xtask console` instala un sistema y teclea estas órdenes en x86-64, ARM64 y RISC-V a la vez. La edición y las órdenes de archivos, texto, sistema y red han pasado en las tres. Usuarios y permisos solo han pasado en x86-64. No todas las órdenes están en esa prueba: `lsusb`, `dmesg`, `less`, `tail`, `deluser`, `passwd`, `chown` y `nslookup`, entre otras, solo tienen pruebas en el anfitrión o ninguna.

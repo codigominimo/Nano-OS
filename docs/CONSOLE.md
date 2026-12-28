@@ -64,3 +64,7 @@ They are kept in `/N/etc/passwd` on the first FAT32 volume, so a disk is needed;
 Every file has an owner and a mode (`ls -l`). Home folders belong to their user and are private (700); everything else belongs to `root`, readable by all (755 folders, 644 files). Administrators can do anything. `chmod 600 file`, `chmod u+x,o-r file` (the owner or an administrator) and `chown ana file` (administrators) change it; `-R` covers a folder's contents. There are no groups: the middle digit is stored but not used.
 
 The system keeps the changes in `/N/etc/permissions`, so they work on every file system, but only inside Nano OS: the disk read elsewhere shows everything. The terminal of the desktop does not ask for a login yet and acts as `user`.
+
+## Verification
+
+`cargo xtask console` installs a system and types these commands on x86-64, ARM64 and RISC-V at once. Editing, file, text, system and network commands have passed on all three. Users and permissions have passed on x86-64 only. Not every command is in that test: `lsusb`, `dmesg`, `less`, `tail`, `deluser`, `passwd`, `chown` and `nslookup`, among others, are only covered by host tests or not at all.

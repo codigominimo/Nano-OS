@@ -59,7 +59,7 @@ Una aplicación Java declarará `runtime=java…`. Todavía no hay JVM, así que
 | Ruta en el volumen | Contenido |
 |---|---|
 | `/N/nano/apps/<id>_<versión>.nano` | La aplicación. Es su propio registro: el instalador no escribe ni borra nada más de ella |
-| `/N/home/user/.local/share/<id>/` | Datos personales. `nano remove` los conserva |
+| `/N/home/<usuario>/.local/share/<id>/` | Datos personales de quien la instaló. `nano remove` los conserva |
 
 La entrada de directorio del archivo nuevo se escribe la última, así que una instalación o actualización que falla deja entera la versión anterior o la nueva. Si se va la luz entre el archivo nuevo y el borrado del antiguo, quedan los dos y se usa el más nuevo. Tras un corte puede quedar algo de espacio ocupado.
 
@@ -67,7 +67,7 @@ No se instala una versión anterior sobre una más nueva: quítala antes. Nunca 
 
 ## Usuarios
 
-Hay un usuario, `user`, sin contraseña, y no hay permisos por usuario. Las cuentas (`adduser`, `passwd`, `su`) son una fase posterior; los datos ya se guardan por usuario para no tener que moverlos.
+Las aplicaciones se ejecutan como quien esté dentro, con sus [permisos de archivos](CONSOLE.es.md#permisos). `/N/nano/apps` es de `root`, así que solo un administrador las instala y quita. La carpeta de datos se crea para quien instala; los demás usuarios aún no tienen una.
 
 ## Catálogo
 

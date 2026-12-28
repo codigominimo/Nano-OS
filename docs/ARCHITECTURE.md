@@ -57,6 +57,10 @@ The kernel does not draw: it lends the firmware's screen to a process and hands 
 
 Inference happens in a user process with `nano-ai`, a portable crate tested on the host. The kernel only copies the model to read-only pages of that process and grants it more CPU time.
 
+## Console, users and permissions
+
+The [console](CONSOLE.md) is part of `nano-kernel`, so it is the same on every platform, which only supplies keys, screen, clock and network card. Users and file permissions are kernel logic too: they are kept in `/N/etc` rather than in the file system, so they behave alike on FAT32, exFAT, ext and NTFS, and only Nano OS honours them.
+
 ## Contracts
 
 System calls, IPC, devices and modules carry their own version and `repr(C)` types or serialized formats. The Rust ABI is not exposed. `BootInfo` is internal (compiled together) and is versioned all the same.
@@ -77,4 +81,4 @@ Downloads use TLS 1.3 with the server's key fixed at build time (`nano-kernel::h
 
 ## Portability
 
-`nano-kernel` does not depend on the firmware or touch hardware; the pure logic of an architecture goes in modules named after it (`paging_x86_64`). Each platform provides its boot crate: `nano-boot` (x86-64, UEFI) and `nano-virt` (ARM64 and RISC-V, for now without processes or modules). 32-bit ARM will be assessed separately. ESP32 will not get the full system: a reduced profile or a remote terminal.
+`nano-kernel` does not depend on the firmware or touch hardware; the pure logic of an architecture goes in modules named after it (`paging_x86_64`). Each platform provides its boot crate: `nano-boot` (x86-64, UEFI) and `nano-virt` (ARM64 and RISC-V, with processes and repository drivers, but no AI). 32-bit ARM will be assessed separately. ESP32 will not get the full system: a reduced profile or a remote terminal.

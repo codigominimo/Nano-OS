@@ -85,12 +85,13 @@ Cada aplicación corre en modo usuario con su propio espacio de direcciones: un
 fallo o un bucle sin fin la terminan a ella, no al sistema.
 
 El único permiso es `files.read`, que se concede con declararlo. Falta: firma de
-las aplicaciones (se ejecuta cualquiera que esté en el disco), usuarios, límites
-de disco y ASLR.
+las aplicaciones (se ejecuta cualquiera que esté en el disco), límites
+de disco y ASLR. Las aplicaciones se ejecutan como el usuario que está dentro, así
+que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 
 ## Limitaciones
 
-- Una aplicación a la vez y en primer plano; no hay `Ctrl+C`.
+- Una aplicación a la vez y en primer plano; `Ctrl+C` corta la que está esperando entrada.
 - Se la mata si gasta cerca de un segundo de CPU seguido.
 - En la ventana del escritorio la salida aparece al terminar y se corta a 1 KiB.
 - La entrada por líneas solo llega desde la consola, no desde el escritorio.

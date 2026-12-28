@@ -20,3 +20,13 @@ Each phase delivers code, tests, regression of the previous ones and a report in
 Pending in installation, with no phase assigned: dependencies between packages and a record of unsupported hardware.
 
 Run-time loadable modules are decided after phase 5, with cost data.
+
+## After the phases
+
+| Deliverable | State |
+|---|---|
+| Application SDK and `.nano` packages | done; signatures and remote catalog pending |
+| [Console](CONSOLE.md): line editing, file and text commands, pipes, hardware and network commands | done; `cargo xtask console` passes on x86-64, ARM64 and RISC-V |
+| Users and file permissions | written; verified in QEMU on x86-64 only |
+
+Pending, with no order decided: a data partition on installed systems, login in the desktop terminal, signed remote catalog, more testing on real hardware.

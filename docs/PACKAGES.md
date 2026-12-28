@@ -59,7 +59,7 @@ A Java application will declare `runtime=java…`. There is no JVM yet, so it is
 | Path on the volume | Content |
 |---|---|
 | `/N/nano/apps/<id>_<version>.nano` | The application. It is its own record: the installer writes and deletes nothing else of the application |
-| `/N/home/user/.local/share/<id>/` | Personal data. Kept by `nano remove` |
+| `/N/home/<user>/.local/share/<id>/` | Personal data of the user who installed it. Kept by `nano remove` |
 
 The directory entry of the new file is written last, so a failed install or upgrade leaves the previous version or the new one, whole. If power fails between the new file and deleting the old one, both stay and the newest is used. Some disk space can be left allocated after a power cut.
 
@@ -67,7 +67,7 @@ An older version is not installed over a newer one: remove it first. A file with
 
 ## Users
 
-There is one user, `user`, without a password, and no per-user permissions. Accounts (`adduser`, `passwd`, `su`) are a later phase; data is already stored per user so nothing has to move.
+Applications run as whoever is logged in, with their [file permissions](CONSOLE.md#permissions). `/N/nano/apps` belongs to `root`, so only an administrator installs and removes them. The data folder is created for the user who installs; other users do not get one yet.
 
 ## Catalog
 

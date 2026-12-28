@@ -84,11 +84,11 @@ Each application runs in user mode in its own address space: a fault or an
 endless loop ends the application, not the system.
 
 The only permission is `files.read`, granted by declaring it. Missing:
-application signatures (anything on the disk runs), users, disk limits and ASLR.
+application signatures (anything on the disk runs), disk limits and ASLR. Applications run as the logged-in user, so `STAT` and `LIST` obey [file permissions](CONSOLE.md#permissions).
 
 ## Limitations
 
-- One application at a time, in the foreground; there is no `Ctrl+C`.
+- One application at a time, in the foreground; `Ctrl+C` ends one that is waiting for input.
 - It is killed after about a second of continuous CPU use.
 - In the desktop window the output appears when it ends, cut at 1 KiB.
 - Line input only comes from the console, not from the desktop.

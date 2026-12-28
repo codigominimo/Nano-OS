@@ -190,7 +190,7 @@ Built into the kernel, x86-64 only:
 
 - **Power button:** powers the machine off through ACPI. The installer does not watch it while it works.
 - **Reboot:** uses the reset register the board declares, then the keyboard controller and port 0xCF9.
-- **Clock:** the date and time of the board's clock are written to the console at boot (`NANO time=`), as they are stored: UTC or local time. Programs cannot read it yet.
+- **Clock:** the date and time of the board's clock are written to the console at boot (`NANO time=`), as they are stored: UTC or local time. The console shows it with `date`, taking it as UTC; applications cannot read it yet.
 
 The watchdog is a repository driver (table above). Tested in QEMU, not on real hardware.
 
@@ -202,7 +202,7 @@ The watchdog is a repository driver (table above). Tested in QEMU, not on real h
 | `server` | `httpd` | the console |
 | `desktop` | `desktop` | the desktop |
 
-Several can be chosen at once; `desktop` wins over the console. The console (`nano> `) is part of the kernel and takes `help`, `services`, `memory`, `reboot`, `poweroff` and `exit`, over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
+Several can be chosen at once; `desktop` wins over the console. The console (`nano> `) is part of the kernel, with [Linux-like commands](CONSOLE.md) (`help` lists them), over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
 
 The desktop has a bar with a launcher for three windows: a terminal, notes (open at start) and information. Windows are dragged by their title, raised with a click and closed with their button; the one on top takes the keyboard. The terminal runs the console commands (`exit` closes the desktop). `Esc` closes the desktop and leaves the console.
 
@@ -232,7 +232,7 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 - The `ai` macromodule needs the model on the medium: the base ISO cannot install it.
 - No SSH: `server` is just the static HTTP server.
 - Signing and TLS use public development keys unless `NANO_SIGNING_KEY` and `NANO_TLS_KEY` are set.
-- Not tested on real hardware.
+- Real hardware: only the live image on one x86-64 laptop, where it boots to the desktop and the USB keyboard works. Installation has not been tried on any.
 
 ## Live image
 
@@ -243,11 +243,10 @@ virtio-gpu screen; without one you get the serial console.
 
 ## Files
 
-The console uses Linux-style commands: `ls`, `cd`, `pwd`, `cat`, `echo text > file`
-(and `>>`), `cp`, `mv`, `rm`, `touch`, `df`, `lsblk`, `free`, `ps`, `uname`.
-It reads and writes FAT32, exFAT, ext2, ext3, ext4 and NTFS. Volumes appear as `/0`, `/1`… under `/`.
-On FAT32, long names are limited to ASCII. On exFAT it does not write to a volume marked dirty. On NTFS it does not write to a dirty or hibernated volume, nor to compressed or encrypted files. On ext, it refuses to write to a volume that was not
-cleanly unmounted or that uses features it cannot keep consistent, and it cannot add
-files to large indexed directories; it does not use the journal, so a power cut during
-a write can leave errors for `e2fsck`. `cp` and `mv` are limited only by memory, `mkdir` works on FAT32, and there
-is no `mkdir`. Volume 0 may be the boot partition of another system.
+The [console](CONSOLE.md) has the commands, users and permissions. The system reads and writes FAT32, exFAT, ext2, ext3, ext4 and NTFS; volumes appear as `/0`, `/1`… under `/`.
+
+- On FAT32, long names are limited to ASCII.
+- Creating and removing folders only works on FAT32, so users, permissions and `nano install` need a FAT32 volume.
+- On exFAT it does not write to a volume marked dirty. On NTFS it does not write to a dirty or hibernated volume, nor to compressed or encrypted files.
+- On ext, it refuses to write to a volume that was not cleanly unmounted or that uses features it cannot keep consistent, and it cannot add files to large indexed directories; it does not use the journal, so a power cut during a write can leave errors for `e2fsck`.
+- Volume 0 may be the boot partition of another system.

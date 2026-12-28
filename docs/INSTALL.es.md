@@ -64,7 +64,7 @@ El disco queda en `build/nano-setup-arm64.img` (con `riscv64`, en `build/nano-se
 
 ## Probar en un PC real
 
-Aún no se ha probado en ninguno. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.
+La instalación aún no se ha probado en ninguno; solo la imagen live, en un portátil x86-64, donde arranca hasta el escritorio y funciona el teclado USB. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.
 
 1. Genera los archivos con la dirección de este equipo en la red local (la que muestra `ipconfig`):
 
@@ -190,7 +190,7 @@ Van en el kernel, solo en x86-64:
 
 - **Botón de encendido:** apaga el equipo por ACPI. El instalador no lo atiende mientras trabaja.
 - **Reinicio:** usa el registro que declara la placa y, después, el controlador de teclado y el puerto 0xCF9.
-- **Reloj:** al arrancar se escribe en la consola la fecha y hora del reloj de la placa (`NANO time=`), tal como está guardada: UTC u hora local. Los programas todavía no pueden leerlo.
+- **Reloj:** al arrancar se escribe en la consola la fecha y hora del reloj de la placa (`NANO time=`), tal como está guardada: UTC u hora local. La consola la enseña con `date`, tomándola como UTC; las aplicaciones todavía no pueden leerla.
 
 El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU, no en hardware real.
 
@@ -202,7 +202,7 @@ El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU
 | `server` | `httpd` | la consola |
 | `desktop` | `desktop` | el escritorio |
 
-Se pueden elegir varios; `desktop` gana a la consola. La consola (`nano> `) es parte del kernel y admite `help`, `services`, `memory`, `reboot`, `poweroff` y `exit`, por el puerto serie y, en x86-64, en pantalla con teclado PS/2, USB o virtio. Funciona junto a los servicios, y aparece cuando el escritorio se cierra, falla o no tiene pantalla. A un escritorio colgado sin fallar solo lo detiene su límite de CPU. Las selecciones sin ninguno de estos tres perfiles (módulos sueltos, `monitor`, `ai`) se comportan como antes: el sistema termina cuando sus programas.
+Se pueden elegir varios; `desktop` gana a la consola. La consola (`nano> `) es parte del kernel, con [órdenes como las de Linux](CONSOLE.es.md) (`help` las enumera), por el puerto serie y, en x86-64, en pantalla con teclado PS/2, USB o virtio. Funciona junto a los servicios, y aparece cuando el escritorio se cierra, falla o no tiene pantalla. A un escritorio colgado sin fallar solo lo detiene su límite de CPU. Las selecciones sin ninguno de estos tres perfiles (módulos sueltos, `monitor`, `ai`) se comportan como antes: el sistema termina cuando sus programas.
 
 El escritorio tiene una barra con un lanzador de tres ventanas: un terminal, notas (abierta al empezar) e información. Las ventanas se arrastran por el título, suben al pulsarlas y se cierran con su botón; la de encima recibe el teclado. El terminal ejecuta las órdenes de la consola (`exit` cierra el escritorio). `Esc` cierra el escritorio y deja la consola.
 
@@ -232,7 +232,7 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
 - No hay SSH: `server` es solo el servidor HTTP estático.
 - La firma y TLS usan claves de desarrollo públicas salvo que se definan `NANO_SIGNING_KEY` y `NANO_TLS_KEY`.
-- No se ha probado en hardware real.
+- Hardware real: solo la imagen live en un portátil x86-64, donde arranca hasta el escritorio y funciona el teclado USB. La instalación no se ha probado en ninguno.
 
 ## Imagen en vivo
 
@@ -243,11 +243,10 @@ escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.
 
 ## Archivos
 
-La consola usa órdenes como las de Linux: `ls`, `cd`, `pwd`, `cat`, `echo texto > archivo`
-(y `>>`), `cp`, `mv`, `rm`, `touch`, `df`, `lsblk`, `free`, `ps`, `uname`.
-Lee y escribe FAT32, exFAT, ext2, ext3, ext4 y NTFS. Los volúmenes aparecen como `/0`, `/1`… dentro
-de `/`. En FAT32 los nombres largos se limitan a ASCII. En exFAT no escribe en un volumen marcado como sucio. En NTFS no escribe en un volumen sucio o hibernado, ni en archivos comprimidos o cifrados. En ext se niega a escribir en un volumen
-que no se desmontó bien o que use algo que no sabe mantener íntegro, y no puede añadir
-archivos en directorios grandes indexados; no usa el diario, así que un corte de luz al
-escribir puede dejar errores para `e2fsck`. `cp` y `mv` solo dependen de la memoria, `mkdir` funciona en FAT32 y
-no hay `mkdir`. El volumen 0 puede ser la partición de arranque de otro sistema.
+Las órdenes, los usuarios y los permisos están en la [consola](CONSOLE.es.md). El sistema lee y escribe FAT32, exFAT, ext2, ext3, ext4 y NTFS; los volúmenes aparecen como `/0`, `/1`… dentro de `/`.
+
+- En FAT32 los nombres largos se limitan a ASCII.
+- Crear y borrar carpetas solo funciona en FAT32, así que usuarios, permisos y `nano install` necesitan un volumen FAT32.
+- En exFAT no escribe en un volumen marcado como sucio. En NTFS no escribe en un volumen sucio o hibernado, ni en archivos comprimidos o cifrados.
+- En ext se niega a escribir en un volumen que no se desmontó bien o que usa características que no puede mantener coherentes, y no puede añadir archivos a directorios indexados grandes; no usa el diario, así que un corte de luz al escribir puede dejar errores para `e2fsck`.
+- El volumen 0 puede ser la partición de arranque de otro sistema.
