@@ -41,9 +41,27 @@ fn cargo(args: &[&str]) -> Result<(), String> {
     cargo_env(args, &[])
 }
 
+/// Configuración de Cargo que quita de los binarios las rutas de quien compila
+/// (su usuario va en ellas). Se suma a las opciones de `.cargo/config.toml`.
+fn private_paths() -> String {
+    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
+    let cargo_home = env::var_os("CARGO_HOME");
+    // Gana el último que coincide: del más general al más concreto.
+    let flags: Vec<String> = [
+        (home.map(PathBuf::from), "home"),
+        (cargo_home.map(PathBuf::from), "cargo"),
+        (Some(root()), "nano-os"),
+    ]
+    .into_iter()
+    .filter_map(|(path, name)| Some(format!("'--remap-path-prefix={}={name}'", path?.display())))
+    .collect();
+    format!("target.'cfg(all())'.rustflags=[{}]", flags.join(","))
+}
+
 /// Como `cargo`, con más variables de entorno.
 fn cargo_env(args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Result<(), String> {
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["--config", &private_paths()])
         .args(args)
         .env("NANO_PUBLIC_KEY", sign::public_hex(&sign::key()?))
         .env("NANO_REPO_KEY", tls::public_hex()?)

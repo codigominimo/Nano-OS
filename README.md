@@ -4,7 +4,7 @@
 
 A minimal, modular operating system of its own, written in Rust. It is not a Linux distribution.
 
-**Version 0.2.0.** Tested in QEMU and, on real hardware, on a single laptop (x86-64, Intel Cherry Trail), where the live image boots to the desktop and the USB keyboard works. ARM64 and RISC-V have only been tested in QEMU. The UHCI, OHCI, EHCI, SPI and GPIO matrix keyboard drivers and Bluetooth **have never been run**. On x86-64 the system can be [updated, with rollback](docs/KERNEL-UPDATE.md).
+**Version 0.2.1.** Tested in QEMU and, on real hardware, on a single laptop (x86-64, Intel Cherry Trail), where the live image boots to the desktop and the USB keyboard works. ARM64 and RISC-V have only been tested in QEMU. The UHCI, OHCI, EHCI, SPI and GPIO matrix keyboard drivers and Bluetooth **have never been run**. Disks, network cards and USB xHCI use interrupts; tested in QEMU, not on real hardware. On x86-64 the system can be [updated, with rollback](docs/KERNEL-UPDATE.md).
 
 | | x86-64 | ARM64 and RISC-V |
 |---|---|---|
@@ -12,7 +12,7 @@ A minimal, modular operating system of its own, written in Rust. It is not a Lin
 | Installation on an empty disk | yes, with confirmation | yes, with confirmation over the serial port |
 | Drivers from the signed repository | disk | disk |
 | Disks | virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID | virtio, SATA, NVMe, SD/eMMC, SCSI/SAS/RAID |
-| Network | virtio, Intel, Realtek, PCnet, vmxnet3, USB (CDC-ECM, RNDIS) | virtio |
+| Network | virtio, Intel, Realtek, PCnet, vmxnet3, USB (CDC-ECM, RNDIS) | virtio, Intel, Realtek, vmxnet3 |
 | Keyboard, mouse and screen | PS/2, USB (with hubs and tablets), virtio, VMware mouse, virtio-gpu | virtio, virtio-gpu |
 | Processes and HTTP server | yes | yes |
 | Desktop | yes | yes |

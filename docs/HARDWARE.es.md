@@ -21,7 +21,7 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 | Interrupciones | temporizador; MSI y MSI-X (x86-64, ARM64, RISC-V con AIA), líneas por IOAPIC o PIC (x86-64), GIC y PLIC; discos, red cableada y virtio-net, xHCI | líneas 16-23 (piden AML); teclado, ratón y pantalla virtio sondean; sin probar en hardware real |
 | DMA | cada controlador pide marcos y da direcciones físicas | API de DMA e IOMMU: un dispositivo puede leer y escribir toda la RAM |
 | Recursos | `map_mmio` mapea lo que se le pida | reparto y detección de conflictos |
-| Controladores cargables | PE o ELF firmados, ABI 5 | dan disco, red y watchdog; registran parada e interrupción; corren con todo el privilegio |
+| Controladores cargables | PE o ELF firmados, ABI 6 | dan disco, red y watchdog; registran parada e interrupción; corren con todo el privilegio |
 | Manifiestos | nombre, versión, tipo, arquitecturas, ABI, dependencias, `hardware` o `class` | fabricante, firmware, capacidades, limitaciones, estado de las pruebas |
 | Repositorio e instalador | catálogo firmado, descarga según lo detectado, HTTPS | firmware como paquete |
 
@@ -84,7 +84,7 @@ Kernel: discos, red, consola, gráficos
 
 **Dispositivo**: identificador, padre, recursos (MMIO, puertos, interrupciones, GPIO), estado (libre, con controlador, fallido, sin soporte y por qué) y capacidades.
 
-**ABI 5 de controlador**, ampliando `nano-driver`:
+**ABI de controlador**, ampliando `nano-driver`:
 
 - `start`, `stop` y `remove`, para poder retirar lo que se deje;
 - solo los recursos de su dispositivo, no `map_mmio` libre;
