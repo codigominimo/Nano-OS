@@ -183,7 +183,8 @@ fn uefi_run(
     let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
     let mut args = machine.args.to_vec();
     // Sin ACPI, el firmware publica el árbol de dispositivos.
-    args[1] = "virt,acpi=off";
+    let board = format!("{},acpi=off", machine.args[1]);
+    args[1] = &board;
     args.extend(["-drive", &drive]);
     args.extend(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
     args.extend(extra);
@@ -259,7 +260,8 @@ fn uefi_serve(
     let port = free_port()?;
     let network = net_args(port).map(|a| a.replace("virtio-net-pci", card));
     let mut args = machine.args.to_vec();
-    args[1] = "virt,acpi=off";
+    let board = format!("{},acpi=off", machine.args[1]);
+    args[1] = &board;
     args.extend(["-drive", &drive]);
     args.extend(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
     args.extend(["-device", "virtio-rng-pci"]);
@@ -541,6 +543,64 @@ fn interrupts(machine: &Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// Arranca con un disco de cada clase que avisa por interrupción y comprueba
+/// que su controlador las recibe.
+fn disk_interrupts(machine: &Machine) -> Result<(), String> {
+    let source = session_disk(machine)?;
+    let data = root().join(format!("build/irq-disk-{}.img", machine.name));
+    // El disco de arranque también es virtio-blk y avisa: por eso dos.
+    for (name, device, wanted, times) in [
+        ("nvme", "nvme,drive=d0,serial=nano", "device=1b36:0010", 1),
+        ("ahci", "ahci,id=a", "device=8086:2922", 1),
+        ("virtio-blk", "virtio-blk-pci,drive=d0", "device=1af4:10", 2),
+    ] {
+        fs::write(&data, vec![0; 16 << 20]).map_err(|e| e.to_string())?;
+        let drive = format!("file={},format=raw,if=none,id=d0", data.display());
+        let mut extra = vec!["-drive", drive.as_str(), "-device", device];
+        if name == "ahci" {
+            extra.extend(["-device", "ide-hd,drive=d0,bus=a.0"]);
+        }
+        let typed = [("nano> ", "df"), ("nano> ", "exit")];
+        let run = uefi_run(machine, &source, &extra, &typed)?;
+        let got = run
+            .serial
+            .lines()
+            .filter(|line| line.contains("NANO irq=ok") && line.contains(wanted))
+            .count();
+        if got < times {
+            return Err(format!("{} {name}: sin interrupción", machine.name));
+        }
+        println!("ok {}::{name}-interrupts", machine.name);
+    }
+    Ok(())
+}
+/// Solo las interrupciones, en las dos máquinas.
+pub fn irqs() -> Result<(), String> {
+    MACHINES.iter().try_for_each(|machine| {
+        interrupts(machine)?;
+        disk_interrupts(machine)
+    })?;
+    aia()
+}
+
+/// Solo los controladores de disco, en las dos máquinas.
+pub fn disks() -> Result<(), String> {
+    MACHINES.iter().try_for_each(other_disks)
+}
+
+/// RISC-V con AIA: los discos avisan por mensaje al IMSIC.
+fn aia() -> Result<(), String> {
+    let mut args = MACHINES[1].args.to_vec();
+    args[1] = "virt,aia=aplic-imsic";
+    let machine = Machine {
+        name: "riscv64-aia",
+        args: args.leak(),
+        ..MACHINES[1]
+    };
+    interrupts(&machine)?;
+    disk_interrupts(&machine)
+}
+
 /// Solo las tarjetas cargadas, en las dos máquinas.
 pub fn nics() -> Result<(), String> {
     MACHINES.iter().try_for_each(loaded_network_card)
@@ -552,6 +612,7 @@ pub fn console(name: &str) -> Result<(), String> {
     usb_keyboard(machine)?;
     loaded_network_card(machine)?;
     interrupts(machine)?;
+    disk_interrupts(machine)?;
     let port = repo::serve(
         repo::generate()?,
         Ipv4Addr::LOCALHOST,

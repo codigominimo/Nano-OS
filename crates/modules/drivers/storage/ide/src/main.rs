@@ -4,7 +4,7 @@
 
 use core::arch::asm;
 use nano_driver::disk::{self, Kernel, SECTOR, Sectors};
-use nano_driver::virtio::{Bus, wait_ms};
+use nano_driver::virtio::{Bus, sleep_ms};
 use nano_driver::{FAILED, Host, NOT_MINE, OK, PciDevice, VERSION};
 use nano_kernel::pci::ConfigSpace;
 
@@ -37,7 +37,14 @@ struct Channel {
     control: u16,
 }
 
+/// El estado es el puerto de estado del canal: leerlo retira el aviso.
+extern "C" fn interrupt(status: u64) -> bool {
+    inb(status as u16);
+    true
+}
+
 struct Drive {
+    sleep: Option<extern "C" fn()>,
     channel: Channel,
     slave: u8,
     lba48: bool,
@@ -57,7 +64,7 @@ impl Drive {
     fn wait(&self, wanted: u8) -> Option<()> {
         let status = self.channel.base + 7;
         let mut last = 0;
-        wait_ms(self.tsc_khz, TIMEOUT_MS, || {
+        sleep_ms(self.sleep, self.tsc_khz, TIMEOUT_MS, || {
             last = inb(status);
             last & BUSY == 0 && (wanted == 0 || last & (wanted | FAULT) != 0)
         })
@@ -211,11 +218,21 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
         let Some(channel) = channel(&mut kernel, device, index) else {
             continue;
         };
+        // Las líneas antiguas, 14 y 15, solo en modo de compatibilidad. Se piden
+        // los dos canales y en orden, que es como el kernel las reparte.
+        let native = device.interface & (1 << (2 * index)) != 0;
+        let status = u64::from(channel.base + 7);
+        let sleeps = !native && (host.on_interrupt)(host.context, status, interrupt);
+        if sleeps {
+            // Bit 1 a cero: el canal puede interrumpir.
+            outb(channel.control, 0);
+        }
         for slave in 0..2 {
             let Some(data) = spare.take().or_else(|| kernel.page()) else {
                 return FAILED;
             };
             let mut drive = Drive {
+                sleep: sleeps.then_some(host.wait),
                 channel,
                 slave,
                 lba48: false,

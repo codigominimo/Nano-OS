@@ -25,6 +25,21 @@ fn drive(disk: &Path, devices: &str) -> Vec<String> {
     args
 }
 
+/// El identificador PCI del controlador de `module` que avisa por interrupción;
+/// `None` si sigue sondeando o no se puede observar: la tarjeta SD de QEMU
+/// contesta al instante y su controlador nunca llega a dormirse.
+pub fn interrupting(module: &str) -> Option<&'static str> {
+    Some(match module {
+        "ahci" => "device=8086:2922",
+        "nvme" => "device=1b36:0010",
+        "virtio-scsi" => "device=1af4:10",
+        "pvscsi" => "device=15ad:07c0",
+        "mptsas" => "device=1000:00",
+        "megaraid" => "device=1000:00",
+        _ => return None,
+    })
+}
+
 /// Instala y arranca de cada tipo de disco con su controlador de paquete.
 fn controllers(installer: &Path) -> Result<(), String> {
     for (name, module, device) in [
@@ -68,6 +83,11 @@ fn controllers(installer: &Path) -> Result<(), String> {
         let installed = [&loaded, "NANO install=ok disk=0", "NANO READY"];
         let run = qemu::headless(Some(installer), &extra, TIMEOUT)?;
         expect(&run, QEMU_SUCCESS, &installed).map_err(|e| format!("{name}: {e}"))?;
+        if let Some(wanted) = interrupting(module)
+            && !run.serial.contains(wanted)
+        {
+            return Err(format!("{name}: sin interrupción:\n{}", run.serial));
+        }
         println!("ok install::installs-on-{name}");
         // El firmware de QEMU no arranca de estos discos: ahí se comprueba que el
         // controlador relee la tabla, y lo escrito arrancando la imagen como virtio.

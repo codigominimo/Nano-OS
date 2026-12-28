@@ -5,6 +5,7 @@
 
 use crate::card::{Registers, settle};
 use crate::virtio::Bus;
+use crate::virtio::sleep_ms;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -96,6 +97,8 @@ mod net;
 // Registros operativos.
 const COMMAND: u64 = 0x00;
 const STATUS: u64 = 0x04;
+/// En `STATUS`: hay eventos sin atender.
+const EVENT_PENDING: u32 = 1 << 3;
 const COMMAND_RING: u64 = 0x18;
 const CONTEXTS: u64 = 0x30;
 const CONFIG: u64 = 0x38;
@@ -127,6 +130,49 @@ const SUCCESS: u32 = 1;
 const SHORT_PACKET: u32 = 13;
 
 static CONTROLLERS: Exclusive<Vec<Controller>> = Exclusive(UnsafeCell::new(Vec::new()));
+
+/// El estado es un marco con la dirección de los registros operativos y la del
+/// interruptor 0.
+extern "C" fn interrupt(state: u64) -> bool {
+    // SAFETY: `interrupts` rellenó el marco con registros ya mapeados.
+    unsafe {
+        let [operational, interrupter] = (state as *const [u64; 2]).read_volatile();
+        let status = (operational + STATUS) as *mut u32;
+        let ours = status.read_volatile() & EVENT_PENDING != 0;
+        if ours {
+            // Los dos se borran escribiendo un uno; se deja activado.
+            status.write_volatile(EVENT_PENDING);
+            (interrupter as *mut u32).write_volatile(3);
+        }
+        ours
+    }
+}
+
+/// Hace que el último controlador arrancado se espere dormido, si el kernel
+/// puede encaminar su aviso. `state` es un marco libre.
+pub fn interrupts(
+    state: u64,
+    register: impl FnOnce(u64, crate::irq::Handler) -> bool,
+    sleep: extern "C" fn(),
+) {
+    // SAFETY: un solo procesador y nadie sondea durante el arranque.
+    let controllers = unsafe { &mut *CONTROLLERS.0.get() };
+    let Some(controller) = controllers.last_mut() else {
+        return;
+    };
+    // `operational` y `runtime` son posiciones dentro de los registros.
+    let interrupter = controller.runtime + 0x20;
+    let at = |register| controller.registers.address(register);
+    let addresses = [at(controller.operational), at(interrupter)];
+    // SAFETY: marco recién reservado.
+    unsafe { (state as *mut [u64; 2]).write_volatile(addresses) };
+    if register(state, interrupt) {
+        controller.registers.write32(interrupter, 3);
+        // Bit 2: el controlador puede interrumpir.
+        controller.write(COMMAND, controller.read(COMMAND) | 1 << 2);
+        controller.sleep = Some(sleep);
+    }
+}
 
 /// Interfaces de almacenamiento (solo datos masivos) encontradas.
 pub fn storage() -> usize {
@@ -280,6 +326,7 @@ struct Controller {
     endpoints: Vec<Endpoint>,
     pending: VecDeque<Event>,
     tsc_khz: u64,
+    sleep: Option<extern "C" fn()>,
 }
 
 /// Dónde cuelga un dispositivo.
@@ -435,7 +482,8 @@ impl Controller {
     fn wait_for(&mut self, kind: u32, ms: u64) -> Result<Completion, &'static str> {
         let mut found = None;
         let tsc_khz = self.tsc_khz;
-        settle(tsc_khz, ms, || {
+        // Si vence, `found` sigue vacío.
+        let _ = sleep_ms(self.sleep, tsc_khz, ms, || {
             found = self.event().filter(|e| e.kind == kind);
             found.is_some()
         });
@@ -986,6 +1034,7 @@ fn open(platform: &mut impl Bus, device: pci::Device) -> Result<Controller, &'st
         // Reservada ya: no debe crecer con procesos en marcha.
         pending: VecDeque::with_capacity(64),
         tsc_khz,
+        sleep: None,
     };
     controller.write(CONFIG, slots);
     registers.write64(operational + CONTEXTS, contexts);

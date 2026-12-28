@@ -26,9 +26,12 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
         return NOT_MINE;
     }
     let mut kernel = Kernel(host);
-    let Ok(block) = BlockDisk::open(&mut kernel, device.pci()) else {
+    let Ok(mut block) = BlockDisk::open(&mut kernel, device.pci()) else {
         return FAILED;
     };
+    let register =
+        |_: &mut Kernel, state, handler| (host.on_interrupt)(host.context, state, handler);
+    block.interrupts(&mut kernel, device.pci(), register, host.wait);
     match disk::add(host, block) {
         Some(()) => OK,
         None => FAILED,

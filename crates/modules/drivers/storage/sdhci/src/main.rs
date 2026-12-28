@@ -5,6 +5,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use nano_driver::disk::{self, Kernel, SECTOR, Sectors, memory_bar};
+use nano_driver::sleep::{self, Registers, Sleeper};
 use nano_driver::virtio::{Bus, wait_ms};
 use nano_driver::{FAILED, Host, NOT_MINE, OK, PciDevice, VERSION};
 
@@ -27,6 +28,8 @@ const TIMEOUT_CONTROL: u64 = 0x2E;
 const RESET: u64 = 0x2F;
 const STATUS: u64 = 0x30;
 const STATUS_ENABLE: u64 = 0x34;
+/// Qué sucesos, además de quedar anotados, interrumpen.
+const SIGNAL_ENABLE: u64 = 0x38;
 const CAPABILITIES: u64 = 0x40;
 const HOST_VERSION: u64 = 0xFE;
 
@@ -49,6 +52,7 @@ const FROM_CARD: u32 = 1 << 4;
 const TIMEOUT_MS: u64 = 5_000;
 
 struct Card {
+    sleep: Option<Sleeper>,
     registers: u64,
     data: u64,
     sectors: u64,
@@ -104,7 +108,11 @@ impl Card {
 
     /// Espera un aviso y lo borra; ante un error deja las líneas limpias.
     fn event(&self, wanted: u32) -> Option<()> {
-        let arrived = self.wait(|| self.read32(STATUS) & (wanted | ERROR) != 0);
+        // El suceso queda anotado aunque llegara antes de admitir el aviso.
+        sleep::arm(self.sleep);
+        let arrived = sleep::until(self.sleep, self.tsc_khz, TIMEOUT_MS, || {
+            self.read32(STATUS) & (wanted | ERROR) != 0
+        });
         if arrived.is_none() || self.read32(STATUS) & ERROR != 0 {
             let _ = self.reset(6);
             self.write32(STATUS, u32::MAX);
@@ -334,7 +342,16 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     let Some(data) = kernel.page() else {
         return FAILED;
     };
+    let events = COMMAND_DONE | TRANSFER_DONE | WRITE_READY | READ_READY | ERROR;
+    let interrupt = Registers {
+        status: base + STATUS,
+        pending: events,
+        enable: base + SIGNAL_ENABLE,
+        on: events,
+        off: 0,
+    };
     let mut card = Card {
+        sleep: None,
         registers: base,
         data,
         sectors: 0,
@@ -342,7 +359,12 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
         tsc_khz: host.tsc_khz,
     };
     // Una ranura vacía no es un fallo.
-    if card.start().is_some() && disk::add(host, card).is_none() {
+    let started = card.start().is_some();
+    // El reinicio de `start` borra los registros: el aviso se pide después.
+    if started {
+        card.sleep = Sleeper::new(host, &mut kernel, interrupt);
+    }
+    if started && disk::add(host, card).is_none() {
         return FAILED;
     }
     OK

@@ -1,6 +1,7 @@
 //! VMware `vmxnet3`: una cola de envío y otra de recepción, por sondeo.
 
 use crate::card::{self, BUFFER, Registers, Ring};
+use crate::irq::Handler;
 use crate::virtio::Bus;
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci;
@@ -10,6 +11,10 @@ pub const HARDWARE: &[(u16, u16)] = &[(0x15AD, 0x07B0)];
 
 // BAR 0: índices de productor.
 const INTERRUPT_MASK: u64 = 0x000;
+/// Leerlo dice si la línea era suya y la retira.
+const INTERRUPT_CAUSE: u64 = 0x38;
+/// En la zona compartida: bit 0, todas calladas.
+const INTERRUPT_CONTROL: usize = 108;
 const SEND_PRODUCER: u64 = 0x600;
 const RECEIVE_PRODUCER: u64 = 0x800;
 // BAR 1: control.
@@ -33,6 +38,8 @@ const SEND_GENERATION: u32 = 1 << 14;
 const RECEIVE_GENERATION: u32 = 1 << 31;
 
 pub struct Card {
+    control: Registers,
+    shared: u64,
     producers: Registers,
     mac: [u8; 6],
     receive: Ring<ENTRIES>,
@@ -116,6 +123,16 @@ impl Nic for Card {
 }
 
 /// Escribe `value` (entero) en el desplazamiento `at` de un marco propio.
+impl Card {
+    /// Que avise al recibir.
+    pub fn interrupts(&mut self, register: impl FnOnce(u64, Handler) -> bool) {
+        if register(self.control.address(INTERRUPT_CAUSE), card::read_clears) {
+            put(self.shared, INTERRUPT_CONTROL, 0_u32);
+            self.producers.write32(INTERRUPT_MASK, 0);
+        }
+    }
+}
+
 fn put<T>(page: u64, at: usize, value: T) {
     // SAFETY: desplazamientos fijos dentro de un marco reservado, alineados.
     unsafe { core::ptr::write_volatile((page as usize + at) as *mut T, value) }
@@ -198,6 +215,8 @@ pub fn open(platform: &mut impl Bus, device: pci::Device) -> Result<Card, &'stat
     control.write32(COMMAND, UPDATE_FILTER);
     producers.write32(RECEIVE_PRODUCER, 0);
     Ok(Card {
+        control,
+        shared,
         producers,
         mac,
         receive,

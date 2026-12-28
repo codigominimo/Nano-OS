@@ -41,6 +41,8 @@ pub struct Machine {
     pub reserved: Ranges,
     /// Hz del contador de tiempo (RISC-V); 0 si no se indica.
     pub timebase: u64,
+    /// RISC-V con AIA: hay IMSIC y APLIC en lugar del PLIC.
+    pub aia: bool,
     /// Puente PCIe genérico (ECAM), si lo hay.
     pub pci: Option<PciHost>,
     /// Argumentos de arranque (`/chosen/bootargs`), recortados si no caben.
@@ -189,6 +191,7 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
         ram: Ranges::default(),
         reserved: Ranges::default(),
         timebase: 0,
+        aia: false,
         pci: None,
         bootargs: [0; 128],
         boot_volume: None,
@@ -256,6 +259,7 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                 match name {
                     b"compatible" => {
                         let mut names = value.split(|&b| b == 0);
+                        machine.aia |= names.clone().any(|n| n == b"riscv,imsics");
                         node.pci = names.clone().any(|n| n == b"pci-host-ecam-generic");
                         node.gpio = names.clone().any(|n| n == b"arm,pl061");
                         node.matrix = names.any(|n| n == b"gpio-matrix-keypad");

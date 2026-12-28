@@ -1,6 +1,8 @@
-//! virtio-net (interfaz moderna) por sondeo, sin interrupciones: lo enlazan el
+//! virtio-net (interfaz moderna). Las tramas se leen sondeando; la interrupción
+//! solo despierta a quien espera. Lo enlazan el lo enlazan el
 //! kernel de x86-64 y el de las máquinas `virt`.
 
+use crate::irq::Handler;
 use crate::virtio::{Bus, DEVICE_WRITES, Device, Queue, SIZE, wait};
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci;
@@ -13,6 +15,7 @@ const RECEIVE: u16 = 0;
 const TRANSMIT: u16 = 1;
 
 pub struct Card {
+    device: Device,
     mac: [u8; 6],
     receive: Queue,
     transmit: Queue,
@@ -61,6 +64,18 @@ impl Nic for Card {
     }
 }
 
+impl Card {
+    /// Que avise al recibir.
+    pub fn interrupts<B: Bus>(
+        &mut self,
+        platform: &mut B,
+        pci: pci::Device,
+        register: impl FnOnce(&mut B, u64, Handler) -> bool,
+    ) {
+        self.device.interrupts(platform, pci, RECEIVE, register);
+    }
+}
+
 /// Transicional y moderno.
 pub fn matches(device: pci::Device) -> bool {
     device.vendor == 0x1AF4 && matches!(device.id, 0x1000 | 0x1041)
@@ -88,6 +103,7 @@ pub fn open(platform: &mut impl Bus, pci: pci::Device) -> Result<Card, &'static 
         receive.publish(slot as u16);
     }
     Ok(Card {
+        device,
         mac,
         receive,
         transmit,

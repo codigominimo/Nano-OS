@@ -75,7 +75,25 @@ fn count(length: usize) -> u32 {
     ONES | (length as u32).wrapping_neg() & 0x0FFF
 }
 
+/// Interrupciones activadas: hay que repetirlo en cada escritura de CSR0.
+const ENABLE_INTERRUPTS: u32 = 0x40;
+
+/// El estado es el puerto base. Solo corre con el kernel parado o el usuario, así
+/// que no parte la pareja RAP/RDP de nadie.
+extern "C" fn interrupt(base: u64) -> bool {
+    let base = base as u16;
+    outl(base + RAP, 0);
+    let status = inl(base + RDP);
+    // Bit 7: hay causa. Las de 8 a 14 se borran escribiendo un uno.
+    let ours = status & 0x80 != 0;
+    if ours {
+        outl(base + RDP, status & 0x7F00 | ENABLE_INTERRUPTS);
+    }
+    ours
+}
+
 struct Card {
+    interrupts: u32,
     base: u16,
     mac: [u8; 6],
     receive: Ring<RECEIVERS>,
@@ -143,7 +161,7 @@ impl Nic for Card {
             .set(index, [address, OWN | WHOLE | count(length), 0, 0]);
         self.send.advance();
         // Transmitir ya (`TDMD`), sin esperar al sondeo de la tarjeta.
-        self.set_csr(0, 0x08);
+        self.set_csr(0, 0x08 | self.interrupts);
         let ring = &self.send;
         self.stuck = !card::settle(self.tsc_khz, 500, || ring.get(index)[1] & OWN == 0);
     }
@@ -206,6 +224,7 @@ fn open(platform: &mut Platform, device: pci::Device) -> Result<Card, &'static s
     unsafe { core::ptr::write_volatile(block as *mut [u32; 7], words) };
 
     let card = Card {
+        interrupts: 0,
         base,
         mac,
         receive,
@@ -242,7 +261,11 @@ impl<'a> Module<Platform<'a>> for Driver {
         devices: &[pci::Device],
     ) -> Result<(), &'static str> {
         for &device in devices {
-            let card = open(platform, device)?;
+            let mut card = open(platform, device)?;
+            if crate::irq::attach(platform, device, u64::from(card.base), interrupt) {
+                card.interrupts = ENABLE_INTERRUPTS;
+                card.set_csr(0, ENABLE_INTERRUPTS);
+            }
             platform.nics.push(Box::new(card));
         }
         Ok(())

@@ -39,7 +39,8 @@ impl<'a> Module<Platform<'a>> for Driver {
         devices: &[pci::Device],
     ) -> Result<(), &'static str> {
         for &device in devices {
-            let card = vmxnet3::open(platform, device)?;
+            let mut card = vmxnet3::open(platform, device)?;
+            card.interrupts(|state, handler| crate::irq::attach(platform, device, state, handler));
             platform.nics.push(Box::new(card));
         }
         Ok(())

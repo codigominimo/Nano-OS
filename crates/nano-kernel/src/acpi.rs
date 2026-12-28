@@ -205,6 +205,10 @@ pub fn walk<'a>(
 pub struct Processors {
     pub cpus: usize,
     pub io_apics: usize,
+    /// El IOAPIC que atiende las primeras líneas: dirección, o 0.
+    pub io_apic: u32,
+    /// Líneas ISA que no van a su misma entrada: origen, entrada y banderas.
+    pub overrides: [Option<(u8, u32, u16)>; 16],
 }
 
 /// Procesadores y controladores de interrupciones descritos en la MADT (`APIC`).
@@ -219,7 +223,21 @@ pub fn madt(data: &[u8]) -> Processors {
         let enabled = |at: usize| u32_at(entry, at).is_some_and(|flags| flags & 1 != 0);
         match kind {
             0 if enabled(4) => found.cpus += 1,
-            1 => found.io_apics += 1,
+            1 => {
+                found.io_apics += 1;
+                // Solo el que empieza en la entrada 0.
+                if u32_at(entry, 8) == Some(0) {
+                    found.io_apic = u32_at(entry, 4).unwrap_or(0);
+                }
+            }
+            2 => {
+                if let (Some(&source), Some(gsi), Some(&[low, high])) =
+                    (entry.get(3), u32_at(entry, 4), entry.get(8..10))
+                    && let Some(slot) = found.overrides.get_mut(usize::from(source))
+                {
+                    *slot = Some((source, gsi, u16::from_le_bytes([low, high])));
+                }
+            }
             9 if enabled(8) => found.cpus += 1,
             _ => {}
         }
@@ -357,7 +375,8 @@ mod tests {
             found,
             Processors {
                 cpus: 1,
-                io_apics: 1
+                io_apics: 1,
+                ..Processors::default()
             }
         );
     }

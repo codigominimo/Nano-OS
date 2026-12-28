@@ -158,6 +158,9 @@ impl Console {
         let mut line = String::new();
         loop {
             let Some(byte) = self.key() else {
+                // Aquí no hay procesos ni reposo: es cuando entran las
+                // interrupciones de los dispositivos.
+                crate::timer::service();
                 let pause = rdtsc() + 100_000;
                 while rdtsc() < pause {
                     core::hint::spin_loop();

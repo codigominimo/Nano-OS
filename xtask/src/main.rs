@@ -1,4 +1,4 @@
-//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|console|measure|installer|serve|desktop|ai|app|virt|nics|iso>`.
+//! Tareas de desarrollo: `cargo xtask <build|run|boot|repo|demo|test|console|measure|installer|serve|desktop|ai|app|virt|nics|disks|irqs|iso>`.
 
 mod ai_tests;
 mod app_tests;
@@ -854,6 +854,8 @@ fn main() -> ExitCode {
         "app" => apps::command(&env::args().skip(2).collect::<Vec<_>>()),
         // Solo lo que toca a las tarjetas de red, en las tres arquitecturas.
         "nics" => setup_tests::nics().and_then(|()| virt::nics()),
+        "disks" => install_tests::run().and_then(|()| virt::disks()),
+        "irqs" => setup_tests::irqs().and_then(|()| virt::irqs()),
         "virt" => {
             let arg = |n| env::args().nth(n).unwrap_or_default();
             match arg(3).as_str() {
@@ -862,7 +864,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            Err("uso: cargo xtask <build|run|boot|repo|demo|test|console|measure|installer|serve|desktop|ai|app|virt|nics|iso>".into())
+            Err("uso: cargo xtask <build|run|boot|repo|demo|test|console|measure|installer|serve|desktop|ai|app|virt|nics|disks|irqs|iso>".into())
         }
     };
     match result {

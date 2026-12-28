@@ -269,6 +269,7 @@ impl Loader {
                 net,
                 firmware: nano_driver::firmware::request,
                 on_interrupt,
+                wait: crate::timer::wait,
             };
             nano_driver::stops::entering(package.name);
             platform.grant = Some(Grant::new(device));

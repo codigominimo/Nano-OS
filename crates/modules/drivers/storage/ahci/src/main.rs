@@ -1,4 +1,5 @@
-//! Controlador AHCI (discos SATA), una orden cada vez y sin interrupciones.
+//! Controlador AHCI (discos SATA), una orden cada vez. Las espera dormido hasta
+//! su interrupción, o girando si no puede tenerla.
 //! Las unidades ópticas y los multiplicadores de puertos se ignoran.
 #![no_std]
 #![no_main]
@@ -6,7 +7,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use nano_driver::disk::{self, Kernel, SECTOR, Sectors, memory_bar};
-use nano_driver::virtio::{Bus, wait_ms};
+use nano_driver::virtio::{Bus, sleep_ms, wait_ms};
 use nano_driver::{FAILED, Host, NOT_MINE, OK, PciDevice, VERSION};
 
 #[cfg(target_arch = "x86_64")]
@@ -19,12 +20,18 @@ include!("../../../../../nano-driver/runtime.rs");
 const CAP2: u64 = 0x24;
 const BOHC: u64 = 0x28;
 const GHC: u64 = 0x04;
+const HBA_IS: u64 = 0x08;
+/// Interrupciones del adaptador.
+const GHC_IE: u32 = 2;
 const PI: u64 = 0x0C;
 const PORTS: u64 = 0x100;
 const PORT: u64 = 0x80;
 const CLB: u64 = 0x00;
 const FB: u64 = 0x08;
 const IS: u64 = 0x10;
+const IE: u64 = 0x14;
+/// Las que acaban una orden: FIS de registro o PIO, DMA y error.
+const COMPLETIONS: u32 = 0x07 | TASK_ERROR;
 const CMD: u64 = 0x18;
 const TFD: u64 = 0x20;
 const SIG: u64 = 0x24;
@@ -60,7 +67,26 @@ fn write(address: u64, value: u32) {
     unsafe { write_volatile(address as *mut u32, value) }
 }
 
+/// El estado es la base del adaptador. Si avisa, se calla entero: el puerto
+/// conserva lo ocurrido para quien esperaba.
+extern "C" fn interrupt(base: u64) -> bool {
+    let control = read(base + GHC);
+    let ours = control & GHC_IE != 0 && read(base + HBA_IS) != 0;
+    if ours {
+        write(base + GHC, control & !GHC_IE);
+    }
+    ours
+}
+
+/// Cómo dormir hasta la interrupción.
+#[derive(Clone, Copy)]
+struct Sleep {
+    base: u64,
+    wait: extern "C" fn(),
+}
+
 struct Port {
+    sleep: Option<Sleep>,
     registers: u64,
     commands: u64,
     data: u64,
@@ -108,9 +134,18 @@ impl Port {
         }
         let port = self.registers;
         write(port + IS, u32::MAX);
+        if let Some(sleep) = self.sleep {
+            write(sleep.base + HBA_IS, u32::MAX);
+            write(port + IE, COMPLETIONS);
+            write(sleep.base + GHC, read(sleep.base + GHC) | GHC_IE);
+        }
         fence(Ordering::SeqCst);
         write(port + CI, 1);
-        self.wait(|| read(port + CI) & 1 == 0 || read(port + IS) & TASK_ERROR != 0)?;
+        let wait = self.sleep.map(|sleep| sleep.wait);
+        sleep_ms(wait, self.tsc_khz, TIMEOUT_MS, || {
+            read(port + CI) & 1 == 0 || read(port + IS) & TASK_ERROR != 0
+        })
+        .ok()?;
         fence(Ordering::SeqCst);
         let failed = read(port + IS) & TASK_ERROR != 0 || read(port + TFD) & 1 != 0;
         (!failed).then_some(())
@@ -130,11 +165,12 @@ impl Port {
     }
 
     /// Deja el puerto en marcha; `None` si no hay en él un disco utilizable.
-    fn open(kernel: &mut Kernel, registers: u64) -> Option<Self> {
+    fn open(kernel: &mut Kernel, registers: u64, sleep: Option<Sleep>) -> Option<Self> {
         if read(registers + SSTS) & 0xF != 3 {
             return None;
         }
         let mut port = Self {
+            sleep,
             registers,
             commands: 0,
             data: 0,
@@ -212,10 +248,16 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
         let _ = wait_ms(host.tsc_khz, 2000, || read(base + BOHC) & 1 == 0);
     }
     write(base + GHC, read(base + GHC) | 1 << 31);
+    // Calladas hasta que haya una orden en marcha.
+    write(base + GHC, read(base + GHC) & !GHC_IE);
+    let sleep = (host.on_interrupt)(host.context, base, interrupt).then_some(Sleep {
+        base,
+        wait: host.wait,
+    });
     let implemented = read(base + PI);
     for index in (0..32).filter(|i| implemented & (1 << i) != 0) {
         let registers = base + PORTS + index * PORT;
-        if let Some(port) = Port::open(&mut kernel, registers)
+        if let Some(port) = Port::open(&mut kernel, registers, sleep)
             && disk::add(host, port).is_none()
         {
             return FAILED;

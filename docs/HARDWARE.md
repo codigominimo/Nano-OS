@@ -18,7 +18,7 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | Device tree | RAM, reservations, PCI, matrix keypad | general enumeration |
 | I2C, SPI, GPIO | DesignWare I2C and SPI of Intel LPSS, matrix over PL061 | a common bus |
 | SDIO | nothing | everything |
-| Interrupts | timer; MSI (x86-64) and INTx (ARM64, RISC-V) for loadable drivers | IOAPIC, MSI on `virt`; real drivers still poll |
+| Interrupts | timer; MSI and MSI-X (x86-64, ARM64, RISC-V with AIA), lines through IOAPIC or PIC (x86-64), GIC and PLIC; disks, wired and virtio-net, xHCI | lines 16-23 (need AML); virtio keyboard, mouse and display poll; untested on real hardware |
 | DMA | each driver takes frames and hands out physical addresses | DMA API and IOMMU: a device can read and write all RAM |
 | Resources | `map_mmio` maps whatever is asked | assignment and conflict detection |
 | Loadable drivers | signed PE or ELF, ABI 5 | provide disk, network and watchdog; register stop and interrupt; fully privileged |
@@ -115,9 +115,11 @@ Stage 1 is done: `lshw` lists every PCI device with its driver (`-v` adds BAR ad
 
 Stage 2: a loadable driver can only map its own device's BARs and write its own configuration; `lshw -v` shows the DMA memory each one asked for. Driver interface 5 adds: a call before power-off or reboot (NVMe and the 6300ESB watchdog), after which the kernel takes DMA away; removal at run time with `rmmod`, refused if the driver holds a disk or a network in use; handing over network cards; interrupt registration (tested only with `edu`, a QEMU test device); and requests for signed firmware from the medium (no driver uses it yet, and nothing is downloaded from the repository). xHCI lives in `nano-driver` and is linked into both kernels.
 
-Pending: the x86-64 installer does not serve interrupts (they stay pending until the system runs); no real driver uses them; there is no per-device DMA API; and on ARM64 and RISC-V, USB disks and USB network are wired up but never run. Without an IOMMU, none of this stops a device from reaching memory it was not given.
+Pending: there is no per-device DMA API; and on ARM64 and RISC-V, USB disks and USB network are wired up but never run. Without an IOMMU, none of this stops a device from reaching memory it was not given.
 
 Stage 3: the network cards live in `nano-driver`; on ARM64 and RISC-V they are loadable drivers carried on the installation medium (`intel-net-virt`, `realtek-net-virt`, `vmxnet3-virt`), tested in QEMU by serving a web site. x86-64 still links them in, since it needs them to download. `cargo xtask nics` runs only these tests.
+
+Stage 4: driver interface 6 adds `wait`, which sleeps until the next interrupt. NVMe, AHCI, IDE, virtio-blk, virtio-scsi, PVSCSI, LSI (mptsas), MegaRAID, SD/eMMC and the xHCI controller wait this way; network cards signal on receive, to wake the kernel. x86-64 uses MSI or MSI-X and otherwise the ISA line through the IOAPIC (or the PIC without one); ARM64, MSI and MSI-X through GICv2m or INTx; RISC-V, INTx through the PLIC or, with `aia=aplic-imsic`, APLIC and IMSIC. Tested in QEMU (`cargo xtask disks`, `nics`, `irqs`). `irqs` checks delivery for NVMe, AHCI and virtio-blk; `disks`, for virtio-scsi, PVSCSI, mptsas and MegaRAID on x86-64. SD delivery was confirmed once by forcing the wait, since the emulated card answers instantly. No test checks delivery to IDE, the network cards or xHCI: only that they keep working. The kernel is still single-threaded. Never tried on real hardware.
 
 ## 5. For real hardware
 

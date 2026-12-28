@@ -28,6 +28,11 @@ impl Registers {
         Ok(Self(base))
     }
 
+    /// La dirección de un registro, para el manejador de su interrupción.
+    pub fn address(self, at: u64) -> u64 {
+        self.0 + at
+    }
+
     pub fn read8(self, at: u64) -> u8 {
         // SAFETY: registro mapeado sin caché; `open` cubre los que se usan.
         unsafe { read_volatile((self.0 + at) as *const u8) }
@@ -57,6 +62,33 @@ impl Registers {
     pub fn write64(self, at: u64, value: u64) {
         self.write32(at, value as u32);
         self.write32(at + 4, (value >> 32) as u32);
+    }
+}
+
+/// Manejador para un registro de causas que se borra al leerlo.
+pub extern "C" fn read_clears(cause: u64) -> bool {
+    // SAFETY: registro mapeado que entregó la tarjeta al registrar.
+    let value = unsafe { read_volatile(cause as *const u32) };
+    value != 0 && value != u32::MAX
+}
+
+/// Manejador para causas de 16 bits que se borran escribiéndolas.
+pub extern "C" fn write_clears16(cause: u64) -> bool {
+    // SAFETY: como en `read_clears`.
+    unsafe {
+        let value = read_volatile(cause as *const u16);
+        write_volatile(cause as *mut u16, value);
+        value != 0 && value != u16::MAX
+    }
+}
+
+/// Como [`write_clears16`], con un registro de 32 bits.
+pub extern "C" fn write_clears32(cause: u64) -> bool {
+    // SAFETY: como en `read_clears`.
+    unsafe {
+        let value = read_volatile(cause as *const u32);
+        write_volatile(cause as *mut u32, value);
+        value != 0 && value != u32::MAX
     }
 }
 

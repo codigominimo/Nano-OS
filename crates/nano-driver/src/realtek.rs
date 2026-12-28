@@ -2,6 +2,7 @@
 //! las gigabit (8168/8111) y las de 2,5 gigabit (8125/8126).
 
 use crate::card::{self, BUFFER, Registers, Ring};
+use crate::irq::Handler;
 use crate::virtio::Bus;
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci;
@@ -61,6 +62,21 @@ pub struct Card {
 }
 
 /// Descriptor que entrega el búfer en `address` a la tarjeta.
+impl Card {
+    /// Que avise al recibir.
+    pub fn interrupts(&mut self, register: impl FnOnce(u64, Handler) -> bool) {
+        // El 8125 movió los dos registros y los hizo de 32 bits.
+        let registers = self.registers;
+        if self.family == Family::Multigigabit {
+            if register(registers.address(INTERRUPTS), card::write_clears32) {
+                registers.write32(0x38, 1);
+            }
+        } else if register(registers.address(INTERRUPTS + 2), card::write_clears16) {
+            registers.write16(INTERRUPTS, 1);
+        }
+    }
+}
+
 fn owned(index: usize, entries: usize, flags: u32, address: u64) -> [u32; 4] {
     let end = if index == entries - 1 { END } else { 0 };
     [OWN | end | flags, 0, address as u32, (address >> 32) as u32]

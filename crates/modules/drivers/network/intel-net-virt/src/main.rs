@@ -22,7 +22,10 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     }
     let added = intel::open(&mut Kernel(host), device.pci())
         .ok()
-        .and_then(|card| nic::add(host, card));
+        .and_then(|mut card| {
+            card.interrupts(|state, handler| (host.on_interrupt)(host.context, state, handler));
+            nic::add(host, card)
+        });
     match added {
         Some(()) => OK,
         None => FAILED,

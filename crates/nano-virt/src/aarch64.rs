@@ -30,10 +30,14 @@ pub fn sync_code(start: u64, length: u64) {
 }
 const UART: u64 = 0x0900_0000;
 const GICD: u64 = 0x0800_0000;
+/// Marco GICv2m: una escritura en `SETSPI` levanta esa interrupción.
+const V2M: u64 = 0x0802_0000;
+const V2M_TYPER: u64 = V2M + 0x008;
+const V2M_SETSPI: u64 = V2M + 0x040;
 const GICC: u64 = 0x0801_0000;
 /// PL031: cuenta segundos desde 1970.
 const RTC: u64 = 0x0901_0000;
-pub const DEVICES: &[u64] = &[UART, GICD, GICC, RTC];
+pub const DEVICES: &[u64] = &[UART, GICD, GICC, V2M, RTC];
 
 pub fn rtc() -> u64 {
     u64::from(read32(RTC))
@@ -283,8 +287,12 @@ fn interrupt() {
         arm(INTERVAL.load(Ordering::Relaxed));
     } else if (32..1020).contains(&line) {
         match nano_driver::irq::dispatch(line) {
+            // Un mensaje sin dueño no se repite; una línea, sí.
+            Served::Nobody if message_line(line) => {}
             Served::Nobody => write32(GICD + 0x180 + u64::from(line / 32) * 4, 1 << (line % 32)),
-            Served::First => crate::println!("NANO irq=ok source={line}"),
+            Served::First(vendor, id) => {
+                crate::println!("NANO irq=ok source={line} device={vendor:04x}:{id:04x}")
+            }
             Served::Again => {}
         }
     }
@@ -295,15 +303,49 @@ static INTERVAL: AtomicU64 = AtomicU64::new(0);
 
 /// La primera de las cuatro líneas INTx de PCIe.
 pub const PCI_IRQ: u32 = 35;
-/// Las líneas 32 a 63 que han pedido los controladores.
-static LINES: AtomicU32 = AtomicU32::new(0);
+/// Las líneas 32 a 95 que han pedido los controladores.
+static LINES: AtomicU64 = AtomicU64::new(0);
+/// Las que da GICv2m, repartidas en orden.
+static NEXT_MESSAGE: AtomicU32 = AtomicU32::new(0);
+
+fn message_range() -> (u32, u32) {
+    let typer = read32(V2M_TYPER);
+    (typer >> 16 & 0x3FF, typer & 0x3FF)
+}
+
+fn message_line(line: u32) -> bool {
+    let (first, count) = message_range();
+    (first..first + count).contains(&line)
+}
+
+/// El GIC no depende del árbol.
+pub fn interrupts_init(_aia: bool) {}
+
+/// Dónde escribir y qué línea, para un aviso por mensaje.
+pub fn msi() -> Option<(u32, u32)> {
+    let (first, count) = message_range();
+    let next = NEXT_MESSAGE.load(Ordering::Relaxed);
+    let line = first + next;
+    if first < 32 || next >= count || line >= 96 {
+        return None;
+    }
+    NEXT_MESSAGE.store(next + 1, Ordering::Relaxed);
+    Some((V2M_SETSPI as u32, line))
+}
+
+pub fn msi_enable(line: u32) {
+    // Por flanco: bit alto del par de cada línea en ICFGR.
+    let at = GICD + 0xC00 + u64::from(line / 16) * 4;
+    write32(at, read32(at) | 2 << (line % 16 * 2));
+    irq_enable(line);
+}
 
 pub fn irq_enable(line: u32) {
     LINES.fetch_or(1 << (line - 32), Ordering::Relaxed);
     // Destino: el procesador 0.
     // SAFETY: registro de un byte del distribuidor.
     unsafe { ((GICD + 0x800 + u64::from(line)) as *mut u8).write_volatile(1) };
-    write32(GICD + 0x104, 1 << (line - 32));
+    write32(GICD + 0x100 + u64::from(line / 32) * 4, 1 << (line % 32));
 }
 
 fn write32(address: u64, value: u32) {
@@ -410,7 +452,20 @@ fn arm(interval: u64) {
     }
 }
 
+/// Se puede esperar a una interrupción: el temporizador acabará despertando.
+static TICKING: AtomicU32 = AtomicU32::new(0);
+
+/// El `wait` de los controladores. Con las interrupciones enmascaradas, como
+/// dentro del kernel, `wfi` despierta igual y se atiende aquí.
+pub extern "C" fn wait() {
+    if TICKING.load(Ordering::Relaxed) != 0 {
+        idle();
+        interrupt();
+    }
+}
+
 pub fn timer_start(interval: u64) {
+    TICKING.store(1, Ordering::Relaxed);
     INTERVAL.store(interval, Ordering::Relaxed);
     write32(GICD, 1);
     // El firmware puede haber dejado otras habilitadas.
@@ -418,7 +473,9 @@ pub fn timer_start(interval: u64) {
         write32(GICD + 0x180 + bank * 4, u32::MAX);
     }
     write32(GICD + 0x100, 1 << TIMER_IRQ);
-    write32(GICD + 0x104, LINES.load(Ordering::Relaxed));
+    let lines = LINES.load(Ordering::Relaxed);
+    write32(GICD + 0x104, lines as u32);
+    write32(GICD + 0x108, (lines >> 32) as u32);
     write32(GICC + 4, 0xFF);
     write32(GICC, 1);
     arm(interval);
@@ -427,6 +484,7 @@ pub fn timer_start(interval: u64) {
 }
 
 pub fn timer_stop() {
+    TICKING.store(0, Ordering::Relaxed);
     // SAFETY: enmascara las interrupciones y apaga el temporizador.
     unsafe {
         asm!("msr daifset, #2");
