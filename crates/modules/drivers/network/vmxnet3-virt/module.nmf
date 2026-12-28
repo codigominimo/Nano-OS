@@ -1,0 +1,11 @@
+[module]
+name = vmxnet3-virt
+version = 1.0.0
+kind = driver
+arch = aarch64 riscv64
+abi = 5
+delivery = package
+hardware = pci:15ad:07b0
+vendor = VMware
+capabilities = ethernet
+limits = Has to be on the medium

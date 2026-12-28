@@ -35,15 +35,16 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | hda (a beep only), i6300esb | loadable | QEMU | no | no |
 | virtio-net, virtio-gpu, virtio-input, virtio-rng | in the kernel | QEMU | QEMU | QEMU |
 | intel-net | in the kernel (loadable `intel-net-virt` outside x86-64) | QEMU (e1000, e1000e, igb) | QEMU (e1000, igb) | QEMU (e1000, igb) |
-| realtek-net | in the kernel | QEMU (rtl8139); gigabit never run | no | no |
-| pcnet, vmxnet3, USB network (CDC-ECM, RNDIS) | in the kernel | QEMU | no | no |
+| realtek-net | in the kernel (loadable `realtek-net-virt` outside x86-64) | QEMU (rtl8139); gigabit never run | QEMU (rtl8139) | QEMU (rtl8139) |
+| vmxnet3 | in the kernel (loadable `vmxnet3-virt` outside x86-64) | QEMU | QEMU | QEMU |
+| pcnet, USB network (CDC-ECM, RNDIS) | in the kernel | QEMU | no (USB network never run) | no (USB network never run) |
 | PS/2, USB HID, HID pointers | in the kernel | QEMU; physical USB keyboard on a laptop | QEMU (USB keyboard only) | QEMU (USB keyboard only) |
 | UHCI, OHCI, EHCI, Apple SPI, classic Bluetooth | in the kernel | never run | no | no |
 | I2C-HID | in the kernel | against a simulated controller only | no | no |
 | GPIO matrix | in the kernel | no | never run | never run |
 | GOP framebuffer | firmware | QEMU and physical | no | no |
 
-In short: storage, USB and the Intel cards are now portable; the rest of networking is still x86-64 only.
+In short: storage, USB and the Intel, Realtek and vmxnet3 cards are now portable; PCnet, which uses I/O ports, stays on x86-64.
 
 ## 2. Viability matrix
 
@@ -115,6 +116,8 @@ Stage 1 is done: `lshw` lists every PCI device with its driver (`-v` adds BAR ad
 Stage 2: a loadable driver can only map its own device's BARs and write its own configuration; `lshw -v` shows the DMA memory each one asked for. Driver interface 5 adds: a call before power-off or reboot (NVMe and the 6300ESB watchdog), after which the kernel takes DMA away; removal at run time with `rmmod`, refused if the driver holds a disk or a network in use; handing over network cards; interrupt registration (tested only with `edu`, a QEMU test device); and requests for signed firmware from the medium (no driver uses it yet, and nothing is downloaded from the repository). xHCI lives in `nano-driver` and is linked into both kernels.
 
 Pending: the x86-64 installer does not serve interrupts (they stay pending until the system runs); no real driver uses them; there is no per-device DMA API; and on ARM64 and RISC-V, USB disks and USB network are wired up but never run. Without an IOMMU, none of this stops a device from reaching memory it was not given.
+
+Stage 3: the network cards live in `nano-driver`; on ARM64 and RISC-V they are loadable drivers carried on the installation medium (`intel-net-virt`, `realtek-net-virt`, `vmxnet3-virt`), tested in QEMU by serving a web site. x86-64 still links them in, since it needs them to download. `cargo xtask nics` runs only these tests.
 
 ## 5. For real hardware
 

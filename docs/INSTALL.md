@@ -161,8 +161,10 @@ Kernel, the virtio bus, network and randomness drivers, the Intel, Realtek, PCne
 | `intel-net` | e1000 and e1000e (including I217, I218 and I219), 82576, I210, I350, I225 and I226 | QEMU: `e1000`, `e1000e`, `igb` |
 | `intel-net-virt` | the same Intel cards on ARM64 and RISC-V; has to be on the medium | QEMU: `e1000`, `igb` |
 | `realtek-net` | 8139C+, 8168/8111, 8125 and 8126 | QEMU: `rtl8139` |
+| `realtek-net-virt` | the same Realtek cards on ARM64 and RISC-V; has to be on the medium | QEMU: `rtl8139` |
 | `pcnet` | AMD PCnet-PCI (VirtualBox and old virtual machines) | QEMU: `pcnet` |
 | `vmxnet3` | VMware paravirtual | QEMU: `vmxnet3` |
+| `vmxnet3-virt` | the same on ARM64 and RISC-V; has to be on the medium | QEMU: `vmxnet3` |
 | `usb-input` | USB network: CDC-ECM adapters and RNDIS (Android phones sharing their connection), directly or behind a hub | QEMU: `usb-net`, in both modes |
 
 The I219, I225/I226 and every Realtek gigabit and 2.5 gigabit card are **untested**: QEMU does not emulate them. With several cards, the first one that gets an address is used; without a cable, each one delays the boot by a few seconds.

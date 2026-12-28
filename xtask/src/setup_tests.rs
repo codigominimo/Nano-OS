@@ -112,6 +112,53 @@ pub fn console() -> Result<(), String> {
     })
 }
 
+/// Las tarjetas cableadas que sabe emular QEMU, y la de USB.
+fn cards(online: &Path) -> Result<(), String> {
+    for (model, module) in [
+        ("e1000", "intel-net"),
+        ("e1000e", "intel-net"),
+        ("igb", "intel-net"),
+        ("rtl8139", "realtek-net"),
+        ("pcnet", "pcnet"),
+        ("vmxnet3", "vmxnet3"),
+        ("usb-net", "usb-input"),
+    ] {
+        let disk = blank_disk("disk-nic.img")?;
+        let args = disk_args(&disk, "");
+        let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let device = format!("{model},netdev=n0");
+        extra.extend([NETWORK[0], NETWORK[1]]);
+        if model == "usb-net" {
+            extra.extend(["-device", "qemu-xhci"]);
+        }
+        extra.extend([NETWORK[2], &device]);
+        let run = qemu::converse(online, &extra, &answers("server"), true, TIMEOUT)?;
+        let active = format!("NANO module.{module}=active devices=1");
+        contains(
+            &run.serial,
+            &[
+                &active,
+                "NANO net.ip=10.0.2.15 source=dhcp",
+                "NANO install=ok disk=0",
+            ],
+        )
+        .map_err(|e| format!("{model}: {e}"))?;
+        println!("ok setup::installs-over-{model}");
+    }
+    Ok(())
+}
+
+/// Solo las tarjetas de red: `cargo xtask nics`.
+pub fn nics() -> Result<(), String> {
+    let port = repo::serve(
+        repo::generate()?,
+        Ipv4Addr::LOCALHOST,
+        0,
+        repo::Log::default(),
+    )?;
+    cards(&medium("nano-setup-test", host(port), None)?)
+}
+
 pub fn run() -> Result<(), String> {
     let directory = repo::generate()?;
     let log = repo::Log::default();
@@ -400,38 +447,7 @@ pub fn run() -> Result<(), String> {
         qemu::answer(&extra, typed, TIMEOUT)
     })?;
     console()?;
-    // Las tarjetas cableadas que sabe emular QEMU, y la de USB.
-    for (model, module) in [
-        ("e1000", "intel-net"),
-        ("e1000e", "intel-net"),
-        ("igb", "intel-net"),
-        ("rtl8139", "realtek-net"),
-        ("pcnet", "pcnet"),
-        ("vmxnet3", "vmxnet3"),
-        ("usb-net", "usb-input"),
-    ] {
-        let disk = blank_disk("disk-nic.img")?;
-        let args = disk_args(&disk, "");
-        let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
-        let device = format!("{model},netdev=n0");
-        extra.extend([NETWORK[0], NETWORK[1]]);
-        if model == "usb-net" {
-            extra.extend(["-device", "qemu-xhci"]);
-        }
-        extra.extend([NETWORK[2], &device]);
-        let run = qemu::converse(&online, &extra, &answers("server"), true, TIMEOUT)?;
-        let active = format!("NANO module.{module}=active devices=1");
-        contains(
-            &run.serial,
-            &[
-                &active,
-                "NANO net.ip=10.0.2.15 source=dhcp",
-                "NANO install=ok disk=0",
-            ],
-        )
-        .map_err(|e| format!("{model}: {e}"))?;
-        println!("ok setup::installs-over-{model}");
-    }
+    cards(&online)?;
 
     // Una interrupción llega a un controlador cargado.
     let disk = blank_disk("disk-irq.img")?;

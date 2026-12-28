@@ -18,6 +18,8 @@ members = [
     "crates/nano-loader",
     "crates/modules/drivers/storage/virtio-scsi",
     "crates/modules/drivers/network/intel-net-virt",
+    "crates/modules/drivers/network/vmxnet3-virt",
+    "crates/modules/drivers/network/realtek-net-virt",
     "crates/modules/drivers/platform/edu",
     "crates/modules/drivers/storage/ide",
     "crates/modules/drivers/storage/pvscsi",

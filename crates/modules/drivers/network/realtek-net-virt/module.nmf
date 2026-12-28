@@ -1,0 +1,11 @@
+[module]
+name = realtek-net-virt
+version = 1.0.0
+kind = driver
+arch = aarch64 riscv64
+abi = 5
+delivery = package
+hardware = pci:10ec:8139 pci:10ec:8136 pci:10ec:8161 pci:10ec:8168 pci:10ec:8169 pci:10ec:8125 pci:10ec:8126
+vendor = Realtek
+capabilities = ethernet
+limits = Gigabit never run; has to be on the medium

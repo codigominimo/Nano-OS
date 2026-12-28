@@ -35,15 +35,16 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 | hda (solo un pitido), i6300esb | cargable | QEMU | no | no |
 | virtio-net, virtio-gpu, virtio-input, virtio-rng | en el kernel | QEMU | QEMU | QEMU |
 | intel-net | en el kernel (cargable `intel-net-virt` fuera de x86-64) | QEMU (e1000, e1000e, igb) | QEMU (e1000, igb) | QEMU (e1000, igb) |
-| realtek-net | en el kernel | QEMU (rtl8139); gigabit sin ejecutar | no | no |
-| pcnet, vmxnet3, red USB (CDC-ECM, RNDIS) | en el kernel | QEMU | no | no |
+| realtek-net | en el kernel (cargable `realtek-net-virt` fuera de x86-64) | QEMU (rtl8139); gigabit sin ejecutar | QEMU (rtl8139) | QEMU (rtl8139) |
+| vmxnet3 | en el kernel (cargable `vmxnet3-virt` fuera de x86-64) | QEMU | QEMU | QEMU |
+| pcnet, red USB (CDC-ECM, RNDIS) | en el kernel | QEMU | no (la red USB, sin ejecutar) | no (la red USB, sin ejecutar) |
 | PS/2, USB HID, punteros HID | en el kernel | QEMU; teclado USB físico en un portátil | QEMU (solo teclado USB) | QEMU (solo teclado USB) |
 | UHCI, OHCI, EHCI, SPI de Apple, Bluetooth clásico | en el kernel | sin ejecutar | no | no |
 | I2C-HID | en el kernel | solo contra un controlador simulado | no | no |
 | Matriz por GPIO | en el kernel | no | sin ejecutar | sin ejecutar |
 | Framebuffer GOP | firmware | QEMU y físico | no | no |
 
-Conclusión: el almacenamiento, el USB y las tarjetas Intel ya son portables; el resto de la red sigue solo en x86-64.
+Conclusión: el almacenamiento, el USB y las tarjetas Intel, Realtek y vmxnet3 ya son portables; PCnet, que usa puertos de entrada/salida, se queda en x86-64.
 
 ## 2. Matriz de viabilidad
 
@@ -113,6 +114,8 @@ Cada etapa acaba con pruebas en el anfitrión y en QEMU en las tres arquitectura
 La etapa 1 está hecha: `lshw` lista cada dispositivo PCI con su controlador (`-v` añade las direcciones de las BAR y la línea de interrupción), y los USB, I2C y SPI sin él. Los manifiestos llevan identificadores `pci:` y `pci-class:` y, en los controladores, `vendor`, `capabilities`, `limits` y `tested`; `firmware` se admite, pero ningún controlador lo necesita todavía. Las versiones anteriores no pueden leer un catálogo con estos campos. No se ha hecho: los tamaños de las BAR ni la detección de conflictos (van con la etapa 2).
 
 Etapa 2, hasta ahora: un controlador cargable solo puede mapear las BAR de su dispositivo y escribir en su propia configuración; `lshw -v` muestra la memoria DMA que pidió cada uno; y la interfaz de controladores 5 permite pedir que lo llamen antes de apagar o reiniciar (lo hacen NVMe y el watchdog 6300ESB), tras lo cual el kernel quita el permiso de DMA a todos los dispositivos con controlador. Un controlador cargable también puede entregar una tarjeta de red al kernel; `intel-net-virt` es el primero, para tarjetas Intel en ARM64 y RISC-V, **sin ejecutar**: tiene que ir en el medio de instalación y no puede descargarse a sí mismo. El controlador xHCI (teclados, ratones y red USB) vive ahora en `nano-driver` y va enlazado en los dos kernels, porque la entrada va en la ISO; por eso no se ha añadido una interfaz de entrada cargable. En ARM64 y RISC-V **no se ha ejecutado nunca**, y allí la red y los discos USB no están conectados. Pendiente: retirar un controlador en marcha, registro de interrupciones y petición de firmware. Sin IOMMU, esto no impide que un dispositivo llegue a memoria que no se le dio.
+
+Etapa 3: las tarjetas de red viven en `nano-driver`; en ARM64 y RISC-V son controladores cargables que van en el medio de instalación (`intel-net-virt`, `realtek-net-virt`, `vmxnet3-virt`), probados en QEMU sirviendo una web. x86-64 las sigue llevando enlazadas, porque las necesita para descargar. `cargo xtask nics` ejecuta solo estas pruebas.
 
 ## 5. Para probar en hardware real
 
