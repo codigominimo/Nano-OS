@@ -51,7 +51,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ls", "ls [-l] [-a] [path]..."),
     ("logout", "logout"),
     ("lsblk", "lsblk"),
-    ("lshw", "lshw"),
+    ("lshw", "lshw [-v]"),
     ("lsmod", "lsmod"),
     ("lspci", "lspci"),
     ("lsusb", "lsusb"),

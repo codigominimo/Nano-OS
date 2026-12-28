@@ -19,7 +19,6 @@ mod paging;
 mod power;
 mod process;
 mod ps2;
-mod rtc;
 mod selftest;
 mod serial;
 mod spi;

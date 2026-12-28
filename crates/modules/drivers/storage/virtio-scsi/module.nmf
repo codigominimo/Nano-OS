@@ -6,4 +6,8 @@ arch = x86_64 aarch64 riscv64
 abi = 4
 delivery = package
 depends = virtio-pci>=1.0.0
-hardware = 1af4:1004 1af4:1048
+hardware = pci:1af4:1004 pci:1af4:1048
+vendor = Virtio
+capabilities = disk
+limits = First eight targets, LUN 0
+tested = x86_64:qemu aarch64:qemu riscv64:qemu

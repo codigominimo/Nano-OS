@@ -110,7 +110,7 @@ Each stage ends with host tests and QEMU tests on the three architectures, and a
 | 6 | Laptops and tablets: AML, physical I2C-HID, SDIO, audio | according to each machine's inventory |
 | 7 | Wi-Fi for a first documented chip, over a common stack | after stages 2, 4 and 6 |
 
-Stage 1 is done: `lshw` lists every PCI device with its driver, and USB, I2C and SPI devices without one. Tested on the host and, for PCI, in QEMU on the three architectures. Still pending from it: manifest fields (`vendor`, `firmware`, `capabilities`, `limits`, `tested`), identifiers in the catalog, resources, and unifying the clock code.
+Stage 1 is done: `lshw` lists every PCI device with its driver (`-v` adds BAR addresses and the interrupt line), and USB, I2C and SPI devices without one. Manifests carry `pci:` and `pci-class:` identifiers and, for drivers, `vendor`, `capabilities`, `limits` and `tested`; `firmware` is accepted but no driver needs it yet. Catalogs with these fields cannot be read by earlier versions. Not done: BAR sizes and conflict detection (they come with stage 2).
 
 ## 5. For real hardware
 
@@ -121,5 +121,3 @@ lspci -nn
 lsusb
 ls /sys/bus/sdio/devices /sys/bus/i2c/devices /sys/bus/acpi/devices
 ```
-
-Debt found while inspecting: `nano-boot/src/rtc.rs` repeats the clock reading that `nano-kernel/src/rtc.rs` already does; unify it in stage 1.

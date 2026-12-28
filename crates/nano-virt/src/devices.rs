@@ -224,7 +224,8 @@ pub fn start(
             "NANO pci 00:{:02x}.{} {:04x}:{:04x}",
             device.device, device.function, device.vendor, device.id
         );
-        nano_kernel::device::found(device);
+        let resources = pci::resources(&mut platform.ecam, device);
+        nano_kernel::device::found(device, &resources);
         if virtio_net::matches(device) {
             match network(&mut platform, device) {
                 Ok((card, config)) => {

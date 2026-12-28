@@ -1,6 +1,8 @@
 //! Enumeración PCI. El acceso al espacio de configuración lo aporta la
 //! plataforma, así que la lógica se prueba en el host.
 
+use alloc::{format, string::String};
+
 pub trait ConfigSpace {
     /// Registro de 32 bits en `offset` (múltiplo de 4).
     fn read(&mut self, bus: u8, device: u8, function: u8, offset: u8) -> u32;
@@ -69,6 +71,39 @@ pub fn scan(config: &mut impl ConfigSpace, mut visit: impl FnMut(Device)) {
     }
 }
 
+/// Dónde tiene `device` sus registros y qué línea de interrupción le puso el
+/// firmware: `mem=0x… io=0x… irq=…`. Solo lee, así que no dice tamaños.
+pub fn resources(config: &mut impl ConfigSpace, device: Device) -> String {
+    let mut read = |at| config.read(device.bus, device.device, device.function, at);
+    let mut out = String::new();
+    // Un puente solo tiene dos BAR; en su sitio de las otras hay otra cosa.
+    let count = if (read(0x0C) >> 16) & 0x7F == 0 { 6 } else { 2 };
+    let mut index = 0;
+    while index < count {
+        let low = read(0x10 + index * 4);
+        index += 1;
+        if low & 1 != 0 {
+            if low & !3 != 0 {
+                out += &format!(" io={:#x}", low & !3);
+            }
+            continue;
+        }
+        let mut address = u64::from(low & !0xF);
+        if low & 0b110 == 0b100 && index < count {
+            address |= u64::from(read(0x10 + index * 4)) << 32;
+            index += 1;
+        }
+        if address != 0 {
+            out += &format!(" mem={address:#x}");
+        }
+    }
+    let line = read(0x3C) & 0xFF;
+    if line != 0 && line != 0xFF {
+        out += &format!(" irq={line}");
+    }
+    out.trim_start().into()
+}
+
 /// Asigna direcciones a las BAR de memoria de `device`, para máquinas sin
 /// firmware que lo haga. Deja la memoria del dispositivo sin activar; `false`
 /// si no caben antes de `end`.
@@ -124,6 +159,35 @@ pub fn assign_bars<C: ConfigSpace>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_where_a_device_is() {
+        struct Registers([u32; 16]);
+        impl ConfigSpace for Registers {
+            fn read(&mut self, _: u8, _: u8, _: u8, offset: u8) -> u32 {
+                self.0[usize::from(offset / 4)]
+            }
+        }
+        let mut registers = Registers([0; 16]);
+        registers.0[4] = 0xC001;
+        registers.0[5] = 0xFEBF_0004;
+        registers.0[6] = 1;
+        registers.0[15] = 0x0100 | 11;
+        let device = Device {
+            bus: 0,
+            device: 1,
+            function: 0,
+            vendor: 1,
+            id: 2,
+            class: 0,
+            subclass: 0,
+            interface: 0,
+        };
+        assert_eq!(
+            resources(&mut registers, device),
+            "io=0xc000 mem=0x1febf0000 irq=11"
+        );
+    }
 
     /// Una BAR de 64 bits de 16 KiB en los índices 4 y 5.
     struct Bars([u32; 16]);

@@ -49,7 +49,7 @@ They work between file and text commands, not with `ps`, `free` or applications.
 - There are no wildcards (`*`), variables or scripts.
 - `mkdir`, `rmdir`, `rm -r` and `cp -r` to new folders work on FAT32 only.
 - `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
-- `lshw` lists each PCI device with the driver that took it, `-` when none did. USB, I2C and SPI devices are listed too, without saying who drives them. See [Nano Hardware](HARDWARE.md).
+- `lshw` lists each PCI device with the driver that took it, `-` when none did; `lshw -v` adds where its registers are. USB, I2C and SPI devices are listed too, without saying who drives them. See [Nano Hardware](HARDWARE.md).
 - `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.
 - Network commands block the machine until they end and Ctrl+C does not stop them. `wget` speaks plain HTTP only, and the file goes to the current folder (`-O -` shows it).
 - `less` goes forward only: space for more, `q` to leave.

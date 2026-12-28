@@ -130,8 +130,8 @@ fn cmos(register: u8) -> u8 {
     inb(0x71)
 }
 
-/// Escribe en la consola la hora del reloj de la placa.
-pub fn report_time() {
+/// La hora del reloj de la placa, si tiene uno que diga algo coherente.
+pub fn clock() -> Option<rtc::DateTime> {
     let read = || {
         // Sin actualización en curso, con un límite por si no hay reloj.
         for _ in 0..100_000 {
@@ -155,7 +155,12 @@ pub fn report_time() {
         }
         raw = again;
     }
-    if let Some(t) = rtc::decode(raw, cmos(0x0B)) {
+    rtc::decode(raw, cmos(0x0B))
+}
+
+/// Escribe en la consola la hora del reloj de la placa.
+pub fn report_time() {
+    if let Some(t) = clock() {
         let _ = writeln!(
             Serial,
             "NANO time={:04}-{:02}-{:02}T{:02}:{:02}:{:02} source=rtc",

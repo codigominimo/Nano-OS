@@ -17,6 +17,11 @@
 //! modules = httpd
 //! ```
 //!
+//! Los identificadores llevan delante el bus (`pci:8086:15be`,
+//! `pci-class:01.08.02`). Un controlador dice además de quién es su hardware
+//! (`vendor`), qué da (`capabilities`), qué no (`limits`), qué firmware pide
+//! (`firmware`) y dónde se ha probado (`tested = x86_64:qemu aarch64:hw`).
+//!
 //! Los textos analizados se conservan en el heap hasta el apagado.
 
 use crate::module::{self, Activation, Arch, Kind, Manifest, ResolveError, Version};
@@ -29,8 +34,20 @@ pub const HEADER: &str = "nano-catalog 1";
 /// Firma que sigue al texto del catálogo publicado.
 pub const SIGNATURE_BYTES: usize = 64;
 
+/// Lo que un manifiesto cuenta y el kernel no necesita para resolver.
+#[derive(Debug, Default)]
+pub struct Details {
+    pub vendor: Option<&'static str>,
+    pub firmware: Vec<&'static str>,
+    pub capabilities: Vec<&'static str>,
+    pub limits: Option<&'static str>,
+    /// Arquitectura y dónde: `false` en máquina virtual, `true` en hardware.
+    pub tested: Vec<(Arch, bool)>,
+}
+
 pub struct Item {
     pub manifest: &'static Manifest,
+    pub details: Details,
     /// Versión de las llamadas al sistema o, en un controlador, de la interfaz
     /// de controladores; 0 si va enlazado en el kernel.
     pub abi: u16,
@@ -121,6 +138,7 @@ struct Section<'a> {
     modules: Vec<&'static str>,
     session: Option<&'static str>,
     packaged: bool,
+    details: Details,
 }
 
 impl<'a> Section<'a> {
@@ -168,13 +186,30 @@ impl<'a> Section<'a> {
                     self.depends.push((keep(name), version(minimum)?));
                 }
             }
+            (false, "vendor") => self.details.vendor = Some(keep(value)),
+            (false, "limits") => self.details.limits = Some(keep(value)),
+            (false, "firmware") => self.details.firmware.extend(words().map(keep)),
+            (false, "capabilities") => self.details.capabilities.extend(words().map(keep)),
+            (false, "tested") => {
+                for word in words() {
+                    let (name, place) = word.split_once(':')?;
+                    let real = match place {
+                        "qemu" => false,
+                        "hw" => true,
+                        _ => return None,
+                    };
+                    self.details.tested.push((arch(name)?, real));
+                }
+            }
             (false, "class") => {
                 for word in words() {
+                    let word = word.strip_prefix("pci-class:").unwrap_or(word);
                     self.classes.push(class(word)?);
                 }
             }
             (false, "hardware") => {
                 for word in words() {
+                    let word = word.strip_prefix("pci:").unwrap_or(word);
                     self.hardware.push(hardware(word)?);
                 }
             }
@@ -208,6 +243,15 @@ impl<'a> Section<'a> {
         if self.archs.is_empty() || ((!driver || self.packaged) && self.abi == 0) {
             return Err(Error::Incomplete);
         }
+        // No se anuncia una prueba en una arquitectura que no se admite.
+        if self
+            .details
+            .tested
+            .iter()
+            .any(|(a, _)| !self.archs.contains(a))
+        {
+            return Err(Error::Incomplete);
+        }
         if catalog.items.iter().any(|i| i.manifest.name == name) {
             return Err(Error::Duplicate(name));
         }
@@ -231,6 +275,7 @@ impl<'a> Section<'a> {
         }));
         catalog.items.push(Item {
             manifest,
+            details: self.details,
             abi: self.abi,
             builtin: driver && !self.packaged,
         });

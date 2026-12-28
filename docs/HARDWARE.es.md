@@ -110,7 +110,7 @@ Cada etapa acaba con pruebas en el anfitrión y en QEMU en las tres arquitectura
 | 6 | Portátiles y tablets: AML, I2C-HID físico, SDIO, audio | según el inventario de cada equipo |
 | 7 | Wi-Fi para un primer chip documentado, sobre una pila común | tras las etapas 2, 4 y 6 |
 
-La etapa 1 está hecha: `lshw` lista cada dispositivo PCI con su controlador, y los USB, I2C y SPI sin él. Probado en el anfitrión y, para PCI, en QEMU en las tres arquitecturas. Queda de ella: los campos del manifiesto (`vendor`, `firmware`, `capabilities`, `limits`, `tested`), los identificadores en el catálogo, los recursos y unificar el código del reloj.
+La etapa 1 está hecha: `lshw` lista cada dispositivo PCI con su controlador (`-v` añade las direcciones de las BAR y la línea de interrupción), y los USB, I2C y SPI sin él. Los manifiestos llevan identificadores `pci:` y `pci-class:` y, en los controladores, `vendor`, `capabilities`, `limits` y `tested`; `firmware` se admite, pero ningún controlador lo necesita todavía. Las versiones anteriores no pueden leer un catálogo con estos campos. No se ha hecho: los tamaños de las BAR ni la detección de conflictos (van con la etapa 2).
 
 ## 5. Para probar en hardware real
 
@@ -121,5 +121,3 @@ lspci -nn
 lsusb
 ls /sys/bus/sdio/devices /sys/bus/i2c/devices /sys/bus/acpi/devices
 ```
-
-Deuda detectada al inspeccionar: `nano-boot/src/rtc.rs` repite la lectura del reloj que ya hace `nano-kernel/src/rtc.rs`; conviene unificarlo en la etapa 1.

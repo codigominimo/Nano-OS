@@ -442,7 +442,7 @@ fn one(
         "dmesg" => out.extend_from_slice(system::messages().as_bytes()),
         "lspci" => logged("NANO pci ", "", out),
         "lsusb" => logged("NANO usb.device=", "", out),
-        "lshw" => out.extend_from_slice(crate::device::list().as_bytes()),
+        "lshw" => out.extend_from_slice(crate::device::list(options.has('v')).as_bytes()),
         "lsmod" => logged("NANO module.", "=active", out),
         "date" => {
             let date = system::date().unwrap_or_else(|| tr!("no clock", "no hay reloj").into());

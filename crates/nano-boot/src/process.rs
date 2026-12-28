@@ -453,7 +453,12 @@ impl Runtime {
             terminal.shell.prompt(&mut Serial, &mut self.files);
         }
         while let Some(byte) = terminal.keys.key() {
-            nano_kernel::system::set_clock(crate::rtc::read(), timer::ticks() / 100);
+            let now = crate::power::clock().map_or(0, |t| {
+                let [month, day, hour] = [t.month, t.day, t.hour].map(u64::from);
+                let [minute, second] = [t.minute, t.second].map(u64::from);
+                nano_kernel::system::epoch(u64::from(t.year), month, day, hour, minute, second)
+            });
+            nano_kernel::system::set_clock(now, timer::ticks() / 100);
             if let Some(command) = terminal.shell.feed(byte, &mut Serial, &mut self.files) {
                 let exit = command == Command::Exit;
                 self.execute(command, &mut Serial);
