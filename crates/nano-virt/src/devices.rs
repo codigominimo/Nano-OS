@@ -224,23 +224,29 @@ pub fn start(
             "NANO pci 00:{:02x}.{} {:04x}:{:04x}",
             device.device, device.function, device.vendor, device.id
         );
+        nano_kernel::device::found(device);
         if virtio_net::matches(device) {
             match network(&mut platform, device) {
-                Ok((card, Some(config))) => link = Some((card, config)),
-                Ok(_) => {}
+                Ok((card, config)) => {
+                    nano_kernel::device::claimed(device, "virtio-net");
+                    link = config.map(|config| (card, config)).or(link);
+                }
                 Err(reason) => println!("NANO module.virtio-net=failed {reason}"),
             }
         } else if device.vendor == 0x1AF4 && device.id == 0x1050 {
-            if let Err(reason) = screen::open_display(&mut platform, device) {
-                println!("NANO module.virtio-gpu=failed {reason}");
+            match screen::open_display(&mut platform, device) {
+                Ok(_) => nano_kernel::device::claimed(device, "virtio-gpu"),
+                Err(reason) => println!("NANO module.virtio-gpu=failed {reason}"),
             }
         } else if device.vendor == 0x1AF4 && device.id == 0x1052 {
-            if let Err(reason) = screen::open_input(&mut platform, device) {
-                println!("NANO module.virtio-input=failed {reason}");
+            match screen::open_input(&mut platform, device) {
+                Ok(_) => nano_kernel::device::claimed(device, "virtio-input"),
+                Err(reason) => println!("NANO module.virtio-input=failed {reason}"),
             }
         } else if device.vendor == 0x1AF4 && matches!(device.id, 0x1005 | 0x1044) {
-            if let Err(reason) = random(&mut platform, device) {
-                println!("NANO module.virtio-rng=failed {reason}");
+            match random(&mut platform, device) {
+                Ok(_) => nano_kernel::device::claimed(device, "virtio-rng"),
+                Err(reason) => println!("NANO module.virtio-rng=failed {reason}"),
             }
         } else {
             others.push(device);

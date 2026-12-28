@@ -27,7 +27,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Files | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Text | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspecting | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
-| Hardware and log | `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
+| Hardware and log | `lshw`, `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
 | Users | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
 | System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
@@ -49,6 +49,7 @@ They work between file and text commands, not with `ps`, `free` or applications.
 - There are no wildcards (`*`), variables or scripts.
 - `mkdir`, `rmdir`, `rm -r` and `cp -r` to new folders work on FAT32 only.
 - `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
+- `lshw` lists each PCI device with the driver that took it, `-` when none did. USB, I2C and SPI devices are listed too, without saying who drives them. See [Nano Hardware](HARDWARE.md).
 - `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.
 - Network commands block the machine until they end and Ctrl+C does not stop them. `wget` speaks plain HTTP only, and the file goes to the current folder (`-O -` shows it).
 - `less` goes forward only: space for more, `q` to leave.
@@ -67,4 +68,4 @@ The system keeps the changes in `/N/etc/permissions`, so they work on every file
 
 ## Verification
 
-`cargo xtask console` installs a system and types these commands on x86-64, ARM64 and RISC-V at once. Editing, file, text, system and network commands have passed on all three. Users and permissions have passed on x86-64 only. Not every command is in that test: `lsusb`, `dmesg`, `less`, `tail`, `deluser`, `passwd`, `chown` and `nslookup`, among others, are only covered by host tests or not at all.
+`cargo xtask console` installs a system and types these commands on x86-64, ARM64 and RISC-V at once. Editing, file, text, system (`lshw` included), network commands, users and permissions have passed on all three. Not every command is in that test: `lsusb`, `dmesg`, `less`, `tail`, `deluser`, `passwd`, `chown` and `nslookup`, among others, are only covered by host tests or not at all.

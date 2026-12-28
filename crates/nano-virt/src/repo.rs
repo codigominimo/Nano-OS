@@ -218,6 +218,7 @@ extern "C" fn watchdog(_: *mut c_void, _: *const Watchdog) {}
 fn run(
     platform: &mut Platform,
     entry: Entry,
+    name: &str,
     devices: &[pci::Device],
 ) -> Result<usize, &'static str> {
     let mut active = 0;
@@ -247,7 +248,10 @@ fn run(
         };
         // SAFETY: punteros válidos durante la llamada.
         match unsafe { entry(&host, &found) } {
-            OK => active += 1,
+            OK => {
+                nano_kernel::device::claimed(device, name);
+                active += 1;
+            }
             nano_driver::NOT_MINE => {}
             _ => return Err("the driver could not start the device"),
         }
@@ -377,7 +381,7 @@ pub fn load(
                 }
                 let (entry, next) = place(platform, found.data, base)?;
                 base = next;
-                run(platform, entry, devices)
+                run(platform, entry, name, devices)
             });
         match result {
             Ok(active) => {

@@ -152,6 +152,7 @@ fn report_pci() -> Vec<pci::Device> {
     pci::scan(&mut Ports, |device| devices.push(device));
     devices.sort_unstable_by_key(|d| (d.bus, d.device, d.function));
     for d in &devices {
+        nano_kernel::device::found(*d);
         let _ = writeln!(
             Serial,
             "NANO pci {:02x}:{:02x}.{} {:04x}:{:04x} class={:02x}.{:02x}.{:02x}",

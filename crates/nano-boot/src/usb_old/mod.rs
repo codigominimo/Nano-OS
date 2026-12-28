@@ -146,7 +146,9 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
                 0x00 => ("uhci", uhci::open(platform, device)),
                 _ => ("ohci", ohci::open(platform, device)),
             };
-            if done.is_none() {
+            if done.is_some() {
+                nano_kernel::device::claimed(device, name);
+            } else {
                 let _ = writeln!(Serial, "NANO {name}=failed");
             }
         }

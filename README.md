@@ -17,7 +17,7 @@ A minimal, modular operating system of its own, written in Rust. It is not a Lin
 | Processes and HTTP server | yes | yes |
 | Desktop | yes | yes |
 | [Console](docs/CONSOLE.md) with Linux-like commands | yes | yes |
-| Users and file permissions | yes | not verified in QEMU yet |
+| Users and file permissions | yes | yes |
 | AI | yes | no |
 
 The system speaks English and uses a US keyboard. `NANO_LANG=es` builds the installers and the desktop in Spanish (diagnostics stay in English), and `NANO_KEYBOARD=es` selects the Spanish layout (ASCII signs only).
@@ -125,6 +125,6 @@ It continues a story inside QEMU. Details and limits in the [phase 9 report](doc
 | `crates/modules`, `crates/macro-modules` | Drivers, module and macromodule manifests |
 | `xtask` | Image building, repository, QEMU, tests and measurements |
 | `sdk/` | [Application](docs/APPS.md) SDK, examples and [`.nano` packages](docs/PACKAGES.md) |
-| `docs/` | [Architecture](docs/ARCHITECTURE.md), [console](docs/CONSOLE.md), [applications](docs/APPS.md), [roadmap](docs/ROADMAP.md) and [reports](docs/reports/) |
+| `docs/` | [Architecture](docs/ARCHITECTURE.md), [console](docs/CONSOLE.md), [applications](docs/APPS.md), [roadmap](docs/ROADMAP.md), [hardware](docs/HARDWARE.md) and [reports](docs/reports/) |
 
 Code comments and `xtask` messages are in Spanish.

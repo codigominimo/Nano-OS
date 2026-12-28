@@ -150,6 +150,12 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) -> Summary {
             .copied()
             .collect(),
     };
+    for d in devices {
+        let owner = loaded.iter().find(|l| l.active && l.manifest.drives(d));
+        if let Some(owner) = owner {
+            nano_kernel::device::claimed(*d, owner.manifest.name);
+        }
+    }
     // No hay descarga en caliente: las instancias viven hasta el apagado.
     core::mem::forget(loaded);
     summary

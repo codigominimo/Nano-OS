@@ -76,11 +76,13 @@ pub fn controller(base: u32) {
 
 /// Controladores I2C de Intel en modo PCI (Cherry Trail, Skylake y posteriores)
 /// se anuncian como «otro bus serie».
-fn pci_bases(platform: &mut Platform, devices: &[pci::Device]) -> Vec<u64> {
+fn pci_bases(platform: &mut Platform, devices: &[pci::Device]) -> Vec<(Option<pci::Device>, u64)> {
     let found = devices
         .iter()
         .filter(|d| d.vendor == 0x8086 && (d.class, d.subclass) == (0x0C, 0x80));
-    found.filter_map(|&d| memory_bar(platform, d, 0)).collect()
+    found
+        .filter_map(|&d| Some((Some(d), memory_bar(platform, d, 0)?)))
+        .collect()
 }
 
 pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
@@ -89,8 +91,8 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
         return;
     }
     let mut bases = pci_bases(platform, devices);
-    bases.append(&mut state.bases);
-    for base in bases {
+    bases.extend(state.bases.drain(..).map(|base| (None, base)));
+    for (owner, base) in bases {
         if platform.map_mmio(base, 0x1000).is_err() {
             continue;
         }
@@ -102,6 +104,9 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
         }
         if !i2c::start(&mut registers) {
             continue;
+        }
+        if let Some(device) = owner {
+            nano_kernel::device::claimed(device, "lpss-i2c");
         }
         let _ = writeln!(Serial, "NANO i2c.bus=ready base={base:#x}");
         for chip in &state.chips {

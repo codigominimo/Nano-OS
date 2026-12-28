@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 /// Como en Linux, el registro es circular: lo más viejo se pierde.
 const LOG_BYTES: usize = 64 * 1024;
 
-struct Ring {
+pub(crate) struct Ring {
     bytes: [AtomicU8; LOG_BYTES],
     /// Bytes escritos desde el arranque.
     written: AtomicUsize,
@@ -18,7 +18,7 @@ const PREFIX: &[u8] = b"NANO ";
 const OTHER: usize = usize::MAX;
 
 impl Ring {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Ring {
             bytes: [const { AtomicU8::new(0) }; LOG_BYTES],
             written: AtomicUsize::new(0),
@@ -29,6 +29,14 @@ impl Ring {
     fn push(&self, byte: u8) {
         let at = self.written.fetch_add(1, Ordering::Relaxed);
         self.bytes[at % LOG_BYTES].store(byte, Ordering::Relaxed);
+    }
+
+    pub(crate) fn store(&self, text: &str) {
+        text.bytes().for_each(|byte| self.push(byte));
+    }
+
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.read()).into_owned()
     }
 
     /// Se guardan las líneas que empiezan por `NANO `: el resto de lo que sale

@@ -17,7 +17,7 @@ Sistema operativo propio, minimalista y modular, escrito en Rust. No es una dist
 | Procesos y servidor HTTP | sí | sí |
 | Escritorio | sí | sí |
 | [Consola](docs/CONSOLE.es.md) con órdenes como las de Linux | sí | sí |
-| Usuarios y permisos de archivos | sí | aún sin verificar en QEMU |
+| Usuarios y permisos de archivos | sí | sí |
 | IA | sí | no |
 
 El sistema está en inglés y con teclado estadounidense. `NANO_LANG=es` compila los instaladores y el escritorio en castellano (los diagnósticos siguen en inglés) y `NANO_KEYBOARD=es`, la distribución española (solo signos ASCII).
@@ -125,4 +125,4 @@ Continúa un cuento en inglés dentro de QEMU. Detalles y límites en el [inform
 | `crates/modules`, `crates/macro-modules` | Controladores, manifiestos de módulos y macromódulos |
 | `xtask` | Construcción de imágenes, repositorio, QEMU, pruebas y medidas |
 | `sdk/` | SDK de [aplicaciones](docs/APPS.es.md), ejemplos y [paquetes `.nano`](docs/PACKAGES.es.md) |
-| `docs/` | [Arquitectura](docs/ARCHITECTURE.es.md), [consola](docs/CONSOLE.es.md), [aplicaciones](docs/APPS.es.md), [hoja de ruta](docs/ROADMAP.es.md) e [informes](docs/reports/) |
+| `docs/` | [Arquitectura](docs/ARCHITECTURE.es.md), [consola](docs/CONSOLE.es.md), [aplicaciones](docs/APPS.es.md), [hoja de ruta](docs/ROADMAP.es.md), [hardware](docs/HARDWARE.es.md) e [informes](docs/reports/) |

@@ -1,0 +1,125 @@
+# Nano Hardware
+
+[Castellano](HARDWARE.es.md)
+
+Inventory of what exists, viability matrix and plan for a driver subsystem of our own. The architecture and stages sections are **design, not code**.
+
+Reading the tests: **QEMU** = tested in a virtual machine according to the repository's tests and documents; **never run** = the code exists and has never run against that hardware; **physical** = checked on a real machine.
+
+## 1. Where we are
+
+### Infrastructure
+
+| Piece | Present | Missing |
+|---|---|---|
+| PCI | enumeration with bridges; BAR assignment on ARM64/RISC-V | PCIe extended space (256 bytes only), capabilities, MSI/MSI-X |
+| USB | xHCI, UHCI, OHCI, EHCI, hubs | hot plugging; x86-64 only |
+| ACPI | tables and inventory of I2C and SPI devices | AML interpreter, per-device power |
+| Device tree | RAM, reservations, PCI, matrix keypad | general enumeration |
+| I2C, SPI, GPIO | DesignWare I2C and SPI of Intel LPSS, matrix over PL061 | a common bus |
+| SDIO | nothing | everything |
+| Interrupts | timer only; devices are polled | IOAPIC, MSI, GIC and PLIC for devices |
+| DMA | each driver takes frames and hands out physical addresses | DMA API and IOMMU: a device can read and write all RAM |
+| Resources | `map_mmio` maps whatever is asked | assignment and conflict detection |
+| Loadable drivers | signed PE, ABI 4 | can only provide disks and a watchdog; fully privileged, never unloaded |
+| Manifests | name, version, kind, architectures, ABI, dependencies, `hardware` or `class` | vendor, firmware, capabilities, limits, test status |
+| Repository and installer | signed catalog, download by detected hardware, HTTPS | firmware as a package |
+
+### Existing drivers
+
+| Driver | How it ships | x86-64 | ARM64 | RISC-V |
+|---|---|---|---|---|
+| virtio-blk, ahci, nvme, sdhci (SD and eMMC), virtio-scsi, pvscsi, megaraid, mptsas | loadable | QEMU | QEMU | QEMU |
+| ide | loadable | QEMU | no | no |
+| usb-storage | loadable | QEMU | no | no |
+| hda (a beep only), i6300esb | loadable | QEMU | no | no |
+| virtio-net, virtio-gpu, virtio-input, virtio-rng | in the kernel | QEMU | QEMU | QEMU |
+| intel-net | in the kernel | QEMU (e1000, e1000e, igb) | no | no |
+| realtek-net | in the kernel | QEMU (rtl8139); gigabit never run | no | no |
+| pcnet, vmxnet3, USB network (CDC-ECM, RNDIS) | in the kernel | QEMU | no | no |
+| PS/2, USB HID, HID pointers | in the kernel | QEMU; physical USB keyboard on one laptop | no | no |
+| UHCI, OHCI, EHCI, Apple SPI, classic Bluetooth | in the kernel | never run | no | no |
+| I2C-HID | in the kernel | against a simulated controller only | no | no |
+| GPIO matrix | in the kernel | no | never run | never run |
+| GOP framebuffer | firmware | QEMU and physical | no | no |
+
+In short: storage is already portable; network, input and USB live inside `nano-boot`, which is why ARM64 and RISC-V only have virtio.
+
+## 2. Viability matrix
+
+Viability: **A** public, standard specification; **B** enough documentation, but per model; **C** hard: proprietary firmware or partial documentation.
+
+| Family | Viability | Effort | Notes |
+|---|---|---|---|
+| NVMe, AHCI, IDE, USB Mass Storage, SDHCI/eMMC | A | done; improvements | queues, interrupts, porting USB |
+| xHCI, EHCI, OHCI, UHCI, HID | A | medium | done on x86-64; port and test physically |
+| Intel and Realtek Ethernet | B | low | port; test gigabit physically |
+| USB Audio, AC97 | A | medium | programs need an audio interface first |
+| Intel HDA | A/B | medium-high | every codec has its quirks; laptops with a signed DSP are C |
+| PS/2, I2C-HID, touchscreen, touchpad | A/B | medium | I2C-HID needs a physical test and better ACPI |
+| ACPI (AML), PCIe | A | high | an AML interpreter unlocks laptops (power, GPIO, lid, battery) |
+| I2C, SPI, GPIO | B | medium | per vendor's controller |
+| SDIO | A | medium | needed by many tablets; builds on `sdhci` |
+| Bluetooth | B | high | HCI is standard; most chips want firmware; no BLE |
+| Wi-Fi | C | very high | one 802.11 and WPA2/WPA3 stack, plus a driver and firmware per chip |
+| Framebuffer / GOP | A | done | works on any UEFI graphics, no acceleration |
+| Intel Graphics | B | very high | public manuals; start with mode setting and an external screen |
+| AMD Graphics | C | very high | partial documentation and mandatory firmware |
+| NVIDIA Graphics | C | extreme | GSP firmware; GOP only in the medium term |
+
+## 3. Proposed architecture
+
+```
+Buses (PCI, USB, ACPI, FDT, I2C, SPI, SDIO)   discover
+        │
+Device registry (nano-kernel)                 identifies, assigns resources, matches
+        │  driver ABI
+Drivers (linked or loaded)                    provide: disk, network, input, screen, audio, bus
+        │
+Kernel: disks, network, console, graphics
+```
+
+**Common identifier**, in manifests, catalog and console: `pci:8086:15be`, `pci-class:01.08.02`, `usb:0bda:8153`, `usb-class:03.01.01`, `acpi:PNP0C50`, `sdio:02d0:a9a6`, `fdt:arm,pl061`.
+
+**Device**: identifier, parent, resources (MMIO, ports, interrupts, GPIO), state (free, claimed, failed, unsupported and why) and capabilities.
+
+**Driver ABI 5**, extending `nano-driver`:
+
+- `start`, `stop` and `remove`, so that what allows it can be removed;
+- only its own device's resources, no free `map_mmio`;
+- per-device `dma_alloc` and `dma_map`, so an IOMMU can enforce it later without changing drivers;
+- interrupt registration, with polling as the fallback;
+- firmware requested by name, signed and with its licence;
+- disk, network, input, screen and audio interfaces.
+
+**Manifest**: adds `vendor`, `firmware`, `capabilities`, `limits` and `tested = x86_64:qemu x86_64:hw`. An architecture without a `tested` entry is not advertised as supported.
+
+**Security**: without an IOMMU there is no real isolation from DMA, so moving drivers into processes comes **after** it (VT-d, AMD-Vi, SMMUv3, RISC-V IOMMU). Until then: mandatory signatures, one owner per device, bounded resources and validation of what the hardware returns.
+
+## 4. Stages
+
+Each stage ends with host tests and QEMU tests on the three architectures, and a physical test when there is one.
+
+| Stage | Deliverable | Main files |
+|---|---|---|
+| 1 | Device registry, common identifier, an `lshw` command showing what is unsupported | new `nano-kernel/src/device.rs`; `pci.rs`, `module.rs`, `catalog.rs`, `commands.rs`, `nano-boot/src/hardware.rs`, `nano-virt/src/devices.rs`, the `module.nmf` files |
+| 2 | ABI 5: resources, DMA, life cycle, network and input interfaces | `nano-driver`, `nano-boot/src/loader.rs`, `nano-virt/src/repo.rs`, disk drivers |
+| 3 | Move network and USB out of `nano-boot` into portable drivers | `nano-boot/src/modules/*`, `crates/modules/drivers/{network,usb}` |
+| 4 | Interrupts: IOAPIC and MSI, GIC, PLIC | `nano-boot`, `nano-virt`, `acpi.rs`, `fdt.rs` |
+| 5 | IOMMU | `nano-kernel`, both platforms |
+| 6 | Laptops and tablets: AML, physical I2C-HID, SDIO, audio | according to each machine's inventory |
+| 7 | Wi-Fi for a first documented chip, over a common stack | after stages 2, 4 and 6 |
+
+Stage 1 is done: `lshw` lists every PCI device with its driver, and USB, I2C and SPI devices without one. Tested on the host and, for PCI, in QEMU on the three architectures. Still pending from it: manifest fields (`vendor`, `firmware`, `capabilities`, `limits`, `tested`), identifiers in the catalog, resources, and unifying the clock code.
+
+## 5. For real hardware
+
+What gets picked from stage 6 on depends on the machine. From Linux, on the test laptop:
+
+```
+lspci -nn
+lsusb
+ls /sys/bus/sdio/devices /sys/bus/i2c/devices /sys/bus/acpi/devices
+```
+
+Debt found while inspecting: `nano-boot/src/rtc.rs` repeats the clock reading that `nano-kernel/src/rtc.rs` already does; unify it in stage 1.
