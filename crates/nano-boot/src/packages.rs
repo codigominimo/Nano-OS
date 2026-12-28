@@ -97,6 +97,14 @@ pub fn model() -> Option<&'static [u8]> {
     unsafe { *MODEL_DATA.0.get() }
 }
 
+/// Si `signature` es de la clave con la que se compiló el kernel.
+pub fn signed(data: &[u8], signature: &[u8; 64]) -> bool {
+    public_key().is_some_and(|key| {
+        key.verify_strict(data, &Signature::from_bytes(signature))
+            .is_ok()
+    })
+}
+
 fn public_key() -> Option<VerifyingKey> {
     let text = PUBLIC_KEY?.as_bytes();
     let digit = |b: u8| char::from(b).to_digit(16);

@@ -670,8 +670,15 @@ impl Runtime<'_, '_> {
                     }
                 }
             }
-            Command::Reboot => arch::reboot(),
+            Command::Reboot => {
+                crate::devices::shutdown();
+                arch::reboot()
+            }
             Command::Poweroff | Command::Exit => {}
+            Command::Remove(line) => {
+                let admin = nano_kernel::is_admin(&mut self.files);
+                crate::devices::remove(line.bytes(), admin, out);
+            }
             Command::File(line) => self.files.run(line.bytes(), out),
             Command::Run(line) => {
                 self.start(line.bytes(), None, &mut Adapter(out));
@@ -800,6 +807,7 @@ pub fn run(
         seen = TICKS.load(Ordering::Relaxed);
     }
     arch::timer_stop();
+    crate::devices::shutdown();
     for process in &runtime.processes {
         for &frame in &process.frames {
             let _ = runtime.frames.free(frame);

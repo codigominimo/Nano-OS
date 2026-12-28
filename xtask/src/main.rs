@@ -168,6 +168,7 @@ fn drivers() -> Result<Vec<u8>, String> {
         let data = compile_driver(name)?;
         bundle.extend(sign::driver(&key, name, version, &data));
     }
+    bundle.extend(repo::firmware()?);
     Ok(bundle)
 }
 

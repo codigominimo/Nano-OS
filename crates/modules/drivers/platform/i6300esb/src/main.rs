@@ -78,6 +78,10 @@ extern "C" fn feed(base: u64, run: bool) {
     }
 }
 
+extern "C" fn stop(base: u64) {
+    feed(base, false);
+}
+
 /// # Safety
 /// Los punteros deben ser válidos durante la llamada, como los entrega el kernel.
 #[unsafe(no_mangle)]
@@ -109,5 +113,6 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     preload(base, 0x04);
     let watchdog = Watchdog { state: base, feed };
     (host.watchdog)(host.context, &watchdog);
+    (host.on_stop)(host.context, base, stop);
     OK
 }

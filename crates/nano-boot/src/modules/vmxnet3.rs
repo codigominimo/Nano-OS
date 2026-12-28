@@ -1,8 +1,8 @@
 //! VMware `vmxnet3`: una cola de envío y otra de recepción, por sondeo.
 
 use super::Platform;
-use super::card::{self, BUFFER, Registers, Ring};
 use alloc::boxed::Box;
+use nano_driver::card::{self, BUFFER, Registers, Ring};
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci;

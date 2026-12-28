@@ -22,6 +22,8 @@ pub const ARCH_AARCH64: u16 = 0x0200;
 pub const ARCH_RISCV64: u16 = 0x0300;
 pub const ARCH_AARCH64_DRIVER: u16 = 0x0201;
 pub const ARCH_RISCV64_DRIVER: u16 = 0x0301;
+/// Firmware de un dispositivo: datos, no código del kernel.
+pub const ARCH_FIRMWARE: u16 = 0x0400;
 const MAX_PACKAGES: usize = 16;
 
 /// Un único paquete de controlador de la arquitectura `arch`.

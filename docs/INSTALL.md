@@ -159,6 +159,7 @@ Kernel, the virtio bus, network and randomness drivers, the Intel, Realtek, PCne
 | --- | --- | --- |
 | `virtio-net` | virtual machines | QEMU |
 | `intel-net` | e1000 and e1000e (including I217, I218 and I219), 82576, I210, I350, I225 and I226 | QEMU: `e1000`, `e1000e`, `igb` |
+| `intel-net-virt` | the same Intel cards on ARM64 and RISC-V; has to be on the medium | QEMU: `e1000`, `igb` |
 | `realtek-net` | 8139C+, 8168/8111, 8125 and 8126 | QEMU: `rtl8139` |
 | `pcnet` | AMD PCnet-PCI (VirtualBox and old virtual machines) | QEMU: `pcnet` |
 | `vmxnet3` | VMware paravirtual | QEMU: `vmxnet3` |
@@ -208,7 +209,7 @@ The desktop has a bar with a launcher for three windows: a terminal, notes (open
 
 Profiles can be changed later without reinstalling: boot the installer and answer `add desktop` or `remove server` instead of a list. The kernel on the disk is kept, so the medium must carry the same version (run `update` first otherwise); on x86-64 the change is tried on the next boot and rolled back if it fails. Removing every profile leaves `core`. On ARM64 and RISC-V the rewrite is not atomic.
 
-On ARM64 and RISC-V the installer asks which profiles to install: `core` (the default), `server` and `desktop`; the profiles are recorded on the installed disk. `httpd`, `desktop` and `logger` run as user programs, taken from the installed disk if the medium carried them and otherwise downloaded from the signed repository on every boot. The console is on the serial port and, with `virtio-gpu`, on screen; it takes a `virtio` keyboard, and the desktop also a `virtio` mouse or tablet. There is no PS/2 or USB input, nor any other display, on those machines. `gaming` is not defined yet.
+On ARM64 and RISC-V the installer asks which profiles to install: `core` (the default), `server` and `desktop`; the profiles are recorded on the installed disk. `httpd`, `desktop` and `logger` run as user programs, taken from the installed disk if the medium carried them and otherwise downloaded from the signed repository on every boot. The console is on the serial port and, with `virtio-gpu`, on screen; it takes a `virtio` keyboard, and the desktop also a `virtio` mouse or tablet. USB keyboards on an xHCI controller are handled there too (tested in QEMU; mice never run); there is no PS/2 input, nor any other display, on those machines. `gaming` is not defined yet.
 
 ## Offline media
 

@@ -17,6 +17,8 @@ members = [
     "crates/nano-efi",
     "crates/nano-loader",
     "crates/modules/drivers/storage/virtio-scsi",
+    "crates/modules/drivers/network/intel-net-virt",
+    "crates/modules/drivers/platform/edu",
     "crates/modules/drivers/storage/ide",
     "crates/modules/drivers/storage/pvscsi",
     "crates/modules/drivers/storage/megaraid",

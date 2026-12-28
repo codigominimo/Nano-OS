@@ -175,11 +175,15 @@ extern "C" fn page(context: *mut c_void) -> u64 {
 extern "C" fn disk(context: *mut c_void, block: *const Block) {
     // SAFETY: la tabla es válida durante la llamada.
     let (platform, block) = unsafe { (platform(context), block.read()) };
+    nano_driver::stops::holds();
     platform.disks.push(block);
 }
 
-extern "C" fn usb_bulk(_: u8, _: bool, _: u64, _: u32) -> bool {
-    false
+extern "C" fn net(context: *mut c_void, card: *const nano_driver::nic::NetCard) {
+    // SAFETY: como en `disk`.
+    let (platform, card) = unsafe { (platform(context), card.read()) };
+    nano_driver::stops::holds();
+    platform.nics.push(card);
 }
 
 /// # Safety
@@ -242,6 +246,33 @@ fn place(platform: &mut Platform, file: &[u8], base: u64) -> Result<(Entry, u64)
     Ok((entry, base + size + PAGE))
 }
 
+extern "C" fn on_interrupt(
+    context: *mut c_void,
+    state: u64,
+    handler: nano_driver::irq::Handler,
+) -> bool {
+    // SAFETY: como en `config_read`.
+    let platform = unsafe { platform(context) };
+    let Some(device) = platform.grant.as_ref().map(|grant| grant.device) else {
+        return false;
+    };
+    // La patilla INTx que usa, de la 1 a la 4; 0 es ninguna.
+    let pin = platform.read(device.bus, device.device, device.function, 0x3C) >> 8 & 0xFF;
+    if pin == 0 {
+        return false;
+    }
+    // Las máquinas `virt` reparten las cuatro líneas por ranura y patilla.
+    let source = arch::PCI_IRQ + (u32::from(device.device) + pin - 1) % 4;
+    if !nano_driver::irq::register(source, state, handler) {
+        return false;
+    }
+    // Bit 10: INTx desactivada.
+    let command = platform.read(device.bus, device.device, device.function, 4) & 0xFFFF;
+    platform.config_write(device, 4, command & !(1 << 10));
+    arch::irq_enable(source);
+    true
+}
+
 /// Aquí ningún controlador de watchdog tiene versión, ni hay quien lo use.
 extern "C" fn watchdog(_: *mut c_void, _: *const Watchdog) {}
 
@@ -274,8 +305,13 @@ fn run(
             page,
             disk,
             watchdog,
-            usb_bulk,
+            usb_bulk: nano_driver::xhci::bulk,
+            on_stop: nano_driver::stops::register,
+            net,
+            firmware: nano_driver::firmware::request,
+            on_interrupt,
         };
+        nano_driver::stops::entering(name);
         platform.grant = Some(nano_kernel::device::Grant::new(device));
         // SAFETY: punteros válidos durante la llamada.
         let result = unsafe { entry(&host, &found) };
@@ -401,6 +437,8 @@ pub fn load(
         .map(|i| (i.manifest.name, i.manifest.version))
         .collect();
 
+    // SAFETY: el volumen vive hasta el final de esta función.
+    unsafe { nano_driver::firmware::provide(source.local.packages, signed) };
     let mut base = BASE;
     for (name, version) in wanted {
         let mut origin = "";
@@ -425,6 +463,7 @@ pub fn load(
             Err(reason) => println!("NANO module.{name}=failed {reason}"),
         }
     }
+    nano_driver::firmware::withdraw();
     let mut loaded = Vec::new();
     for (name, version) in programs {
         let result = source

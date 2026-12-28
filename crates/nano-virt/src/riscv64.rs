@@ -3,7 +3,9 @@
 
 use crate::{BREAKPOINT_SEEN, Fault, TICKS, Trap};
 use core::arch::{asm, global_asm};
+use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
+use nano_driver::irq::Served;
 use nano_kernel::paging39::Arch;
 
 pub const NAME: &str = "riscv64";
@@ -24,7 +26,47 @@ const UART: u64 = 0x1000_0000;
 const TEST_DEVICE: u64 = 0x10_0000;
 /// Goldfish: nanosegundos desde 1970, la parte baja primero.
 const RTC: u64 = 0x10_1000;
-pub const DEVICES: &[u64] = &[UART, TEST_DEVICE, RTC];
+pub const DEVICES: &[u64] = &[UART, TEST_DEVICE, RTC, PLIC, PLIC + 0x2000, PLIC_CONTEXT];
+
+/// Controlador de interrupciones; el contexto 1 es el hart 0 en modo S.
+const PLIC: u64 = 0x0C00_0000;
+const PLIC_ENABLE: u64 = PLIC + 0x2080;
+const PLIC_CONTEXT: u64 = PLIC + 0x20_1000;
+/// La primera de las cuatro líneas INTx de PCIe.
+pub const PCI_IRQ: u32 = 32;
+
+fn plic(at: u64) -> *mut u32 {
+    at as *mut u32
+}
+
+pub fn irq_enable(line: u32) {
+    let bank = PLIC_ENABLE + u64::from(line / 32) * 4;
+    // SAFETY: registros del PLIC, mapeados como dispositivo.
+    unsafe {
+        plic(PLIC + u64::from(line) * 4).write_volatile(1);
+        plic(bank).write_volatile(plic(bank).read_volatile() | 1 << (line % 32));
+        plic(PLIC_CONTEXT).write_volatile(0);
+        asm!("csrs sie, {}", in(reg) 1_u64 << 9);
+    }
+}
+
+/// Atiende la línea que anuncie el PLIC.
+fn external() {
+    // SAFETY: leer reclama la interrupción.
+    let line = unsafe { plic(PLIC_CONTEXT + 4).read_volatile() };
+    if line == 0 {
+        return;
+    }
+    match nano_driver::irq::dispatch(line) {
+        // Sin dueño: se le quita la prioridad.
+        // SAFETY: como en irq_enable.
+        Served::Nobody => unsafe { plic(PLIC + u64::from(line) * 4).write_volatile(0) },
+        Served::First => crate::println!("NANO irq=ok source={line}"),
+        Served::Again => {}
+    }
+    // SAFETY: escribir la línea la da por atendida.
+    unsafe { plic(PLIC_CONTEXT + 4).write_volatile(line) };
+}
 
 pub fn rtc() -> u64 {
     // SAFETY: registros del reloj de la máquina, ya mapeados.
@@ -260,6 +302,10 @@ impl Context {
             tick();
             return Trap::Timer;
         }
+        if cause == (1 << 63) | 9 {
+            external();
+            return Trap::Timer;
+        }
         // `ecall` desde modo usuario.
         if cause == 8 {
             self.pc += 4;
@@ -429,6 +475,9 @@ extern "C" fn nano_trap() {
     }
     if cause == (1 << 63) | 5 {
         return tick();
+    }
+    if cause == (1 << 63) | 9 {
+        return external();
     }
     if cause == 3 {
         BREAKPOINT_SEEN.store(true, Ordering::Relaxed);

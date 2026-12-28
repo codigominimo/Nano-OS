@@ -3,7 +3,10 @@
 
 use crate::{BREAKPOINT_SEEN, Fault, TICKS, Trap};
 use core::arch::{asm, global_asm};
+use core::fmt::Write;
+use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicU64, Ordering};
+use nano_driver::irq::Served;
 use nano_kernel::paging39::Arch;
 
 pub const NAME: &str = "aarch64";
@@ -274,14 +277,34 @@ pub fn reboot() -> ! {
 /// Atiende la interrupción pendiente.
 fn interrupt() {
     let id = read32(GICC + 0x0C);
-    if id & 0x3FF == TIMER_IRQ {
+    let line = id & 0x3FF;
+    if line == TIMER_IRQ {
         TICKS.store(TICKS.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
         arm(INTERVAL.load(Ordering::Relaxed));
+    } else if (32..1020).contains(&line) {
+        match nano_driver::irq::dispatch(line) {
+            Served::Nobody => write32(GICD + 0x180 + u64::from(line / 32) * 4, 1 << (line % 32)),
+            Served::First => crate::println!("NANO irq=ok source={line}"),
+            Served::Again => {}
+        }
     }
     write32(GICC + 0x10, id);
 }
 
 static INTERVAL: AtomicU64 = AtomicU64::new(0);
+
+/// La primera de las cuatro líneas INTx de PCIe.
+pub const PCI_IRQ: u32 = 35;
+/// Las líneas 32 a 63 que han pedido los controladores.
+static LINES: AtomicU32 = AtomicU32::new(0);
+
+pub fn irq_enable(line: u32) {
+    LINES.fetch_or(1 << (line - 32), Ordering::Relaxed);
+    // Destino: el procesador 0.
+    // SAFETY: registro de un byte del distribuidor.
+    unsafe { ((GICD + 0x800 + u64::from(line)) as *mut u8).write_volatile(1) };
+    write32(GICD + 0x104, 1 << (line - 32));
+}
 
 fn write32(address: u64, value: u32) {
     // SAFETY: registro de un dispositivo de la máquina, mapeado como tal.
@@ -395,6 +418,7 @@ pub fn timer_start(interval: u64) {
         write32(GICD + 0x180 + bank * 4, u32::MAX);
     }
     write32(GICD + 0x100, 1 << TIMER_IRQ);
+    write32(GICD + 0x104, LINES.load(Ordering::Relaxed));
     write32(GICC + 4, 0xFF);
     write32(GICC, 1);
     arm(interval);

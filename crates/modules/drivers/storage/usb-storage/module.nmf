@@ -2,8 +2,8 @@
 name = usb-storage
 version = 1.0.0
 kind = driver
-arch = x86_64
-abi = 4
+arch = x86_64 aarch64 riscv64
+abi = 5
 delivery = package
 class = pci-class:08.06.50
 vendor = USB-IF

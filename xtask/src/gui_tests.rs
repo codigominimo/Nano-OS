@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Consola de QEMU (HMP) por un puerto local.
-struct Monitor {
+pub(crate) struct Monitor {
     stream: TcpStream,
     dump: PathBuf,
     /// Con un puntero absoluto, las órdenes van por QMP.
@@ -26,7 +26,7 @@ struct Monitor {
 struct Qmp(BufReader<TcpStream>);
 
 impl Qmp {
-    fn connect(port: u16) -> Result<Self, String> {
+    pub(crate) fn connect(port: u16) -> Result<Self, String> {
         let stream =
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("qmp: {e}"))?;
         stream
@@ -90,7 +90,7 @@ fn ppm(data: &[u8]) -> Option<Image> {
 }
 
 impl Monitor {
-    fn connect(port: u16) -> Result<Self, String> {
+    pub(crate) fn connect(port: u16) -> Result<Self, String> {
         let stream =
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("monitor: {e}"))?;
         stream
@@ -118,7 +118,7 @@ impl Monitor {
         Ok(())
     }
 
-    fn command(&mut self, text: &str) -> Result<(), String> {
+    pub(crate) fn command(&mut self, text: &str) -> Result<(), String> {
         writeln!(self.stream, "{text}").map_err(|e| e.to_string())?;
         self.prompt()?;
         // Que el sistema lo recoja antes de la orden siguiente.

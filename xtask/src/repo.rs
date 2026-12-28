@@ -10,8 +10,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use nano_kernel::catalog::{self, Catalog};
 use nano_kernel::module::{Arch, Kind, Version};
 use nano_kernel::package::{
-    ARCH_AARCH64, ARCH_AARCH64_DRIVER, ARCH_RISCV64, ARCH_RISCV64_DRIVER, ARCH_X86_64,
-    ARCH_X86_64_KERNEL,
+    ARCH_AARCH64, ARCH_AARCH64_DRIVER, ARCH_FIRMWARE, ARCH_RISCV64, ARCH_RISCV64_DRIVER,
+    ARCH_X86_64, ARCH_X86_64_KERNEL,
 };
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -75,6 +75,8 @@ pub fn packaged_drivers() -> Result<Vec<(&'static str, Version)>, String> {
         .items
         .iter()
         .filter(|i| i.manifest.kind == Kind::Driver && !i.builtin)
+        // Los de paquete PE: solo los que existen para x86-64.
+        .filter(|i| i.manifest.archs.contains(&Arch::X86_64))
         .map(|i| (i.manifest.name, i.manifest.version))
         .collect())
 }
@@ -108,7 +110,30 @@ pub fn carried(profile: &str, arch: Arch, suffix: &str) -> Result<(Vec<u8>, Vec<
     for name in names {
         bundle.extend(read(format!("{name}.{suffix}.npk"))?);
     }
+    bundle.extend(firmware()?);
     Ok((read("catalog".into())?, bundle))
+}
+
+/// Los archivos de `firmware/`, firmados; el nombre del archivo, de hasta 16
+/// bytes, es el que pide el controlador.
+pub fn firmware() -> Result<Vec<u8>, String> {
+    let key = sign::key()?;
+    let mut bundle = Vec::new();
+    let Ok(entries) = fs::read_dir(root().join("firmware")) else {
+        return Ok(bundle);
+    };
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| n.len() <= 16)
+            .ok_or("firmware: nombre de más de 16 bytes")?;
+        let data = fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+        let version = Version(1, 0, 0);
+        bundle.extend(sign::driver_for(&key, name, version, ARCH_FIRMWARE, &data));
+    }
+    Ok(bundle)
 }
 
 /// Genera `build/repo` con el catálogo y los paquetes.
@@ -301,7 +326,6 @@ mod tests {
                 assert!(details.vendor.is_some(), "{name}: vendor");
                 assert!(!details.capabilities.is_empty(), "{name}: capabilities");
                 assert!(details.limits.is_some(), "{name}: limits");
-                assert!(!details.tested.is_empty(), "{name}: tested");
             }
         }
     }

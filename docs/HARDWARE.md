@@ -18,10 +18,10 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | Device tree | RAM, reservations, PCI, matrix keypad | general enumeration |
 | I2C, SPI, GPIO | DesignWare I2C and SPI of Intel LPSS, matrix over PL061 | a common bus |
 | SDIO | nothing | everything |
-| Interrupts | timer only; devices are polled | IOAPIC, MSI, GIC and PLIC for devices |
+| Interrupts | timer; MSI (x86-64) and INTx (ARM64, RISC-V) for loadable drivers | IOAPIC, MSI on `virt`; real drivers still poll |
 | DMA | each driver takes frames and hands out physical addresses | DMA API and IOMMU: a device can read and write all RAM |
 | Resources | `map_mmio` maps whatever is asked | assignment and conflict detection |
-| Loadable drivers | signed PE, ABI 4 | can only provide disks and a watchdog; fully privileged, never unloaded |
+| Loadable drivers | signed PE or ELF, ABI 5 | provide disk, network and watchdog; register stop and interrupt; fully privileged |
 | Manifests | name, version, kind, architectures, ABI, dependencies, `hardware` or `class` | vendor, firmware, capabilities, limits, test status |
 | Repository and installer | signed catalog, download by detected hardware, HTTPS | firmware as a package |
 
@@ -31,19 +31,19 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 |---|---|---|---|---|
 | virtio-blk, ahci, nvme, sdhci (SD and eMMC), virtio-scsi, pvscsi, megaraid, mptsas | loadable | QEMU | QEMU | QEMU |
 | ide | loadable | QEMU | no | no |
-| usb-storage | loadable | QEMU | no | no |
+| usb-storage | loadable | QEMU | never run | never run |
 | hda (a beep only), i6300esb | loadable | QEMU | no | no |
 | virtio-net, virtio-gpu, virtio-input, virtio-rng | in the kernel | QEMU | QEMU | QEMU |
-| intel-net | in the kernel | QEMU (e1000, e1000e, igb) | no | no |
+| intel-net | in the kernel (loadable `intel-net-virt` outside x86-64) | QEMU (e1000, e1000e, igb) | QEMU (e1000, igb) | QEMU (e1000, igb) |
 | realtek-net | in the kernel | QEMU (rtl8139); gigabit never run | no | no |
 | pcnet, vmxnet3, USB network (CDC-ECM, RNDIS) | in the kernel | QEMU | no | no |
-| PS/2, USB HID, HID pointers | in the kernel | QEMU; physical USB keyboard on one laptop | no | no |
+| PS/2, USB HID, HID pointers | in the kernel | QEMU; physical USB keyboard on a laptop | QEMU (USB keyboard only) | QEMU (USB keyboard only) |
 | UHCI, OHCI, EHCI, Apple SPI, classic Bluetooth | in the kernel | never run | no | no |
 | I2C-HID | in the kernel | against a simulated controller only | no | no |
 | GPIO matrix | in the kernel | no | never run | never run |
 | GOP framebuffer | firmware | QEMU and physical | no | no |
 
-In short: storage is already portable; network, input and USB live inside `nano-boot`, which is why ARM64 and RISC-V only have virtio.
+In short: storage, USB and the Intel cards are now portable; the rest of networking is still x86-64 only.
 
 ## 2. Viability matrix
 
@@ -111,6 +111,10 @@ Each stage ends with host tests and QEMU tests on the three architectures, and a
 | 7 | Wi-Fi for a first documented chip, over a common stack | after stages 2, 4 and 6 |
 
 Stage 1 is done: `lshw` lists every PCI device with its driver (`-v` adds BAR addresses and the interrupt line), and USB, I2C and SPI devices without one. Manifests carry `pci:` and `pci-class:` identifiers and, for drivers, `vendor`, `capabilities`, `limits` and `tested`; `firmware` is accepted but no driver needs it yet. Catalogs with these fields cannot be read by earlier versions. Not done: BAR sizes and conflict detection (they come with stage 2).
+
+Stage 2: a loadable driver can only map its own device's BARs and write its own configuration; `lshw -v` shows the DMA memory each one asked for. Driver interface 5 adds: a call before power-off or reboot (NVMe and the 6300ESB watchdog), after which the kernel takes DMA away; removal at run time with `rmmod`, refused if the driver holds a disk or a network in use; handing over network cards; interrupt registration (tested only with `edu`, a QEMU test device); and requests for signed firmware from the medium (no driver uses it yet, and nothing is downloaded from the repository). xHCI lives in `nano-driver` and is linked into both kernels.
+
+Pending: the x86-64 installer does not serve interrupts (they stay pending until the system runs); no real driver uses them; there is no per-device DMA API; and on ARM64 and RISC-V, USB disks and USB network are wired up but never run. Without an IOMMU, none of this stops a device from reaching memory it was not given.
 
 ## 5. For real hardware
 

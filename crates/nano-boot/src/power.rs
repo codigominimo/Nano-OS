@@ -19,6 +19,8 @@ struct State {
     /// `SLP_TYP` de cada bloque para el estado S5.
     off: Option<(u8, u8)>,
     watchdog: Option<Watchdog>,
+    /// El controlador que lo ofreció.
+    owner: u64,
     /// Con el temporizador en marcha se puede esperar dormido.
     ready: bool,
 }
@@ -27,6 +29,7 @@ static STATE: Exclusive<State> = Exclusive(UnsafeCell::new(State {
     fadt: Fadt::EMPTY,
     off: None,
     watchdog: None,
+    owner: 0,
     ready: false,
 }));
 
@@ -93,6 +96,7 @@ pub fn check_button() {
 
 pub fn off() -> ! {
     watch(false);
+    crate::hardware::shutdown();
     let state = state();
     if let Some((first, second)) = state.off {
         let sleep = |kind: u8| u16::from(kind) << 10 | 1 << 13;
@@ -115,7 +119,18 @@ pub fn reset() {
 }
 
 pub fn register(watchdog: Watchdog) {
-    state().watchdog.get_or_insert(watchdog);
+    let state = state();
+    if state.watchdog.is_none() {
+        (state.watchdog, state.owner) = (Some(watchdog), nano_driver::stops::current());
+    }
+}
+
+/// Deja de usar el watchdog de `owner`, que se va a retirar.
+pub fn forget(owner: u64) {
+    if state().owner == owner {
+        watch(false);
+        state().watchdog = None;
+    }
 }
 
 /// Alimenta el watchdog (armándolo la primera vez) o lo para.

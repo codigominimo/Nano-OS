@@ -17,7 +17,7 @@ selftest-early-panic = []
 # Se cuelga con los programas en marcha, para probar el watchdog.
 selftest-hang = []
 # Descarta la red USB estándar, para probar RNDIS en QEMU.
-selftest-rndis = []
+selftest-rndis = ["nano-driver/selftest-rndis"]
 selftest-fault = []
 selftest-null = []
 selftest-write-code = []

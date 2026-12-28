@@ -31,4 +31,4 @@ Run-time loadable modules are decided after phase 5, with cost data.
 
 Pending, with no order decided: a data partition on installed systems, login in the desktop terminal, signed remote catalog, more testing on real hardware.
 
-The driver subsystem has its own inventory and stages: [Nano Hardware](HARDWARE.md).
+The driver subsystem has its own inventory and stages: [Nano Hardware](HARDWARE.md). Stages 1 and 2 are done; next is 3, moving the remaining network drivers out of `nano-boot`.

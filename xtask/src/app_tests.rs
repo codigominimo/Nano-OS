@@ -165,6 +165,12 @@ pub fn console(
         &["login: ", "\nuser\n"],
     )?;
     println!("ok {name}::users-and-passwords");
+    // Apagar puede acabar QEMU con otro código: basta lo que escribe.
+    let run = boot(&disk, &[("login: ", "user"), (PROMPT, "poweroff")])?;
+    if !run.serial.contains("NANO shutdown drivers=") {
+        return Err(format!("{name}: falta la parada:\n{}", run.serial));
+    }
+    println!("ok {name}::poweroff-stops-drivers");
     Ok(())
 }
 

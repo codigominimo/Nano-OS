@@ -18,10 +18,10 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 | Árbol de dispositivos | RAM, reservas, PCI, teclado de matriz | enumeración general |
 | I2C, SPI, GPIO | DesignWare I2C y SPI de Intel LPSS, matriz sobre PL061 | un bus común |
 | SDIO | nada | todo |
-| Interrupciones | solo el temporizador; los dispositivos se sondean | IOAPIC, MSI, GIC y PLIC para dispositivos |
+| Interrupciones | temporizador; MSI (x86-64) e INTx (ARM64, RISC-V) para controladores cargables | IOAPIC, MSI en `virt`; los controladores reales aún sondean |
 | DMA | cada controlador pide marcos y da direcciones físicas | API de DMA e IOMMU: un dispositivo puede leer y escribir toda la RAM |
 | Recursos | `map_mmio` mapea lo que se le pida | reparto y detección de conflictos |
-| Controladores cargables | PE firmados, ABI 4 | solo pueden dar discos y watchdog; corren con todo el privilegio y no se descargan |
+| Controladores cargables | PE o ELF firmados, ABI 5 | dan disco, red y watchdog; registran parada e interrupción; corren con todo el privilegio |
 | Manifiestos | nombre, versión, tipo, arquitecturas, ABI, dependencias, `hardware` o `class` | fabricante, firmware, capacidades, limitaciones, estado de las pruebas |
 | Repositorio e instalador | catálogo firmado, descarga según lo detectado, HTTPS | firmware como paquete |
 
@@ -31,19 +31,19 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 |---|---|---|---|---|
 | virtio-blk, ahci, nvme, sdhci (SD y eMMC), virtio-scsi, pvscsi, megaraid, mptsas | cargable | QEMU | QEMU | QEMU |
 | ide | cargable | QEMU | no | no |
-| usb-storage | cargable | QEMU | no | no |
+| usb-storage | cargable | QEMU | sin ejecutar | sin ejecutar |
 | hda (solo un pitido), i6300esb | cargable | QEMU | no | no |
 | virtio-net, virtio-gpu, virtio-input, virtio-rng | en el kernel | QEMU | QEMU | QEMU |
-| intel-net | en el kernel | QEMU (e1000, e1000e, igb) | no | no |
+| intel-net | en el kernel (cargable `intel-net-virt` fuera de x86-64) | QEMU (e1000, e1000e, igb) | QEMU (e1000, igb) | QEMU (e1000, igb) |
 | realtek-net | en el kernel | QEMU (rtl8139); gigabit sin ejecutar | no | no |
 | pcnet, vmxnet3, red USB (CDC-ECM, RNDIS) | en el kernel | QEMU | no | no |
-| PS/2, USB HID, punteros HID | en el kernel | QEMU; teclado USB físico en un portátil | no | no |
+| PS/2, USB HID, punteros HID | en el kernel | QEMU; teclado USB físico en un portátil | QEMU (solo teclado USB) | QEMU (solo teclado USB) |
 | UHCI, OHCI, EHCI, SPI de Apple, Bluetooth clásico | en el kernel | sin ejecutar | no | no |
 | I2C-HID | en el kernel | solo contra un controlador simulado | no | no |
 | Matriz por GPIO | en el kernel | no | sin ejecutar | sin ejecutar |
 | Framebuffer GOP | firmware | QEMU y físico | no | no |
 
-Conclusión: el almacenamiento ya es portable; red, entrada y USB están dentro de `nano-boot`, y por eso ARM64 y RISC-V solo tienen virtio.
+Conclusión: el almacenamiento, el USB y las tarjetas Intel ya son portables; el resto de la red sigue solo en x86-64.
 
 ## 2. Matriz de viabilidad
 
@@ -111,6 +111,8 @@ Cada etapa acaba con pruebas en el anfitrión y en QEMU en las tres arquitectura
 | 7 | Wi-Fi para un primer chip documentado, sobre una pila común | tras las etapas 2, 4 y 6 |
 
 La etapa 1 está hecha: `lshw` lista cada dispositivo PCI con su controlador (`-v` añade las direcciones de las BAR y la línea de interrupción), y los USB, I2C y SPI sin él. Los manifiestos llevan identificadores `pci:` y `pci-class:` y, en los controladores, `vendor`, `capabilities`, `limits` y `tested`; `firmware` se admite, pero ningún controlador lo necesita todavía. Las versiones anteriores no pueden leer un catálogo con estos campos. No se ha hecho: los tamaños de las BAR ni la detección de conflictos (van con la etapa 2).
+
+Etapa 2, hasta ahora: un controlador cargable solo puede mapear las BAR de su dispositivo y escribir en su propia configuración; `lshw -v` muestra la memoria DMA que pidió cada uno; y la interfaz de controladores 5 permite pedir que lo llamen antes de apagar o reiniciar (lo hacen NVMe y el watchdog 6300ESB), tras lo cual el kernel quita el permiso de DMA a todos los dispositivos con controlador. Un controlador cargable también puede entregar una tarjeta de red al kernel; `intel-net-virt` es el primero, para tarjetas Intel en ARM64 y RISC-V, **sin ejecutar**: tiene que ir en el medio de instalación y no puede descargarse a sí mismo. El controlador xHCI (teclados, ratones y red USB) vive ahora en `nano-driver` y va enlazado en los dos kernels, porque la entrada va en la ISO; por eso no se ha añadido una interfaz de entrada cargable. En ARM64 y RISC-V **no se ha ejecutado nunca**, y allí la red y los discos USB no están conectados. Pendiente: retirar un controlador en marcha, registro de interrupciones y petición de firmware. Sin IOMMU, esto no impide que un dispositivo llegue a memoria que no se le dio.
 
 ## 5. Para probar en hardware real
 

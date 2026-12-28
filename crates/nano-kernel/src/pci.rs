@@ -202,6 +202,47 @@ pub fn assign_bars<C: ConfigSpace>(
     true
 }
 
+/// Hace que `device` avise escribiendo `data` en `address` (MSI). `false` si no
+/// sabe.
+pub fn enable_msi<C: ConfigSpace>(
+    config: &mut C,
+    mut write: impl FnMut(&mut C, u8, u32),
+    device: Device,
+    address: u32,
+    data: u16,
+) -> bool {
+    let (bus, slot, function) = (device.bus, device.device, device.function);
+    let read = |config: &mut C, at| config.read(bus, slot, function, at);
+    // Estado, bit 4: hay lista de capacidades.
+    if read(config, 4) & 1 << 20 == 0 {
+        return false;
+    }
+    let mut at = read(config, 0x34) as u8 & !3;
+    // Una lista con un bucle no lo es para siempre.
+    for _ in 0..48 {
+        if at < 0x40 {
+            break;
+        }
+        let header = read(config, at);
+        if header as u8 == 0x05 {
+            let wide = header & 1 << 23 != 0;
+            write(config, at + 4, address);
+            if wide {
+                write(config, at + 8, 0);
+            }
+            write(config, at + if wide { 12 } else { 8 }, u32::from(data));
+            // Activada, con un solo vector.
+            write(config, at, header & !(0x70 << 16) | 1 << 16);
+            // Es una escritura en memoria: necesita ser maestro del bus.
+            let command = read(config, 4) & 0xFFFF;
+            write(config, 4, command | 0b110);
+            return true;
+        }
+        at = (header >> 8) as u8 & !3;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

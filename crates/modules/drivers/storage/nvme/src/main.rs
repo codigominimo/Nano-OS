@@ -190,6 +190,18 @@ fn open(kernel: &mut Kernel, base: u64) -> Option<Namespace> {
     })
 }
 
+/// Aviso de apagado normal: el controlador guarda lo que tenga sin escribir.
+extern "C" fn stop(base: u64) {
+    write(base + CC, read(base + CC) & !(3 << 14) | 1 << 14);
+    // Hasta que dice que ha terminado, con un tope por si no contesta.
+    for _ in 0..10_000_000 {
+        if (read(base + CSTS) >> 2) & 3 == 2 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// # Safety
 /// Los punteros deben ser válidos durante la llamada, como los entrega el kernel.
 #[unsafe(no_mangle)]
@@ -207,7 +219,10 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
         return FAILED;
     };
     match open(&mut kernel, base).and_then(|namespace| disk::add(host, namespace)) {
-        Some(()) => OK,
+        Some(()) => {
+            (host.on_stop)(host.context, base, stop);
+            OK
+        }
         None => FAILED,
     }
 }

@@ -778,6 +778,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano-drv-edu"
+version = "0.2.0"
+dependencies = [
+ "nano-driver",
+ "nano-kernel",
+]
+
+[[package]]
 name = "nano-drv-hda"
 version = "0.2.0"
 dependencies = [
@@ -795,6 +803,14 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-ide"
+version = "0.2.0"
+dependencies = [
+ "nano-driver",
+ "nano-kernel",
+]
+
+[[package]]
+name = "nano-drv-intel-net-virt"
 version = "0.2.0"
 dependencies = [
  "nano-driver",

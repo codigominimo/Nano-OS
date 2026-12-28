@@ -159,6 +159,7 @@ Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red
 | --- | --- | --- |
 | `virtio-net` | máquinas virtuales | QEMU |
 | `intel-net` | e1000 y e1000e (incluidas I217, I218 e I219), 82576, I210, I350, I225 e I226 | QEMU: `e1000`, `e1000e`, `igb` |
+| `intel-net-virt` | las mismas tarjetas Intel en ARM64 y RISC-V; tiene que ir en el medio | QEMU: `e1000`, `igb` |
 | `realtek-net` | 8139C+, 8168/8111, 8125 y 8126 | QEMU: `rtl8139` |
 | `pcnet` | AMD PCnet-PCI (VirtualBox y máquinas virtuales antiguas) | QEMU: `pcnet` |
 | `vmxnet3` | paravirtual de VMware | QEMU: `vmxnet3` |
@@ -208,7 +209,7 @@ El escritorio tiene una barra con un lanzador de tres ventanas: un terminal, not
 
 Los perfiles se pueden cambiar después sin reinstalar: arranca el instalador y responde `anadir desktop` o `quitar server` en lugar de una lista (en inglés, `add` y `remove`). Se conserva el kernel del disco, así que el medio debe traer la misma versión (si no, actualiza antes); en x86-64 el cambio se prueba en el siguiente arranque y se deshace si falla. Quitar todos los perfiles deja `core`. En ARM64 y RISC-V la reescritura no es atómica.
 
-En ARM64 y RISC-V el instalador pregunta qué perfiles instalar: `core` (por defecto), `server` y `desktop`; quedan anotados en el disco instalado. `httpd`, `desktop` y `logger` se ejecutan como programas de usuario, tomados del disco instalado si el medio los traía y, si no, descargados del repositorio firmado en cada arranque. La consola está en el puerto serie y, con `virtio-gpu`, en pantalla; admite un teclado `virtio`, y el escritorio además un ratón o tableta `virtio`. En esas máquinas no hay entrada PS/2 ni USB, ni otra pantalla. `gaming` aún no está definido.
+En ARM64 y RISC-V el instalador pregunta qué perfiles instalar: `core` (por defecto), `server` y `desktop`; quedan anotados en el disco instalado. `httpd`, `desktop` y `logger` se ejecutan como programas de usuario, tomados del disco instalado si el medio los traía y, si no, descargados del repositorio firmado en cada arranque. La consola está en el puerto serie y, con `virtio-gpu`, en pantalla; admite un teclado `virtio`, y el escritorio además un ratón o tableta `virtio`. Allí se manejan también los teclados USB en un controlador xHCI (probado en QEMU; el ratón, sin ejecutar); no hay entrada PS/2 ni otra pantalla. `gaming` aún no está definido.
 
 ## Medios sin conexión
 
