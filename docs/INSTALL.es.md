@@ -161,8 +161,10 @@ Kernel, los controladores virtio de bus, red y aleatoriedad, las tarjetas de red
 | `intel-net` | e1000 y e1000e (incluidas I217, I218 e I219), 82576, I210, I350, I225 e I226 | QEMU: `e1000`, `e1000e`, `igb` |
 | `intel-net-virt` | las mismas tarjetas Intel en ARM64 y RISC-V; tiene que ir en el medio | QEMU: `e1000`, `igb` |
 | `realtek-net` | 8139C+, 8168/8111, 8125 y 8126 | QEMU: `rtl8139` |
+| `realtek-net-virt` | las mismas Realtek en ARM64 y RISC-V; tiene que ir en el medio | QEMU: `rtl8139` |
 | `pcnet` | AMD PCnet-PCI (VirtualBox y máquinas virtuales antiguas) | QEMU: `pcnet` |
 | `vmxnet3` | paravirtual de VMware | QEMU: `vmxnet3` |
+| `vmxnet3-virt` | la misma en ARM64 y RISC-V; tiene que ir en el medio | QEMU: `vmxnet3` |
 | `usb-input` | red por USB: adaptadores CDC-ECM y RNDIS (móviles Android compartiendo conexión), directos o tras un concentrador | QEMU: `usb-net`, en los dos modos |
 
 Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han probado**: QEMU no las emula. Con varias tarjetas se usa la primera que consigue dirección; sin cable, cada una retrasa el arranque unos segundos.

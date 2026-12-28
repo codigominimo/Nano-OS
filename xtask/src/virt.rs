@@ -495,8 +495,14 @@ fn usb_keyboard(machine: &Machine) -> Result<(), String> {
 /// por ella se sirve la web.
 fn loaded_network_card(machine: &Machine) -> Result<(), String> {
     let disk = session_disk(machine)?;
-    // Una tarjeta de colas clásicas y otra de colas avanzadas.
-    for card in ["e1000", "igb"] {
+    // De Intel, una de colas clásicas y otra de colas avanzadas.
+    for (card, module) in [
+        ("e1000", "intel-net-virt"),
+        ("igb", "intel-net-virt"),
+        ("rtl8139", "realtek-net-virt"),
+        ("vmxnet3", "vmxnet3-virt"),
+    ] {
+        let active = format!("NANO module.{module}=active devices=1 source=medium");
         uefi_serve(
             machine,
             &disk,
@@ -504,7 +510,7 @@ fn loaded_network_card(machine: &Machine) -> Result<(), String> {
             &[],
             "NANO net.listening",
             &[
-                "NANO module.intel-net-virt=active devices=1 source=medium",
+                &active,
                 "NANO net.ip=10.0.2.15 source=dhcp",
                 "logger http 200",
                 "logger http 404",
@@ -533,6 +539,11 @@ fn interrupts(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::interrupt-and-rmmod", machine.name);
     Ok(())
+}
+
+/// Solo las tarjetas cargadas, en las dos máquinas.
+pub fn nics() -> Result<(), String> {
+    MACHINES.iter().try_for_each(loaded_network_card)
 }
 
 /// Solo las órdenes de la consola, sobre un sistema recién instalado.

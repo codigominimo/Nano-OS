@@ -13,6 +13,7 @@ pub mod firmware;
 pub mod intel;
 pub mod irq;
 pub mod nic;
+pub mod realtek;
 pub mod scsi;
 pub mod stops;
 pub mod virtio;
@@ -20,6 +21,7 @@ pub mod virtio_blk;
 pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod virtio_net;
+pub mod vmxnet3;
 pub mod xhci;
 
 use core::ffi::c_void;
