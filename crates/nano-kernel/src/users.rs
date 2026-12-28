@@ -147,7 +147,7 @@ pub(crate) fn exists(files: &mut Files, name: &str) -> bool {
     load(files).iter().any(|a| a.name == name)
 }
 
-pub(crate) fn is_admin(files: &mut Files) -> bool {
+pub fn is_admin(files: &mut Files) -> bool {
     let name = files.user.clone();
     load(files).iter().any(|a| a.name == name && a.admin)
 }

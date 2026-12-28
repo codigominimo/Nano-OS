@@ -1,0 +1,11 @@
+[module]
+name = edu
+version = 1.0.0
+kind = driver
+arch = x86_64 aarch64 riscv64
+abi = 5
+delivery = package
+hardware = pci:1234:11e8
+vendor = QEMU
+capabilities = interrupt-test
+limits = QEMU test device only

@@ -12,6 +12,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::fmt::Write;
+use nano_driver::irq::Handler;
+use nano_driver::nic::{Loaded, NetCard};
 use nano_driver::{Block, Entry, Host, NOT_MINE, OK, PciDevice, VERSION, Watchdog};
 use nano_kernel::device::Grant;
 use nano_kernel::install::{Disk, DiskError};
@@ -140,7 +142,22 @@ extern "C" fn page(context: *mut c_void) -> u64 {
 extern "C" fn disk(context: *mut c_void, block: *const Block) {
     // SAFETY: como en `map_mmio`; la tabla es válida durante la llamada.
     let (platform, block) = unsafe { (platform(context), block.read()) };
+    nano_driver::stops::holds();
     platform.disks.push(Box::new(External(block)));
+}
+
+extern "C" fn net(context: *mut c_void, card: *const NetCard) {
+    // SAFETY: como en `disk`.
+    let (platform, card) = unsafe { (platform(context), card.read()) };
+    nano_driver::stops::holds();
+    platform.nics.push(Box::new(Loaded(card)));
+}
+
+extern "C" fn on_interrupt(context: *mut c_void, state: u64, handler: Handler) -> bool {
+    // SAFETY: como en `map_mmio`.
+    let platform = unsafe { platform(context) };
+    let device = platform.grant.as_ref().map(|grant| grant.device);
+    device.is_some_and(|device| crate::irq::attach(platform, device, state, handler))
 }
 
 extern "C" fn watchdog(_: *mut c_void, watchdog: *const Watchdog) {
@@ -248,7 +265,12 @@ impl Loader {
                 disk,
                 watchdog,
                 usb_bulk: crate::modules::usb_input::bulk,
+                on_stop: nano_driver::stops::register,
+                net,
+                firmware: nano_driver::firmware::request,
+                on_interrupt,
             };
+            nano_driver::stops::entering(package.name);
             platform.grant = Some(Grant::new(device));
             // SAFETY: punteros válidos durante la llamada.
             let result = unsafe { entry(&host, &found) };
@@ -270,6 +292,8 @@ impl Loader {
 
     /// Carga lo que falte de `bundle` e informa de cada controlador.
     pub fn load_bundle(&mut self, platform: &mut Platform, bundle: &[u8], devices: &[pci::Device]) {
+        // SAFETY: `bundle` vive hasta el final de esta función.
+        unsafe { nano_driver::firmware::provide(bundle, packages::signed) };
         let (accepted, _) = packages::verify(bundle);
         for package in accepted {
             if self.loaded.iter().any(|name| name == package.name) {
@@ -287,5 +311,6 @@ impl Loader {
                 Err(reason) => writeln!(Serial, "NANO module.{name}=failed {reason}"),
             };
         }
+        nano_driver::firmware::withdraw();
     }
 }

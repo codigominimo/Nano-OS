@@ -71,7 +71,7 @@ Los paquetes se firman con una clave de desarrollo pública salvo que `NANO_SIGN
 
 ## Consola
 
-La [consola](docs/CONSOLE.es.md) se comporta como una terminal de Linux: edición de línea, historial y Tab; órdenes de archivos y texto con tuberías y redirección; `lspci`, `lsusb`, `lsmod`, `dmesg`; `ip`, `ping`, `nslookup`, `wget`; usuarios con contraseña opcional y permisos (`chmod`, `chown`). No hay scripts, comodines ni trabajos en segundo plano.
+La [consola](docs/CONSOLE.es.md) se comporta como una terminal de Linux: edición de línea, historial y Tab; órdenes de archivos y texto con tuberías y redirección; `lspci`, `lsusb`, `lsmod`, `rmmod`, `dmesg`; `ip`, `ping`, `nslookup`, `wget`; usuarios con contraseña opcional y permisos (`chmod`, `chown`). No hay scripts, comodines ni trabajos en segundo plano.
 
 Para probarla en las tres arquitecturas a la vez:
 

@@ -433,6 +433,26 @@ pub fn run() -> Result<(), String> {
         println!("ok setup::installs-over-{model}");
     }
 
+    // Una interrupción llega a un controlador cargado.
+    let disk = blank_disk("disk-irq.img")?;
+    let args = disk_args(&disk, "");
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(NETWORK);
+    extra.extend(["-device", "edu"]);
+    let run = qemu::converse(&online, &extra, &answers("server"), true, TIMEOUT)?;
+    contains(
+        &run.serial,
+        &["NANO module.edu=active", "NANO install=ok disk=0"],
+    )
+    .map_err(|e| format!("interrupción, instalar: {e}"))?;
+    // El instalador no atiende interrupciones; el sistema instalado, sí.
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(["-device", "edu"]);
+    let run = qemu::answer(&extra, &[("nano> ", "exit")], TIMEOUT)?;
+    contains(&run.serial, &["NANO module.edu=active", "NANO irq=ok"])
+        .map_err(|e| format!("interrupción: {e}"))?;
+    println!("ok setup::interrupt");
+
     // La misma tarjeta USB de QEMU, hablando RNDIS.
     let media = Media {
         live: None,

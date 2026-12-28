@@ -2,9 +2,9 @@
 //! virtuales antiguas. Por puertos, en modo de 32 bits y por sondeo.
 
 use super::Platform;
-use super::card::{self, BUFFER, Ring};
 use alloc::boxed::Box;
 use core::arch::asm;
+use nano_driver::card::{self, BUFFER, Ring};
 use nano_driver::virtio::Bus;
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::net::{FRAME_MAX, Nic};

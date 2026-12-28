@@ -107,7 +107,7 @@ pub fn invalid_opcode() {
 
 /// 32 excepciones, 16 líneas del PIC, llamadas al sistema y arranque de
 /// procesos.
-const VECTORS: usize = 50;
+const VECTORS: usize = 58;
 pub const SYSCALL: u64 = 48;
 pub const ENTER: u64 = 49;
 
@@ -119,7 +119,7 @@ global_asm!(
     .globl nano_isr_table
 nano_isr_table:
     .set vector, 0
-    .rept 50
+    .rept 58
     .p2align 4
     .if (vector == 8) || (vector >= 10 && vector <= 14) || (vector == 17) || (vector == 21) || (vector == 29) || (vector == 30)
     .else
@@ -248,6 +248,7 @@ extern "win64" fn nano_interrupt(frame: &mut Frame) {
             }
             return;
         }
+        50..=57 => return crate::irq::interrupt(frame.vector as u32),
         SYSCALL if frame.is_user() => return process::syscall(frame),
         ENTER if !frame.is_user() => return process::enter(frame),
         // Un NMI o un doble fallo no son culpa del proceso.

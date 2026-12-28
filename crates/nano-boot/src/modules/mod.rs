@@ -1,6 +1,5 @@
 //! Catálogo de módulos de esta plataforma y lo que se les presta.
 
-mod card;
 mod intel_net;
 mod pcnet;
 mod realtek_net;

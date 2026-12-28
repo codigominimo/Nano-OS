@@ -7,7 +7,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU64, Ordering};
 use nano_driver::Block;
+use nano_driver::nic::{Loaded, NetCard};
 use nano_driver::virtio::{Bus, Part, Transport};
 use nano_driver::virtio_net;
 use nano_kernel::fat;
@@ -76,8 +78,36 @@ pub fn assign(host: &PciHost) -> Found {
     Found {
         ecam: host.ecam,
         devices,
-        window: (start, next),
+        window: (
+            start,
+            next.next_multiple_of(nano_kernel::paging39::BLOCK).min(end),
+        ),
     }
+}
+
+/// Dónde está la configuración PCI, para volver a ella al apagar.
+static ECAM: AtomicU64 = AtomicU64::new(0);
+
+/// Deja quietos los controladores antes de apagar o reiniciar.
+pub fn shutdown() {
+    let drivers = nano_driver::stops::run();
+    let base = ECAM.load(Ordering::Relaxed);
+    let devices = if base == 0 {
+        0
+    } else {
+        nano_kernel::device::quiesce(&mut Ecam(base), |ecam, d, value| ecam.put(d, 4, value))
+    };
+    println!("NANO shutdown drivers={drivers} devices={devices}");
+}
+
+/// `rmmod`.
+pub fn remove(name: &[u8], admin: bool, out: &mut dyn core::fmt::Write) {
+    let base = ECAM.load(Ordering::Relaxed);
+    if base == 0 {
+        return;
+    }
+    let write = |ecam: &mut Ecam, d: pci::Device, value| ecam.put(d, 4, value);
+    nano_driver::stops::rmmod(name, admin, &mut Ecam(base), write, out);
 }
 
 /// Lo que se presta a los controladores, enlazados o descargados.
@@ -88,6 +118,8 @@ pub struct Platform<'a, 'b> {
     /// Tabla raíz, para mapear lo que se descargue.
     pub root: u64,
     pub disks: Vec<Block>,
+    /// Tarjetas que entregan los controladores cargados.
+    pub nics: Vec<NetCard>,
     khz: u64,
     /// El dispositivo que se está ofreciendo a un controlador.
     pub grant: Option<nano_kernel::device::Grant>,
@@ -146,6 +178,37 @@ fn network(
         }
     };
     Ok((card, config))
+}
+
+/// El dispositivo con el que se ofrece a los controladores el disco USB handle.
+fn usb_storage(handle: u8) -> pci::Device {
+    pci::Device {
+        bus: nano_driver::USB_BUS,
+        device: handle,
+        function: 0,
+        vendor: 0,
+        id: 0,
+        class: 0x08,
+        subclass: 0x06,
+        interface: 0x50,
+    }
+}
+
+/// Pide dirección para una tarjeta que no es `virtio-net`.
+fn leased(platform: &Platform, mut card: Box<dyn Nic>) -> Option<(Box<dyn Nic>, Config)> {
+    let khz = platform.tsc_khz().max(1);
+    let mut clock = || arch::counter() / khz;
+    match netcfg::dhcp(card.as_mut(), arch::counter() as u32, &mut clock) {
+        Ok(config) => {
+            let [a, b, c, d] = config.ip;
+            println!("NANO net.ip={a}.{b}.{c}.{d} source=dhcp");
+            Some((card, config))
+        }
+        Err(error) => {
+            println!("NANO net.dhcp=failed {error:?}");
+            None
+        }
+    }
 }
 
 fn random(platform: &mut Platform, device: pci::Device) -> Result<(), &'static str> {
@@ -211,12 +274,14 @@ pub fn start(
     repository: &str,
     volume: Option<&[u8]>,
 ) -> Started {
+    ECAM.store(found.ecam, Ordering::Relaxed);
     let mut platform = Platform {
         ecam: Ecam(found.ecam),
         frames,
         window: found.window,
         root,
         disks: Vec::new(),
+        nics: Vec::new(),
         khz,
         grant: None,
     };
@@ -233,7 +298,9 @@ pub fn start(
             match network(&mut platform, device) {
                 Ok((card, config)) => {
                     nano_kernel::device::claimed(device, "virtio-net");
-                    link = config.map(|config| (card, config)).or(link);
+                    link = config
+                        .map(|config| (Box::new(card) as Box<dyn Nic>, config))
+                        .or(link);
                 }
                 Err(reason) => println!("NANO module.virtio-net=failed {reason}"),
             }
@@ -252,8 +319,26 @@ pub fn start(
                 Ok(_) => nano_kernel::device::claimed(device, "virtio-rng"),
                 Err(reason) => println!("NANO module.virtio-rng=failed {reason}"),
             }
+        } else if (device.class, device.subclass, device.interface) == (0x0C, 0x03, 0x30) {
+            nano_driver::xhci::on_print(|text| {
+                let _ = crate::Serial.write_str(text);
+            });
+            match nano_driver::xhci::start(&mut platform, device) {
+                Ok(()) => nano_kernel::device::claimed(device, "usb-input"),
+                Err(reason) => println!("NANO module.usb-input=failed {reason}"),
+            }
         } else {
             others.push(device);
+        }
+    }
+    // Los discos USB se ofrecen a los controladores como un dispositivo más.
+    for handle in 0..nano_driver::xhci::storage().min(8) {
+        others.push(usb_storage(handle as u8));
+    }
+    // La red USB va enlazada: sirve también para descargar.
+    for card in nano_driver::xhci::cards() {
+        if link.is_none() {
+            link = leased(&platform, card);
         }
     }
     let file = |name| volume.and_then(|v| fat::read(v, name));
@@ -282,7 +367,7 @@ pub fn start(
         .as_mut()
         .filter(|_| !repository.is_empty())
         .map(|(card, config)| repo::Online {
-            nic: card,
+            nic: card.as_mut(),
             network: *config,
             repository,
         });
@@ -297,6 +382,13 @@ pub fn start(
         Err(reason) => println!("NANO repository=failed {reason}"),
     }
     check(&mut platform);
+    // Sin virtio-net, la primera tarjeta cargada que consiga dirección. No
+    // sirve para descargar su propio controlador: va en el medio.
+    let link = link.or_else(|| {
+        core::mem::take(&mut platform.nics)
+            .into_iter()
+            .find_map(|card| leased(&platform, Box::new(Loaded(card))))
+    });
     Started {
         disks: core::mem::take(&mut platform.disks)
             .into_iter()
@@ -304,7 +396,7 @@ pub fn start(
             .collect(),
         net: link.map(|(card, config)| {
             let clock = Box::new(move || arch::counter() / khz.max(1));
-            Service::new(Box::new(card), config, clock)
+            Service::new(card, config, clock)
         }),
         programs,
     }

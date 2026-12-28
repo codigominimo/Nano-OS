@@ -71,7 +71,7 @@ Packages are signed with a public development key unless `NANO_SIGNING_KEY` poin
 
 ## Console
 
-The [console](docs/CONSOLE.md) behaves like a Linux shell: line editing, history and Tab; file and text commands with pipes and redirection; `lspci`, `lsusb`, `lsmod`, `dmesg`; `ip`, `ping`, `nslookup`, `wget`; users with optional passwords, and permissions (`chmod`, `chown`). There are no scripts, wildcards or background jobs.
+The [console](docs/CONSOLE.md) behaves like a Linux shell: line editing, history and Tab; file and text commands with pipes and redirection; `lspci`, `lsusb`, `lsmod`, `rmmod`, `dmesg`; `ip`, `ping`, `nslookup`, `wget`; users with optional passwords, and permissions (`chmod`, `chown`). There are no scripts, wildcards or background jobs.
 
 To test it on the three architectures at once:
 

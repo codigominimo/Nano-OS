@@ -135,6 +135,7 @@ pub fn poll(frequency: u64, always: bool) {
     for device in &mut state.inputs {
         device.poll(&mut |event| state.events.get_or_insert_default().push(event));
     }
+    nano_driver::xhci::poll(|event| state.events.get_or_insert_default().push(event));
     crate::keypad::poll(frequency, |event| {
         state.events.get_or_insert_default().push(event);
     });

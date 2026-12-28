@@ -328,6 +328,19 @@ fn logged(prefix: &str, keep: &str, out: &mut Vec<u8>) {
     }
 }
 
+/// Los controladores activos que no se han retirado.
+fn modules(out: &mut Vec<u8>) {
+    let log = system::messages();
+    let found = log.lines().filter_map(|l| l.strip_prefix("NANO module."));
+    for line in found.filter(|l| l.contains("=active")) {
+        let name = line.split('=').next().unwrap_or_default();
+        if !log.contains(&format!("NANO module.{name}=removed")) {
+            out.extend_from_slice(line.as_bytes());
+            out.push(b'\n');
+        }
+    }
+}
+
 fn hexdump(data: &[u8], out: &mut Vec<u8>) {
     for (row, bytes) in data.chunks(16).enumerate() {
         let mut hex = String::new();
@@ -443,7 +456,7 @@ fn one(
         "lspci" => logged("NANO pci ", "", out),
         "lsusb" => logged("NANO usb.device=", "", out),
         "lshw" => out.extend_from_slice(crate::device::list(options.has('v')).as_bytes()),
-        "lsmod" => logged("NANO module.", "=active", out),
+        "lsmod" => modules(out),
         "date" => {
             let date = system::date().unwrap_or_else(|| tr!("no clock", "no hay reloj").into());
             out.extend_from_slice(format!("{date}\n").as_bytes());

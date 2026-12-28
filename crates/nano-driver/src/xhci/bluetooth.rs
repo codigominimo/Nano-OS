@@ -1,10 +1,9 @@
 //! Adaptador Bluetooth por USB: órdenes por el punto 0, eventos por
 //! interrupción y datos por los puntos masivos.
 
-use super::{
-    CONFIGURE_ENDPOINT, Controller, NORMAL, Platform, Ring, TRANSFER_EVENT, page, set, set64,
-};
-use crate::serial::Serial;
+use super::Serial;
+use super::{CONFIGURE_ENDPOINT, Controller, NORMAL, Ring, TRANSFER_EVENT, page, set, set64};
+use crate::virtio::Bus;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -45,7 +44,7 @@ impl Controller {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bluetooth(
         &mut self,
-        platform: &mut Platform,
+        platform: &mut impl Bus,
         slot: u32,
         control: Ring,
         (input, data): (u64, u64),

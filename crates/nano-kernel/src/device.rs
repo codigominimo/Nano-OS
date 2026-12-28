@@ -77,6 +77,66 @@ pub fn dma(d: pci::Device, pages: u32) {
     }
 }
 
+/// Antes de apagar o reiniciar: quita a cada dispositivo con controlador el
+/// permiso de usar la memoria, para que no escriba sobre el arranque
+/// siguiente. Devuelve a cuántos.
+pub fn quiesce<C: pci::ConfigSpace>(
+    config: &mut C,
+    write: impl FnMut(&mut C, pci::Device, u32),
+) -> usize {
+    silence(&CLAIMS.text(), config, write)
+}
+
+/// Retira lo que llevaba `driver`: sin acceso a memoria y sin controlador.
+pub fn release<C: pci::ConfigSpace>(
+    driver: &str,
+    config: &mut C,
+    write: impl FnMut(&mut C, pci::Device, u32),
+) -> usize {
+    let claims = CLAIMS.text();
+    let held: String = claims
+        .lines()
+        .filter(|l| l.split_once(' ').is_some_and(|(_, d)| d == driver))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    for line in held.lines() {
+        if let Some((at, _)) = line.split_once(' ') {
+            CLAIMS.store(&format!("{at} -\n"));
+        }
+    }
+    silence(&held, config, write)
+}
+
+fn silence<C: pci::ConfigSpace>(
+    claims: &str,
+    config: &mut C,
+    mut write: impl FnMut(&mut C, pci::Device, u32),
+) -> usize {
+    let mut done = 0;
+    for line in claims.lines() {
+        let hex = |from: usize, to: usize| u8::from_str_radix(line.get(from..to)?, 16).ok();
+        let (Some(bus), Some(device), Some(function)) = (hex(0, 2), hex(3, 5), hex(6, 7)) else {
+            continue;
+        };
+        let at = pci::Device {
+            bus,
+            device,
+            function,
+            vendor: 0,
+            id: 0,
+            class: 0,
+            subclass: 0,
+            interface: 0,
+        };
+        let command = config.read(bus, device, function, 4) & 0xFFFF;
+        if command & 4 != 0 {
+            write(config, at, command & !4);
+            done += 1;
+        }
+    }
+    done
+}
+
 /// La salida de `lshw`; con `verbose`, también dónde está cada uno.
 pub fn list(verbose: bool) -> String {
     let resources = if verbose {
@@ -111,7 +171,10 @@ fn render(devices: &str, claims: &str, resources: &str, log: &str) -> String {
         .lines()
         .filter_map(|l| l.split_once(' '))
         .collect();
-    let claims: BTreeMap<&str, &str> = claims.lines().filter_map(|l| l.split_once(' ')).collect();
+    let mut claims: BTreeMap<&str, &str> =
+        claims.lines().filter_map(|l| l.split_once(' ')).collect();
+    // La marca de retirado.
+    claims.retain(|_, driver| *driver != "-");
     let mut out = String::new();
     let mut unsupported = 0;
     for line in devices.lines() {
@@ -182,6 +245,23 @@ mod tests {
         assert_eq!(grant.allowed(0x2000, 4), None);
         assert_eq!(grant.allowed(0xFFF, 4), None);
         assert!(grant.owns(0, 3, 0) && !grant.owns(0, 4, 0));
+    }
+
+    #[test]
+    fn stops_dma_of_what_has_a_driver() {
+        struct Command([u32; 32]);
+        impl pci::ConfigSpace for Command {
+            fn read(&mut self, _: u8, device: u8, _: u8, _: u8) -> u32 {
+                self.0[usize::from(device)]
+            }
+        }
+        let mut config = Command([0x0010_0007; 32]);
+        let write = |config: &mut Command, d: pci::Device, value| {
+            config.0[usize::from(d.device)] = value;
+        };
+        assert_eq!(silence("00:03.0 nvme\n", &mut config, write), 1);
+        assert_eq!((config.0[3], config.0[4]), (3, 0x0010_0007));
+        assert_eq!(silence("00:03.0 nvme\n", &mut config, write), 0);
     }
 
     #[test]

@@ -33,6 +33,32 @@ impl pci::ConfigSpace for Ports {
     }
 }
 
+/// Deja quietos los controladores antes de apagar o reiniciar.
+pub fn shutdown() {
+    let drivers = nano_driver::stops::run();
+    let devices = nano_kernel::device::quiesce(&mut Ports, |ports, d, value| {
+        ports.write(d.bus, d.device, d.function, 4, value);
+    });
+    let _ = writeln!(Serial, "NANO shutdown drivers={drivers} devices={devices}");
+}
+
+/// `rmmod`.
+pub fn remove(name: &[u8], admin: bool, out: &mut dyn Write) {
+    let owner = nano_driver::stops::id(core::str::from_utf8(name).unwrap_or_default());
+    // El temporizador no debe seguir alimentando lo que se retira.
+    if admin {
+        crate::power::forget(owner);
+    }
+    let write = |ports: &mut Ports, d: pci::Device, value| {
+        ports.write(d.bus, d.device, d.function, 4, value);
+    };
+    if nano_driver::stops::rmmod(name, admin, &mut Ports, write, out) {
+        // El registro del sistema es lo que mira `lsmod`.
+        let name = core::str::from_utf8(name).unwrap_or_default();
+        let _ = writeln!(Serial, "NANO module.{name}=removed");
+    }
+}
+
 /// Memoria física que el firmware declaró reservada y las tablas mapean.
 /// Excluye la memoria que el kernel reutiliza, así que no puede cambiar.
 fn firmware_bytes(regions: &[MemoryRegion], address: u64, length: usize) -> Option<&'static [u8]> {

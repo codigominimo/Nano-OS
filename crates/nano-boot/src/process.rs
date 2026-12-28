@@ -493,8 +493,15 @@ impl Runtime {
                     let _ = writeln!(out, "  {pid} {name}");
                 }
             }
-            Command::Reboot => crate::cpu::reboot(),
+            Command::Reboot => {
+                crate::hardware::shutdown();
+                crate::cpu::reboot()
+            }
             Command::Poweroff => crate::power::off(),
+            Command::Remove(line) => {
+                let admin = nano_kernel::is_admin(&mut self.files);
+                crate::hardware::remove(line.bytes(), admin, out);
+            }
             Command::Exit => {}
             Command::File(line) => self.files.run(line.bytes(), out),
             Command::Run(line) => {

@@ -5,18 +5,27 @@
 //! Corre en el kernel: un fallo suyo detiene el sistema.
 #![no_std]
 
+extern crate alloc;
+
+pub mod card;
 pub mod disk;
+pub mod firmware;
+pub mod intel;
+pub mod irq;
+pub mod nic;
 pub mod scsi;
+pub mod stops;
 pub mod virtio;
 pub mod virtio_blk;
 pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod virtio_net;
+pub mod xhci;
 
 use core::ffi::c_void;
 
 /// Cambia cuando [`Host`], [`PciDevice`] o [`Block`] dejan de ser compatibles.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// `bus` de un [`PciDevice`] que en realidad es un disco USB.
 pub const USB_BUS: u8 = 0xFF;
@@ -61,6 +70,16 @@ pub struct Host {
     /// Transferencia masiva del disco USB `device`, de o hacia una dirección
     /// física dentro de una página. Sigue siendo válida tras la entrada.
     pub usb_bulk: extern "C" fn(u8, bool, u64, u32) -> bool,
+    /// Pide que se llame a la función con ese estado antes de apagar o
+    /// reiniciar, todavía con el dispositivo pudiendo usar la memoria.
+    pub on_stop: extern "C" fn(*mut c_void, u64, stops::Stop) -> bool,
+    /// Entrega una tarjeta de red.
+    pub net: extern "C" fn(*mut c_void, *const nic::NetCard),
+    /// Registra quién atiende las interrupciones del dispositivo que se le
+    /// ofrece; ver [`irq`].
+    pub on_interrupt: extern "C" fn(*mut c_void, u64, irq::Handler) -> bool,
+    /// Pide firmware por su nombre; ver [`firmware`].
+    pub firmware: unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut usize) -> *const u8,
 }
 
 /// Un disco por sectores de 512 bytes.

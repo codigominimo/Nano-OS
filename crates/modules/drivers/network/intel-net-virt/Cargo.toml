@@ -1,0 +1,14 @@
+[package]
+name = "nano-drv-intel-net-virt"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "intel-net-virt"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nano-driver = { path = "../../../../nano-driver" }
+nano-kernel = { path = "../../../../nano-kernel" }

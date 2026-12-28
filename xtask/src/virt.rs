@@ -1,6 +1,6 @@
 //! ARM64 y RISC-V en las máquinas `virt`: la misma batería básica en ambas.
 
-use crate::gui_tests::drive;
+use crate::gui_tests::{Monitor, drive};
 use crate::net_tests::{check_site, free_port, net_args};
 use crate::{QEMU_FAILURE, QEMU_SUCCESS, cargo, cargo_env, expect, pe, qemu, repo, root};
 use nano_kernel::module::Arch;
@@ -230,6 +230,7 @@ fn uefi_desktop(
     uefi_serve(
         machine,
         target,
+        "virtio-net-pci",
         &extra,
         "desktop ready",
         &["desktop closed", "NANO shell=ready", "NANO READY"],
@@ -248,6 +249,7 @@ fn uefi_desktop(
 fn uefi_serve(
     machine: &Machine,
     disk: &Path,
+    card: &str,
     extra: &[&str],
     ready: &str,
     wanted: &[&str],
@@ -255,7 +257,7 @@ fn uefi_serve(
 ) -> Result<String, String> {
     let drive = format!("file={},format=raw,if=none,id=boot", disk.display());
     let port = free_port()?;
-    let network = net_args(port);
+    let network = net_args(port).map(|a| a.replace("virtio-net-pci", card));
     let mut args = machine.args.to_vec();
     args[1] = "virt,acpi=off";
     args.extend(["-drive", &drive]);
@@ -385,6 +387,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
     uefi_serve(
         machine,
         &target,
+        "virtio-net-pci",
         &[],
         "NANO net.listening",
         &["logger http 200", "logger http 404"],
@@ -435,9 +438,109 @@ fn installs(machine: &Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// Un medio en vivo que lleva sus paquetes: entra en la consola sin instalar.
+fn session_disk(machine: &Machine) -> Result<PathBuf, String> {
+    let (arch, suffix) = match machine.name {
+        "arm64" => (Arch::Aarch64, "aarch64"),
+        _ => (Arch::Riscv64, "riscv64"),
+    };
+    let (catalog, packages) = repo::carried("server", arch, suffix)?;
+    let files: Vec<fat::File> = vec![
+        (b"SESSION    ", b"1\n"),
+        (b"PROFILES   ", b"server"),
+        (b"CATALOG    ", &catalog),
+        (b"PACKAGES   ", &packages),
+    ];
+    let out = root().join(format!("build/session-{}.img", machine.name));
+    fs::copy(uefi_disk(machine, &files)?, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(out)
+}
+
+/// Se escribe una orden en un teclado USB, por el xHCI.
+fn usb_keyboard(machine: &Machine) -> Result<(), String> {
+    let disk = session_disk(machine)?;
+    let monitor = free_port()?;
+    let console = format!("tcp:127.0.0.1:{monitor},server,nowait");
+    let extra = [
+        "-monitor",
+        &console,
+        "-device",
+        "qemu-xhci",
+        "-device",
+        "usb-kbd",
+    ];
+    uefi_serve(
+        machine,
+        &disk,
+        "virtio-net-pci",
+        &extra,
+        "NANO shell=ready",
+        &["NANO usb.hid=keyboard", "NANO mem.free_kib="],
+        |_| {
+            let mut monitor = Monitor::connect(monitor)?;
+            // El indicador no acaba en salto de línea: se le da tiempo.
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            for key in ["m", "e", "m", "o", "r", "y", "ret"] {
+                monitor.command(&format!("sendkey {key}"))?;
+            }
+            Ok(())
+        },
+    )
+    .map_err(|e| format!("{} teclado USB: {e}", machine.name))?;
+    println!("ok {}::usb-keyboard", machine.name);
+    Ok(())
+}
+
+/// Sin `virtio-net`, la red la pone el controlador Intel que va en el medio, y
+/// por ella se sirve la web.
+fn loaded_network_card(machine: &Machine) -> Result<(), String> {
+    let disk = session_disk(machine)?;
+    // Una tarjeta de colas clásicas y otra de colas avanzadas.
+    for card in ["e1000", "igb"] {
+        uefi_serve(
+            machine,
+            &disk,
+            card,
+            &[],
+            "NANO net.listening",
+            &[
+                "NANO module.intel-net-virt=active devices=1 source=medium",
+                "NANO net.ip=10.0.2.15 source=dhcp",
+                "logger http 200",
+                "logger http 404",
+            ],
+            check_site,
+        )
+        .map_err(|e| format!("{} {card}: {e}", machine.name))?;
+        println!("ok {}::loaded-network-{card}", machine.name);
+    }
+    Ok(())
+}
+
+/// La interrupción del dispositivo `edu` llega a su controlador cargado, que
+/// después se retira.
+fn interrupts(machine: &Machine) -> Result<(), String> {
+    let disk = session_disk(machine)?;
+    let typed = [("nano> ", "rmmod edu"), ("nano> ", "exit")];
+    let run = uefi_run(machine, &disk, &["-device", "edu"], &typed)?;
+    for wanted in [
+        "NANO module.edu=active",
+        "NANO irq=ok",
+        "NANO module.edu=removed",
+    ] {
+        expect(&run, QEMU_SUCCESS, &[wanted])
+            .map_err(|e| format!("{} interrupción: {e}", machine.name))?;
+    }
+    println!("ok {}::interrupt-and-rmmod", machine.name);
+    Ok(())
+}
+
 /// Solo las órdenes de la consola, sobre un sistema recién instalado.
 pub fn console(name: &str) -> Result<(), String> {
     let machine = find(name)?;
+    usb_keyboard(machine)?;
+    loaded_network_card(machine)?;
+    interrupts(machine)?;
     let port = repo::serve(
         repo::generate()?,
         Ipv4Addr::LOCALHOST,

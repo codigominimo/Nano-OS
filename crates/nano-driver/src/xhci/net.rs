@@ -2,10 +2,10 @@
 //! Cuelga del controlador xHCI de `usb_input`, con una recepción siempre
 //! pedida.
 
+use super::Serial;
 use super::{CONFIGURE_ENDPOINT, CONTROLLERS, Controller, NORMAL, Ring, SHORT_PACKET, SUCCESS};
 use super::{TRANSFER_EVENT, page, set, set64, settle};
-use crate::modules::Platform;
-use crate::serial::Serial;
+use crate::virtio::Bus;
 use core::fmt::Write;
 use core::ptr::read_volatile;
 use nano_kernel::net::{FRAME_MAX, Nic};
@@ -107,7 +107,7 @@ impl Controller {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ethernet(
         &mut self,
-        platform: &mut Platform,
+        platform: &mut impl Bus,
         slot: u32,
         ring: &mut Ring,
         (input, data): (u64, u64),

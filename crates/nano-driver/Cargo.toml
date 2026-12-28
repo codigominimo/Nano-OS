@@ -6,3 +6,7 @@ edition.workspace = true
 [dependencies]
 nano-abi = { path = "../nano-abi" }
 nano-kernel = { path = "../nano-kernel" }
+
+[features]
+# Prueba: no usa CDC-ECM, para ejercitar RNDIS.
+selftest-rndis = []

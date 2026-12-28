@@ -70,6 +70,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("reboot", "reboot"),
     ("rm", "rm [-r] [-f] <path>..."),
     ("rmdir", "rmdir <dir>..."),
+    ("rmmod", "rmmod <module>"),
     ("sha256sum", "sha256sum [file]..."),
     ("stat", "stat <path>..."),
     ("su", "su [name]"),
@@ -133,6 +134,8 @@ pub enum Command {
     File(Line),
     /// Una orden de red, entera: la ejecuta [crate::network_command].
     Network(Line),
+    /// Retirar un controlador cargado.
+    Remove(Line),
     /// Una aplicación y sus argumentos.
     Run(Line),
 }
@@ -515,6 +518,14 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
             let topic = line[order.len()..].trim_ascii();
             help(core::str::from_utf8(topic).unwrap_or_default(), out);
             None
+        }
+        _ if order == b"rmmod" => {
+            let name = line[order.len()..].trim_ascii();
+            if name.is_empty() {
+                let _ = writeln!(out, "rmmod <module>");
+                return None;
+            }
+            Some(Command::Remove(Line(name.to_vec())))
         }
         _ => Some(Command::Run(Line(kept.to_vec()))),
     }

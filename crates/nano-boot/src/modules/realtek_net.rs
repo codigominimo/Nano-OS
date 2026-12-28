@@ -2,8 +2,8 @@
 //! las gigabit (8168/8111) y las de 2,5 gigabit (8125/8126).
 
 use super::Platform;
-use super::card::{self, BUFFER, Registers, Ring};
 use alloc::boxed::Box;
+use nano_driver::card::{self, BUFFER, Registers, Ring};
 use nano_kernel::module::{Activation, Arch, Capability, Kind, Manifest, Module, Version};
 use nano_kernel::net::{FRAME_MAX, Nic};
 use nano_kernel::pci::{self, ConfigSpace};

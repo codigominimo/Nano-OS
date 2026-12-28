@@ -1,11 +1,10 @@
 //! Lo que comparten los controladores de red cableada: registros en memoria,
 //! anillos de descriptores de 16 bytes y el búfer de cada uno.
 
-use super::Platform;
+use crate::disk::memory_bar;
+use crate::virtio::{Bus, wait_ms};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use nano_driver::disk::memory_bar;
-use nano_driver::virtio::wait_ms;
 use nano_kernel::pci;
 
 /// Cada búfer es un marco, de sobra para una trama.
@@ -19,7 +18,7 @@ pub struct Registers(u64);
 impl Registers {
     /// Activa el dispositivo y mapea `length` bytes de su BAR `bar`.
     pub fn open(
-        platform: &mut Platform,
+        platform: &mut impl Bus,
         device: pci::Device,
         bar: u8,
         length: u64,
@@ -79,13 +78,10 @@ pub struct Ring<const N: usize> {
 }
 
 impl<const N: usize> Ring<N> {
-    pub fn new(platform: &mut Platform) -> Result<Self, &'static str> {
+    pub fn new(platform: &mut impl Bus) -> Result<Self, &'static str> {
         const { assert!(N * 16 <= 4096) };
         let mut frame = || -> Result<u64, &'static str> {
-            let frame = platform
-                .frames
-                .alloc()
-                .ok_or("out of memory for the network")?;
+            let frame = platform.page().ok_or("out of memory for the network")?;
             // SAFETY: marco libre recién reservado y mapeado en identidad.
             unsafe { core::ptr::write_bytes(frame as *mut u8, 0, 4096) };
             Ok(frame)

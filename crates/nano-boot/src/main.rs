@@ -12,6 +12,7 @@ mod heap;
 mod i2c;
 mod installer;
 mod intrinsics;
+mod irq;
 mod loader;
 mod modules;
 mod packages;
