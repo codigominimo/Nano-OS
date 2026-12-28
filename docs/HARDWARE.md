@@ -21,7 +21,7 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | Interrupts | timer; MSI and MSI-X (x86-64, ARM64, RISC-V with AIA), lines through IOAPIC or PIC (x86-64), GIC and PLIC; disks, wired and virtio-net, xHCI | lines 16-23 (need AML); virtio keyboard, mouse and display poll; untested on real hardware |
 | DMA | each driver takes frames and hands out physical addresses | DMA API and IOMMU: a device can read and write all RAM |
 | Resources | `map_mmio` maps whatever is asked | assignment and conflict detection |
-| Loadable drivers | signed PE or ELF, ABI 5 | provide disk, network and watchdog; register stop and interrupt; fully privileged |
+| Loadable drivers | signed PE or ELF, ABI 6 | provide disk, network and watchdog; register stop and interrupt; fully privileged |
 | Manifests | name, version, kind, architectures, ABI, dependencies, `hardware` or `class` | vendor, firmware, capabilities, limits, test status |
 | Repository and installer | signed catalog, download by detected hardware, HTTPS | firmware as a package |
 
@@ -84,7 +84,7 @@ Kernel: disks, network, console, graphics
 
 **Device**: identifier, parent, resources (MMIO, ports, interrupts, GPIO), state (free, claimed, failed, unsupported and why) and capabilities.
 
-**Driver ABI 5**, extending `nano-driver`:
+**Driver ABI**, extending `nano-driver`:
 
 - `start`, `stop` and `remove`, so that what allows it can be removed;
 - only its own device's resources, no free `map_mmio`;

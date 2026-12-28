@@ -736,15 +736,15 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "nano-abi"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "nano-ai"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "nano-boot"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ed25519-dalek",
  "nano-abi",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "nano-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-abi",
  "nano-pkg",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "nano-driver"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-abi",
  "nano-kernel",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-ahci"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-edu"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-hda"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-i6300esb"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-ide"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-intel-net-virt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-megaraid"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-mptsas"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-nvme"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-pvscsi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-realtek-net-virt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-sdhci"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-usb-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-virtio-blk"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-virtio-scsi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "nano-drv-vmxnet3-virt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-driver",
  "nano-kernel",
@@ -899,18 +899,18 @@ dependencies = [
 
 [[package]]
 name = "nano-efi"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "nano-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-abi",
 ]
 
 [[package]]
 name = "nano-kernel"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embedded-io",
  "embedded-tls",
@@ -923,11 +923,11 @@ dependencies = [
 
 [[package]]
 name = "nano-loader"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "nano-pkg"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-abi",
  "sha2 0.10.9",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "nano-user"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nano-abi",
  "nano-ai",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "nano-virt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ed25519-dalek",
  "nano-abi",
@@ -1626,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ed25519-dalek",
  "nano-abi",
