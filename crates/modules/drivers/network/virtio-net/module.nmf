@@ -4,4 +4,8 @@ version = 1.0.0
 kind = driver
 arch = x86_64
 depends = virtio-pci>=1.0.0
-hardware = 1af4:1000 1af4:1041
+hardware = pci:1af4:1000 pci:1af4:1041
+vendor = Virtio
+capabilities = network
+limits = Polled
+tested = x86_64:qemu

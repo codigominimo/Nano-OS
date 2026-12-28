@@ -8,14 +8,17 @@ use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 static DEVICES: Ring = Ring::new();
 static CLAIMS: Ring = Ring::new();
+static RESOURCES: Ring = Ring::new();
 
 /// Puesto en el bus: `bb:dd.f`.
 fn place(d: pci::Device) -> String {
     format!("{:02x}:{:02x}.{}", d.bus, d.device, d.function)
 }
 
-/// Un dispositivo PCI que ha encontrado la plataforma.
-pub fn found(d: pci::Device) {
+/// Un dispositivo PCI que ha encontrado la plataforma, con lo que da
+/// [`pci::resources`].
+pub fn found(d: pci::Device, resources: &str) {
+    RESOURCES.store(&format!("{} {resources}\n", place(d)));
     DEVICES.store(&format!(
         "{} pci:{:04x}:{:04x} pci-class:{:02x}.{:02x}.{:02x}\n",
         place(d),
@@ -32,14 +35,28 @@ pub fn claimed(d: pci::Device, driver: &str) {
     CLAIMS.store(&format!("{} {driver}\n", place(d)));
 }
 
-/// La salida de `lshw`.
-pub fn list() -> String {
-    render(&DEVICES.text(), &CLAIMS.text(), &system::messages())
+/// La salida de `lshw`; con `verbose`, también dónde está cada uno.
+pub fn list(verbose: bool) -> String {
+    let resources = if verbose {
+        RESOURCES.text()
+    } else {
+        String::new()
+    };
+    render(
+        &DEVICES.text(),
+        &CLAIMS.text(),
+        &resources,
+        &system::messages(),
+    )
 }
 
 /// `devices` y `claims` son lo anotado; de `log` salen los dispositivos de
 /// otros buses, que todavía no dicen quién los lleva.
-fn render(devices: &str, claims: &str, log: &str) -> String {
+fn render(devices: &str, claims: &str, resources: &str, log: &str) -> String {
+    let resources: BTreeMap<&str, &str> = resources
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .collect();
     let claims: BTreeMap<&str, &str> = claims.lines().filter_map(|l| l.split_once(' ')).collect();
     let mut out = String::new();
     let mut unsupported = 0;
@@ -57,6 +74,9 @@ fn render(devices: &str, claims: &str, log: &str) -> String {
             }
         };
         out += &format!("{at}  {rest}  {driver}\n");
+        if let Some(found) = resources.get(at).filter(|r| !r.is_empty()) {
+            out += &format!("         {found}\n");
+        }
     }
     let mut others: Vec<String> = Vec::new();
     for line in log.lines() {
@@ -97,9 +117,14 @@ mod tests {
                    NANO acpi.i2c=0x2c id=FTSC1000 hid=true speed=400000 on=I2C1\n\
                    NANO usb.device=0627:0001 speed=3 port=1\n";
         assert_eq!(
-            render(devices, "00:01.0 virtio-blk\n", log),
+            render(
+                devices,
+                "00:01.0 virtio-blk\n",
+                "00:01.0 mem=0x1000 irq=11\n",
+                log
+            ),
             "00:00.0  pci:8086:29c0 pci-class:06.00.00  (bridge)\n\
-             00:01.0  pci:1af4:1042 pci-class:01.00.00  virtio-blk\n\
+             00:01.0  pci:1af4:1042 pci-class:01.00.00  virtio-blk\n         mem=0x1000 irq=11\n\
              00:02.0  pci:8086:2280 pci-class:03.00.00  -\n\
              -  usb:0627:0001\n\
              -  acpi:FTSC1000  i2c\n\

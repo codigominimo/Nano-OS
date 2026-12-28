@@ -88,7 +88,7 @@ pub fn console(
         &[
             "lspci",
             "lsmod",
-            "lshw",
+            "lshw -v",
             "date",
             "uptime",
             "echo abc | sha256sum",
@@ -103,6 +103,7 @@ pub fn console(
             "\n00:",
             "virtio-blk=active",
             "pci-class:01.00.00  virtio-blk",
+            " mem=0x",
             "pci without driver: ",
             " UTC 20",
             "\nup 0:",

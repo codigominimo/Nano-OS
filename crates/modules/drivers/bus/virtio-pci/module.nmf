@@ -3,3 +3,7 @@ name = virtio-pci
 version = 1.0.0
 kind = driver
 arch = x86_64 aarch64 riscv64
+vendor = Virtio
+capabilities = virtio-transport
+limits = Legacy virtio devices are not handled
+tested = x86_64:qemu aarch64:qemu riscv64:qemu

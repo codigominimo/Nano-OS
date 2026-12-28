@@ -4,4 +4,8 @@ version = 1.0.0
 kind = driver
 arch = x86_64
 depends = virtio-pci>=1.0.0
-hardware = 1af4:1052
+hardware = pci:1af4:1052
+vendor = Virtio
+capabilities = keyboard pointer
+limits = Virtual machines only
+tested = x86_64:qemu

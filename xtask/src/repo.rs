@@ -280,6 +280,33 @@ mod tests {
     use nano_kernel::module::{Arch, Version};
 
     #[test]
+    fn bus_prefixes_still_match() {
+        let catalog = parsed().unwrap();
+        let find = |name| {
+            catalog
+                .items
+                .iter()
+                .find(|i| i.manifest.name == name)
+                .unwrap()
+        };
+        assert_eq!(find("nvme").manifest.classes, [(1, 8, 2)]);
+        assert_eq!(find("virtio-gpu").manifest.hardware, [(0x1af4, 0x1050)]);
+    }
+
+    #[test]
+    fn every_driver_says_what_it_does_and_where_it_was_tested() {
+        for item in parsed().unwrap().items {
+            let (name, details) = (item.manifest.name, &item.details);
+            if item.manifest.kind == Kind::Driver {
+                assert!(details.vendor.is_some(), "{name}: vendor");
+                assert!(!details.capabilities.is_empty(), "{name}: capabilities");
+                assert!(details.limits.is_some(), "{name}: limits");
+                assert!(!details.tested.is_empty(), "{name}: tested");
+            }
+        }
+    }
+
+    #[test]
     fn every_macro_module_resolves() {
         let catalog = parsed().unwrap();
         assert!(catalog.macros.len() >= 4);

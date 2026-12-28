@@ -4,4 +4,8 @@ version = 1.0.0
 kind = driver
 arch = x86_64
 depends = virtio-pci>=1.0.0
-hardware = 1af4:1050
+hardware = pci:1af4:1050
+vendor = Virtio
+capabilities = display
+limits = No acceleration; resolution fixed at boot
+tested = x86_64:qemu
