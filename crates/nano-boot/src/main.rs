@@ -264,6 +264,7 @@ extern "efiapi" fn run() -> ! {
         paging: &mut paging,
         regions,
         tsc_khz: handoff.tsc_khz,
+        grant: None,
     };
     let summary = modules::start(&mut platform, &devices);
     // La pantalla de un controlador sustituye a la que dejó el firmware.
