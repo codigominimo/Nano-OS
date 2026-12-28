@@ -53,6 +53,9 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
         return;
     }
     apple_spi::start(&mut Mmio(base));
+    if let Some(&device) = found {
+        nano_kernel::device::claimed(device, "apple-spi");
+    }
     PERIOD.store(platform.tsc_khz * 10, Ordering::Relaxed);
     BASE.store(base, Ordering::Relaxed);
     let _ = writeln!(Serial, "NANO spi.keyboard=ready");

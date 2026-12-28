@@ -1,0 +1,125 @@
+# Nano Hardware
+
+[English](HARDWARE.md)
+
+Inventario de lo que hay, matriz de viabilidad y plan para un subsistema de controladores propio. Los apartados de arquitectura y etapas son **diseño, no código**.
+
+Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las pruebas y documentos del repositorio; **sin ejecutar** = el código existe y nunca ha corrido contra ese hardware; **físico** = comprobado en una máquina real.
+
+## 1. Estado actual
+
+### Infraestructura
+
+| Pieza | Hay | Falta |
+|---|---|---|
+| PCI | enumeración con puentes; asignación de BAR en ARM64/RISC-V | espacio extendido de PCIe (solo 256 bytes), capacidades, MSI/MSI-X |
+| USB | xHCI, UHCI, OHCI, EHCI, concentradores | conexión en caliente; solo x86-64 |
+| ACPI | tablas e inventario de dispositivos I2C y SPI | intérprete AML, energía por dispositivo |
+| Árbol de dispositivos | RAM, reservas, PCI, teclado de matriz | enumeración general |
+| I2C, SPI, GPIO | DesignWare I2C y SPI de Intel LPSS, matriz sobre PL061 | un bus común |
+| SDIO | nada | todo |
+| Interrupciones | solo el temporizador; los dispositivos se sondean | IOAPIC, MSI, GIC y PLIC para dispositivos |
+| DMA | cada controlador pide marcos y da direcciones físicas | API de DMA e IOMMU: un dispositivo puede leer y escribir toda la RAM |
+| Recursos | `map_mmio` mapea lo que se le pida | reparto y detección de conflictos |
+| Controladores cargables | PE firmados, ABI 4 | solo pueden dar discos y watchdog; corren con todo el privilegio y no se descargan |
+| Manifiestos | nombre, versión, tipo, arquitecturas, ABI, dependencias, `hardware` o `class` | fabricante, firmware, capacidades, limitaciones, estado de las pruebas |
+| Repositorio e instalador | catálogo firmado, descarga según lo detectado, HTTPS | firmware como paquete |
+
+### Controladores existentes
+
+| Controlador | Cómo va | x86-64 | ARM64 | RISC-V |
+|---|---|---|---|---|
+| virtio-blk, ahci, nvme, sdhci (SD y eMMC), virtio-scsi, pvscsi, megaraid, mptsas | cargable | QEMU | QEMU | QEMU |
+| ide | cargable | QEMU | no | no |
+| usb-storage | cargable | QEMU | no | no |
+| hda (solo un pitido), i6300esb | cargable | QEMU | no | no |
+| virtio-net, virtio-gpu, virtio-input, virtio-rng | en el kernel | QEMU | QEMU | QEMU |
+| intel-net | en el kernel | QEMU (e1000, e1000e, igb) | no | no |
+| realtek-net | en el kernel | QEMU (rtl8139); gigabit sin ejecutar | no | no |
+| pcnet, vmxnet3, red USB (CDC-ECM, RNDIS) | en el kernel | QEMU | no | no |
+| PS/2, USB HID, punteros HID | en el kernel | QEMU; teclado USB físico en un portátil | no | no |
+| UHCI, OHCI, EHCI, SPI de Apple, Bluetooth clásico | en el kernel | sin ejecutar | no | no |
+| I2C-HID | en el kernel | solo contra un controlador simulado | no | no |
+| Matriz por GPIO | en el kernel | no | sin ejecutar | sin ejecutar |
+| Framebuffer GOP | firmware | QEMU y físico | no | no |
+
+Conclusión: el almacenamiento ya es portable; red, entrada y USB están dentro de `nano-boot`, y por eso ARM64 y RISC-V solo tienen virtio.
+
+## 2. Matriz de viabilidad
+
+Viabilidad: **A** especificación pública y estándar; **B** documentación suficiente pero por modelo; **C** difícil: firmware propietario o documentación parcial.
+
+| Familia | Viabilidad | Esfuerzo | Observaciones |
+|---|---|---|---|
+| NVMe, AHCI, IDE, USB Mass Storage, SDHCI/eMMC | A | hecho; mejoras | colas, interrupciones, portar USB |
+| xHCI, EHCI, OHCI, UHCI, HID | A | medio | hecho en x86-64; portar y probar en físico |
+| Intel y Realtek Ethernet | B | bajo | portar; probar gigabit en físico |
+| USB Audio, AC97 | A | medio | antes hace falta una interfaz de audio para programas |
+| Intel HDA | A/B | medio-alto | cada códec tiene sus detalles; los portátiles con DSP firmado, C |
+| PS/2, I2C-HID, táctil, touchpad | A/B | medio | I2C-HID necesita prueba física y mejor ACPI |
+| ACPI (AML), PCIe | A | alto | un intérprete AML desbloquea portátiles (energía, GPIO, tapa, batería) |
+| I2C, SPI, GPIO | B | medio | por controlador de cada fabricante |
+| SDIO | A | medio | necesario para muchas tablets; sirve sobre `sdhci` |
+| Bluetooth | B | alto | HCI es estándar; casi todos los chips piden firmware; no hay BLE |
+| Wi-Fi | C | muy alto | pila 802.11 y WPA2/WPA3 común, más un controlador y firmware por chip |
+| Framebuffer / GOP | A | hecho | sirve para cualquier gráfica UEFI, sin aceleración |
+| Intel Graphics | B | muy alto | manuales públicos; empezar por cambio de modo y pantalla externa |
+| AMD Graphics | C | muy alto | documentación parcial y firmware obligatorio |
+| NVIDIA Graphics | C | extremo | firmware GSP; solo GOP a medio plazo |
+
+## 3. Arquitectura propuesta
+
+```
+Buses (PCI, USB, ACPI, FDT, I2C, SPI, SDIO)   descubren
+        │
+Registro de dispositivos (nano-kernel)        identifica, asigna recursos, empareja
+        │  ABI de controlador
+Controladores (enlazados o cargados)          dan: disco, red, entrada, pantalla, audio, bus
+        │
+Kernel: discos, red, consola, gráficos
+```
+
+**Identificador común**, en manifiestos, catálogo y consola: `pci:8086:15be`, `pci-class:01.08.02`, `usb:0bda:8153`, `usb-class:03.01.01`, `acpi:PNP0C50`, `sdio:02d0:a9a6`, `fdt:arm,pl061`.
+
+**Dispositivo**: identificador, padre, recursos (MMIO, puertos, interrupciones, GPIO), estado (libre, con controlador, fallido, sin soporte y por qué) y capacidades.
+
+**ABI 5 de controlador**, ampliando `nano-driver`:
+
+- `start`, `stop` y `remove`, para poder retirar lo que se deje;
+- solo los recursos de su dispositivo, no `map_mmio` libre;
+- `dma_alloc` y `dma_map` por dispositivo, para que una IOMMU pueda imponerlo después sin cambiar los controladores;
+- registro de interrupciones, con sondeo como alternativa;
+- petición de firmware por nombre, firmado y con su licencia;
+- interfaces de disco, red, entrada, pantalla y audio.
+
+**Manifiesto**: se añade `vendor`, `firmware`, `capabilities`, `limits` y `tested = x86_64:qemu x86_64:hw`. Una arquitectura sin entrada en `tested` no se anuncia como compatible.
+
+**Seguridad**: sin IOMMU no hay aislamiento real frente a DMA, así que sacar controladores a procesos viene **después** de ella (VT-d, AMD-Vi, SMMUv3, IOMMU de RISC-V). Mientras tanto: firma obligatoria, un solo dueño por dispositivo, recursos acotados y validación de lo que devuelve el hardware.
+
+## 4. Etapas
+
+Cada etapa acaba con pruebas en el anfitrión y en QEMU en las tres arquitecturas, y prueba física cuando la haya.
+
+| Etapa | Entrega | Archivos principales |
+|---|---|---|
+| 1 | Registro de dispositivos, identificador común, orden `lshw` con lo no soportado | nuevo `nano-kernel/src/device.rs`; `pci.rs`, `module.rs`, `catalog.rs`, `commands.rs`, `nano-boot/src/hardware.rs`, `nano-virt/src/devices.rs`, los `module.nmf` |
+| 2 | ABI 5: recursos, DMA, ciclo de vida, interfaces de red y entrada | `nano-driver`, `nano-boot/src/loader.rs`, `nano-virt/src/repo.rs`, controladores de disco |
+| 3 | Sacar red y USB de `nano-boot` a controladores portables | `nano-boot/src/modules/*`, `crates/modules/drivers/{network,usb}` |
+| 4 | Interrupciones: IOAPIC y MSI, GIC, PLIC | `nano-boot`, `nano-virt`, `acpi.rs`, `fdt.rs` |
+| 5 | IOMMU | `nano-kernel`, ambas plataformas |
+| 6 | Portátiles y tablets: AML, I2C-HID físico, SDIO, audio | según el inventario de cada equipo |
+| 7 | Wi-Fi para un primer chip documentado, sobre una pila común | tras las etapas 2, 4 y 6 |
+
+La etapa 1 está hecha: `lshw` lista cada dispositivo PCI con su controlador, y los USB, I2C y SPI sin él. Probado en el anfitrión y, para PCI, en QEMU en las tres arquitecturas. Queda de ella: los campos del manifiesto (`vendor`, `firmware`, `capabilities`, `limits`, `tested`), los identificadores en el catálogo, los recursos y unificar el código del reloj.
+
+## 5. Para probar en hardware real
+
+Lo que se elija a partir de la etapa 6 depende del equipo. Desde Linux, en el portátil de pruebas:
+
+```
+lspci -nn
+lsusb
+ls /sys/bus/sdio/devices /sys/bus/i2c/devices /sys/bus/acpi/devices
+```
+
+Deuda detectada al inspeccionar: `nano-boot/src/rtc.rs` repite la lectura del reloj que ya hace `nano-kernel/src/rtc.rs`; conviene unificarlo en la etapa 1.

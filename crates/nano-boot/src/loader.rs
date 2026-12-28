@@ -225,6 +225,7 @@ impl Loader {
             match unsafe { entry(&host, &found) } {
                 OK => {
                     self.claimed.push(device);
+                    nano_kernel::device::claimed(device, package.name);
                     active += 1;
                 }
                 NOT_MINE => {}

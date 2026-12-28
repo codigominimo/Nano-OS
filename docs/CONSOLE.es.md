@@ -27,7 +27,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Archivos | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Texto | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspección | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
-| Hardware y registro | `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
+| Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `dmesg`, `date`, `uptime` |
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
 | Sistema | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
@@ -49,6 +49,7 @@ Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con 
 - No hay comodines (`*`), variables ni scripts.
 - `mkdir`, `rmdir`, `rm -r` y `cp -r` a carpetas nuevas solo funcionan en FAT32.
 - `date` enseña el reloj de la placa como UTC y `uptime` cuánto llevan en marcha los programas. `dmesg` guarda los últimos 64 KiB.
+- `lshw` enumera cada dispositivo PCI con el controlador que se lo quedó, o `-` si ninguno. También lista los dispositivos USB, I2C y SPI, sin decir quién los lleva. Ver [Nano Hardware](HARDWARE.es.md).
 - `lspci` y `lsusb` enseñan números, no nombres: lo que había al arrancar o se ha conectado después.
 - Las órdenes de red ocupan la máquina hasta que acaban y Ctrl+C no las corta. `wget` solo habla HTTP sin cifrar y deja el archivo en la carpeta actual (`-O -` lo enseña).
 - `less` solo avanza: espacio para seguir, `q` para salir.
@@ -67,4 +68,4 @@ El sistema anota los cambios en `/N/etc/permissions`, así que valen en cualquie
 
 ## Verificación
 
-`cargo xtask console` instala un sistema y teclea estas órdenes en x86-64, ARM64 y RISC-V a la vez. La edición y las órdenes de archivos, texto, sistema y red han pasado en las tres. Usuarios y permisos solo han pasado en x86-64. No todas las órdenes están en esa prueba: `lsusb`, `dmesg`, `less`, `tail`, `deluser`, `passwd`, `chown` y `nslookup`, entre otras, solo tienen pruebas en el anfitrión o ninguna.
+`cargo xtask console` instala un sistema y teclea estas órdenes en x86-64, ARM64 y RISC-V a la vez. La edición, las órdenes de archivos, texto, sistema (`lshw` incluida) y red, y los usuarios y permisos han pasado en las tres. No todas las órdenes están en esa prueba: `lsusb`, `dmesg`, `less`, `tail`, `deluser`, `passwd`, `chown` y `nslookup`, entre otras, solo tienen pruebas en el anfitrión o ninguna.
