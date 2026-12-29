@@ -71,11 +71,12 @@ El contrato está en `nano-abi`: números de llamada y registros, sin tipos de R
 | RISC-V (`ecall`) | `a7` | `a0`, `a1`, `a2` |
 
 Una aplicación solo puede llamar a `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` y,
-desde la ABI 2, `READ_LINE`, `STAT` y `LIST` (las dos últimas, con
-`files.read`). El resto devuelve `DENIED`. Los errores son los valores más altos
+desde la ABI 2, `READ_LINE`, `STAT` y `LIST`; desde la ABI 3, `READ_FILE`,
+`WRITE_FILE`, `APPEND_FILE`, `REMOVE` y `MKDIR`. `STAT`, `LIST` y `READ_FILE` piden `files.read`, y las otras
+cuatro, `files.write`. El resto devuelve `DENIED`. Los errores son los valores más altos
 de `u64`.
 
-Cada ejecutable anota `APP_ABI` (hoy 2). El sistema acepta de `APP_ABI_MIN` a
+Cada ejecutable anota `APP_ABI` (hoy 3). El sistema acepta de `APP_ABI_MIN` a
 `APP_ABI`: añadir llamadas sube la segunda; un cambio incompatible, también la
 primera. Una versión fuera del rango se rechaza antes de cargar.
 
@@ -84,7 +85,8 @@ primera. Una versión fuera del rango se rechaza antes de cargar.
 Cada aplicación corre en modo usuario con su propio espacio de direcciones: un
 fallo o un bucle sin fin la terminan a ella, no al sistema.
 
-El único permiso es `files.read`, que se concede con declararlo. Falta: firma de
+Hay dos permisos, `files.read` y `files.write`, que se declaran en el manifiesto y se aceptan al instalar.
+Además, ninguna aplicación escribe en `EFI`, `/N/etc` ni `/N/nano`, aunque su usuario pueda. Falta: firma de
 las aplicaciones (se ejecuta cualquiera que esté en el disco), límites
 de disco y ASLR. Las aplicaciones se ejecutan como el usuario que está dentro, así
 que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
@@ -95,11 +97,11 @@ que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 - Se la mata si gasta cerca de un segundo de CPU seguido.
 - En la ventana del escritorio la salida aparece al terminar y se corta a 1 KiB.
 - La entrada por líneas solo llega desde la consola, no desde el escritorio.
-- Sin leer ni escribir archivos, `alloc`, procesos ni IPC.
+- Sin `alloc`, procesos ni IPC. Crear carpetas solo funciona en FAT32, y añadir reescribe
+  el archivo entero.
 
 ## Siguientes fases
 
-1. Leer y escribir archivos.
-2. Memoria (`alloc`), procesos e IPC.
-3. Firma de los paquetes `.nano`.
-4. Ventanas, gráficos, audio y red.
+1. Memoria (`alloc`), procesos e IPC.
+2. Firma de los paquetes `.nano`.
+3. Ventanas, gráficos, audio y red.

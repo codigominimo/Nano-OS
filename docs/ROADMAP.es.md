@@ -28,6 +28,7 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 | SDK de aplicaciones y paquetes `.nano` | hecho; faltan las firmas y el catálogo remoto |
 | [Consola](CONSOLE.es.md): edición de línea, órdenes de archivos y texto, tuberías, órdenes de hardware y de red | hecho; `cargo xtask console` pasa en x86-64, ARM64 y RISC-V |
 | Usuarios y permisos de archivos | hecho; verificado en QEMU en x86-64, ARM64 y RISC-V |
+| Leer y escribir archivos desde las aplicaciones (ABI 3) | hecho; verificado en QEMU en las tres |
 
 Pendiente, sin orden decidido: partición de datos en lo instalado, acceso con usuario en la terminal del escritorio, catálogo remoto firmado y más pruebas en hardware real.
 

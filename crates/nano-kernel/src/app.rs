@@ -19,6 +19,8 @@ pub struct Launch {
     pub program: Vec<u8>,
     /// Declaró `files.read`. Un ejecutable suelto no declara nada.
     pub reads_files: bool,
+    /// Declaró `files.write`.
+    pub writes_files: bool,
 }
 
 /// Lo que hace falta para lanzar `line`: nombre, argumentos y ejecutable ya
@@ -41,6 +43,7 @@ pub fn fetch(files: &mut Files, line: &[u8], machine: u16, out: &mut dyn Write) 
             args: args.to_vec(),
             program: file,
             reads_files: false,
+            writes_files: false,
         }),
         Err(reason) => {
             let _ = writeln!(out, "{name}: {reason}");
@@ -65,14 +68,16 @@ fn installed(files: &mut Files, rest: &[u8], out: &mut dyn Write) -> Option<Laun
     };
     let checked = apkg::parse(&data).and_then(|p| {
         let reads = p.permissions.contains(&apkg::FILES_READ);
-        Ok((p.program(apkg::THIS)?, reads))
+        let writes = p.permissions.contains(&apkg::FILES_WRITE);
+        Ok((p.program(apkg::THIS)?, reads, writes))
     });
     match checked {
-        Ok((program, reads_files)) => Some(Launch {
+        Ok((program, reads_files, writes_files)) => Some(Launch {
             name: id.into(),
             args: args.to_vec(),
             program: program.to_vec(),
             reads_files,
+            writes_files,
         }),
         Err(reason) => {
             let _ = writeln!(out, "{id}: {reason}");
@@ -93,6 +98,11 @@ pub fn allowed(number: u64) -> bool {
             | call::READ_LINE
             | call::STAT
             | call::LIST
+            | call::READ_FILE
+            | call::WRITE_FILE
+            | call::APPEND_FILE
+            | call::REMOVE
+            | call::MKDIR
     )
 }
 
@@ -107,6 +117,12 @@ fn absolute(path: &[u8]) -> Result<&str, u64> {
 fn failed(failure: Failure) -> u64 {
     match failure {
         Failure::Fs(Error::Disk | Error::Corrupt) => error::IO,
+        Failure::Fs(Error::Full) => error::FULL,
+        Failure::Fs(Error::Exists) => error::EXISTS,
+        Failure::Fs(Error::NotEmpty) => error::NOT_EMPTY,
+        Failure::Fs(Error::Unsupported) => error::UNSUPPORTED,
+        Failure::Denied | Failure::ReadOnlyRoot | Failure::Fs(Error::ReadOnly) => error::DENIED,
+        Failure::TooBig => error::TOO_BIG,
         _ => error::NOT_FOUND,
     }
 }
@@ -137,6 +153,115 @@ pub fn list(files: &mut Files, path: &[u8], skip: usize) -> Result<Vec<u8>, u64>
     Ok(answer.into_bytes())
 }
 
+/// Lo que una aplicación no escribe aunque su usuario pueda: cuentas y
+/// permisos, aplicaciones instaladas y el arranque.
+fn protected(full: &str) -> bool {
+    // FAT no distingue mayúsculas y descarta puntos y espacios finales.
+    let mut parts = full.split('/').filter(|p| !p.is_empty()).skip(1);
+    let mut next = || parts.next().map(|p| p.trim_end_matches(TRAILING));
+    let is = |part: Option<&str>, name: &str| part.is_some_and(|p| p.eq_ignore_ascii_case(name));
+    let first = next();
+    if is(first, "EFI") {
+        return true;
+    }
+    let second = next();
+    is(first, "N") && (is(second, "etc") || is(second, "nano") || is(second, "permissions"))
+}
+
+const TRAILING: fn(char) -> bool = |c| c == '.' || c == ' ';
+
+/// Las llamadas que leen o cambian archivos. `request` son búfer, longitud y posición, y
+/// `copy(dirección, datos, hacia_la_aplicación)` mueve la memoria del proceso.
+/// Devuelve el resultado de la llamada.
+pub fn transfer(
+    files: &mut Files,
+    job: &mut Job,
+    number: u64,
+    path: &[u8],
+    request: &[u8],
+    mut copy: impl FnMut(u64, &mut Vec<u8>, bool) -> bool,
+) -> u64 {
+    let mut words = request
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| w.iter().rev().fold(0, |v, &b| v << 8 | u64::from(b)));
+    let mut word = || words.next().unwrap_or(0);
+    let (address, length, offset) = (word(), word(), word());
+    let writing = number != call::READ_FILE;
+    let granted = if writing {
+        job.writes_files
+    } else {
+        job.reads_files
+    };
+    if !granted {
+        return error::DENIED;
+    }
+    let path = match absolute(path) {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    if writing {
+        if protected(&files.full(path)) {
+            return error::DENIED;
+        }
+        job.cache = None;
+        let done = |result: Result<(), Failure>| result.map_or_else(failed, |()| 0);
+        match number {
+            call::MKDIR => return done(files.mkdir(path)),
+            call::REMOVE => {
+                let removed = files.stat(path).and_then(|(folder, _)| match folder {
+                    true => files.rmdir(path),
+                    false => files.remove(path),
+                });
+                return done(removed);
+            }
+            _ => {}
+        }
+        let mut data = Vec::new();
+        if length > MAX_IMAGE || data.try_reserve_exact(length as usize).is_err() {
+            return error::TOO_BIG;
+        }
+        data.resize(length as usize, 0);
+        if !copy(address, &mut data, false) {
+            return error::BAD_ADDRESS;
+        }
+        if number == call::APPEND_FILE && files.stat(path).is_ok() {
+            // Los volúmenes solo escriben archivos enteros.
+            let mut whole = match files.whole(path) {
+                Ok(before) => before,
+                Err(failure) => return failed(failure),
+            };
+            if whole.len() as u64 + length > MAX_IMAGE || whole.try_reserve(data.len()).is_err() {
+                return error::TOO_BIG;
+            }
+            whole.append(&mut data);
+            data = whole;
+        }
+        return done(files.save(path, &data));
+    }
+    // Se lee del disco al empezar; los trozos siguientes salen de esta copia.
+    let cached = offset != 0 && job.cache.as_ref().is_some_and(|c| c.0 == path);
+    if !cached {
+        match files.whole(path) {
+            Ok(data) => job.cache = Some((path.into(), data)),
+            Err(failure) => return failed(failure),
+        }
+    }
+    let data = job
+        .cache
+        .as_ref()
+        .map(|c| c.1.as_slice())
+        .unwrap_or_default();
+    let start = usize::try_from(offset).map_or(data.len(), |o| o.min(data.len()));
+    let count = (data.len() - start).min(usize::try_from(length).unwrap_or(usize::MAX));
+    let mut chunk = data.iter().skip(start).take(count).copied().collect();
+    match copy(address, &mut chunk, true) {
+        true => count as u64,
+        false => error::BAD_ADDRESS,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
     Code(u64),
@@ -154,6 +279,9 @@ pub struct Job {
     pub output: Vec<u8>,
     pub status: Option<Exit>,
     pub reads_files: bool,
+    pub writes_files: bool,
+    /// El último archivo leído: ruta y contenido.
+    pub cache: Option<(String, Vec<u8>)>,
     pub input: Input,
 }
 
@@ -342,6 +470,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reads_and_writes_files() {
+        use crate::fat32::tests::format;
+        let mut files = Files::new(vec![alloc::boxed::Box::new(format(0))]);
+        let mut job = Job {
+            pid: 1,
+            name: "notes".into(),
+            args: Vec::new(),
+            caller: None,
+            output: Vec::new(),
+            status: None,
+            reads_files: true,
+            writes_files: false,
+            cache: None,
+            input: Input::default(),
+        };
+        // La «memoria del proceso»: las direcciones son posiciones en ella.
+        let mut memory = *b"hello world.....";
+        let mut run = |job: &mut Job, number, path: &str, at: u64, length: u64, from: u64| {
+            let request: Vec<u8> = [at, length, from]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            let path = path.as_bytes();
+            transfer(
+                &mut files,
+                job,
+                number,
+                path,
+                &request,
+                |at, data, write| {
+                    let Some(part) = memory.get_mut(at as usize..at as usize + data.len()) else {
+                        return false;
+                    };
+                    match write {
+                        true => part.copy_from_slice(data),
+                        false => data.copy_from_slice(part),
+                    }
+                    true
+                },
+            )
+        };
+        let (read, write) = (call::READ_FILE, call::WRITE_FILE);
+        let file = "/0/a.txt";
+        assert_eq!(run(&mut job, write, file, 0, 11, 0), error::DENIED);
+        job.writes_files = true;
+        assert_eq!(run(&mut job, write, file, 0, 11, 0), 0);
+        assert_eq!(run(&mut job, read, file, 11, 5, 6), 5);
+        assert_eq!(run(&mut job, read, file, 0, 16, 11), 0);
+        assert_eq!(run(&mut job, read, file, 10, 16, 0), error::BAD_ADDRESS);
+        assert_eq!(run(&mut job, write, file, 10, 16, 0), error::BAD_ADDRESS);
+        for path in ["/0/EFI/x", "/0/n/ETC./passwd", "/0/N/nano/apps/x"] {
+            assert_eq!(run(&mut job, write, path, 0, 1, 0), error::DENIED, "{path}");
+        }
+        for (number, path, length, wanted) in [
+            (call::MKDIR, "/0/d", 0, 0),
+            (call::MKDIR, "/0/d", 0, error::EXISTS),
+            (call::APPEND_FILE, "/0/d/log", 5, 0),
+            (call::APPEND_FILE, "/0/d/log", 6, 0),
+            (call::REMOVE, "/0/d", 0, error::NOT_EMPTY),
+            (call::REMOVE, "/0/N", 0, error::NOT_FOUND),
+            (call::MKDIR, "/0/N/etc", 0, error::DENIED),
+            (call::REMOVE, "/0/EFI", 0, error::DENIED),
+        ] {
+            assert_eq!(run(&mut job, number, path, 0, length, 0), wanted, "{path}");
+        }
+        assert_eq!(run(&mut job, read, "/0/d/log", 0, 16, 0), 11);
+        assert_eq!(&memory[..11], b"hellohello ");
+        assert_eq!(&memory[11..], b"world");
+        assert_eq!(files.whole("/0/a.txt").unwrap(), b"hello world");
+    }
+
+    #[test]
     fn applications_get_few_calls_and_report_their_end() {
         assert!(allowed(call::WRITE) && allowed(call::EXIT));
         assert!(!allowed(call::DISPLAY_OPEN) && !allowed(call::COMMAND));
@@ -353,6 +553,8 @@ pub(crate) mod tests {
             output: Vec::new(),
             status: Some(Exit::Code(3)),
             reads_files: false,
+            writes_files: false,
+            cache: None,
             input: Input::default(),
         };
         let mut out = String::new();

@@ -31,6 +31,10 @@ nano remove nano.calculator
 
 `/0` es el primer volumen; `df` los enumera.
 
+Si la aplicación pide permisos, `nano install` los enseña y pregunta `[y/N]`; cualquier
+respuesta que no sea `y` cancela. Donde no se puede preguntar (la terminal del
+escritorio, o con tuberías o redirección) se niega, salvo con `nano install -y`.
+
 ## Formato
 
 `NANOAPP1`, la longitud del manifiesto (u32, little endian), el manifiesto y después los archivos que declara, en orden:
@@ -38,7 +42,7 @@ nano remove nano.calculator
 ```
 id=nano.calculator
 version=1.0.0
-abi=2
+abi=3
 runtime=native
 requires=console
 name=Nano Calculator
@@ -50,7 +54,7 @@ res=help.txt <bytes> <sha256>
 
 El instalador rechaza: un archivo que no es un paquete, cortado o con bytes de más; un identificador o versión no válidos; un nombre de recurso que se sale del paquete; un resumen que no coincide; otra ABI; un runtime distinto de `native`; un módulo que el sistema no ofrece (hoy `console` y `files`); un permiso desconocido; un `min_os` más nuevo que el sistema; y un paquete sin programa para esta máquina.
 
-Son opcionales `name`, `description`, `author`, `type`, `min_os` y `permissions` (hoy solo `files.read`). El paquete se genera con `nano package` ([SDK](SDK.es.md)).
+Son opcionales `name`, `description`, `author`, `type`, `min_os` y `permissions` (`files.read` y `files.write`). El paquete se genera con `nano package` ([SDK](SDK.es.md)).
 
 Una aplicación Java declarará `runtime=java…`. Todavía no hay JVM, así que se rechaza.
 
@@ -80,7 +84,7 @@ sequence=1
 id=nano.calculator
 version=1.0.0
 arch=x86_64 arm64 riscv64
-abi=2
+abi=3
 runtime=native
 requires=console
 file=packages/nano.calculator_1.0.0.nano
@@ -108,4 +112,4 @@ Hasta entonces, instalar un archivo local es confiar en quien lo copió.
 - Firmas, catálogo remoto y dependencias entre aplicaciones.
 - Partición de datos en los sistemas instalados: hoy las aplicaciones viven en un disco o USB FAT32 aparte.
 - Crear carpetas en ext4, exFAT y NTFS, así que `nano install` necesita un volumen FAT32.
-- Las aplicaciones pueden listar archivos, pero no abrirlos: no leen sus recursos ni escriben sus datos.
+- Las aplicaciones leen, escriben y borran archivos, pero no leen los recursos de su paquete.

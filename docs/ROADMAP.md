@@ -28,6 +28,7 @@ Run-time loadable modules are decided after phase 5, with cost data.
 | Application SDK and `.nano` packages | done; signatures and remote catalog pending |
 | [Console](CONSOLE.md): line editing, file and text commands, pipes, hardware and network commands | done; `cargo xtask console` passes on x86-64, ARM64 and RISC-V |
 | Users and file permissions | done; verified in QEMU on x86-64, ARM64 and RISC-V |
+| Reading and writing files from applications (ABI 3) | done; verified in QEMU on all three |
 
 Pending, with no order decided: a data partition on installed systems, login in the desktop terminal, signed remote catalog, more testing on real hardware.
 

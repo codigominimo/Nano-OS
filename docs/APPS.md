@@ -71,10 +71,11 @@ The contract lives in `nano-abi`: call numbers and registers, no Rust types.
 | RISC-V (`ecall`) | `a7` | `a0`, `a1`, `a2` |
 
 An application may only call `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` and,
-since ABI 2, `READ_LINE`, `STAT` and `LIST` (the last two need `files.read`).
-The rest return `DENIED`. Errors are the highest `u64` values.
+since ABI 2, `READ_LINE`, `STAT` and `LIST`; since ABI 3, `READ_FILE`,
+`WRITE_FILE`, `APPEND_FILE`, `REMOVE` and `MKDIR`. `STAT`, `LIST` and `READ_FILE` need `files.read`, and the other
+four need `files.write`. Anything else returns `DENIED`. Errors are the highest `u64` values.
 
-Each executable records `APP_ABI` (currently 2). The system accepts
+Each executable records `APP_ABI` (today 3). The system accepts
 `APP_ABI_MIN` to `APP_ABI`: adding calls raises the latter; an incompatible
 change raises both. A version outside the range is rejected before loading.
 
@@ -83,7 +84,8 @@ change raises both. A version outside the range is rejected before loading.
 Each application runs in user mode in its own address space: a fault or an
 endless loop ends the application, not the system.
 
-The only permission is `files.read`, granted by declaring it. Missing:
+There are two permissions, `files.read` and `files.write`, declared in the manifest and accepted at installation.
+No application writes to `EFI`, `/N/etc` or `/N/nano`, even if its user can. Missing:
 application signatures (anything on the disk runs), disk limits and ASLR. Applications run as the logged-in user, so `STAT` and `LIST` obey [file permissions](CONSOLE.md#permissions).
 
 ## Limitations
@@ -92,11 +94,11 @@ application signatures (anything on the disk runs), disk limits and ASLR. Applic
 - It is killed after about a second of continuous CPU use.
 - In the desktop window the output appears when it ends, cut at 1 KiB.
 - Line input only comes from the console, not from the desktop.
-- No reading or writing files, `alloc`, processes or IPC.
+- No `alloc`, processes or IPC. Creating folders only works on FAT32, and appending
+  rewrites the whole file.
 
 ## Next phases
 
-1. Reading and writing files.
-2. Memory (`alloc`), processes and IPC.
-3. Signed `.nano` packages.
-4. Windows, graphics, audio and network.
+1. Memory (`alloc`), processes and IPC.
+2. Signed `.nano` packages.
+3. Windows, graphics, audio and network.
