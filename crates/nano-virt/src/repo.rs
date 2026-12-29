@@ -167,6 +167,10 @@ extern "C" fn page(context: *mut c_void) -> u64 {
         return 0;
     };
     if let Some(grant) = platform.grant.as_mut() {
+        // Sin permiso en la IOMMU la página no le serviría.
+        if !crate::iommu::allow(platform.frames, grant.device, page) {
+            return 0;
+        }
         grant.pages += 1;
     }
     page
@@ -365,12 +369,13 @@ fn run(
         if let Some(grant) = platform.grant.take() {
             nano_kernel::device::dma(device, grant.pages);
         }
+        crate::iommu::report_faults(platform.frames);
         match result {
             OK => {
                 nano_kernel::device::claimed(device, name);
                 active += 1;
             }
-            nano_driver::NOT_MINE => {}
+            nano_driver::NOT_MINE => crate::iommu::release(platform.frames, device),
             _ => return Err("the driver could not start the device"),
         }
     }

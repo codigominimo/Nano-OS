@@ -82,7 +82,7 @@ pub struct Vtd {
     domains: Vec<Domain>,
 }
 
-fn wait(mut done: impl FnMut() -> bool) -> Result<(), &'static str> {
+pub(crate) fn wait(mut done: impl FnMut() -> bool) -> Result<(), &'static str> {
     (0..PATIENCE)
         .any(|_| done())
         .then_some(())

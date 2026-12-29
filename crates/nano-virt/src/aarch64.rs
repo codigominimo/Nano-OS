@@ -39,6 +39,22 @@ const GICC: u64 = 0x0801_0000;
 const RTC: u64 = 0x0901_0000;
 pub const DEVICES: &[u64] = &[UART, GICD, GICC, V2M, RTC];
 
+pub use nano_kernel::smmu::Smmu as Iommu;
+pub const IOMMU_NAME: &str = "smmuv3";
+/// Registros de la SMMU: dos páginas de 64 KiB, de las que se usa su comienzo.
+pub const IOMMU_PAGES: &[u64] = &[0, 0x1_0000];
+
+/// Antes de avisar a la unidad, que lo escrito en memoria sea visible.
+pub fn barrier() {
+    // SAFETY: solo ordena accesos.
+    unsafe { asm!("dsb sy") };
+}
+
+/// Página donde caen los avisos por mensaje: el marco GICv2m.
+pub fn message_page() -> Option<u64> {
+    Some(V2M)
+}
+
 pub fn rtc() -> u64 {
     u64::from(read32(RTC))
 }

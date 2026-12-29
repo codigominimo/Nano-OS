@@ -19,7 +19,7 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | I2C, SPI, GPIO | DesignWare I2C and SPI of Intel LPSS, matrix over PL061 | a common bus |
 | SDIO | nothing | everything |
 | Interrupts | timer; MSI and MSI-X (x86-64, ARM64, RISC-V with AIA), lines through IOAPIC or PIC (x86-64), GIC and PLIC; disks, wired and virtio-net, xHCI | lines 16-23 (need AML); virtio keyboard, mouse and display poll; untested on real hardware |
-| DMA | each driver takes frames and hands out physical addresses | DMA API and IOMMU: a device can read and write all RAM |
+| DMA | each driver asks for frames and hands out physical addresses; with an IOMMU (VT-d, SMMUv3, RISC-V), a loadable driver only reaches its own | drivers built into the kernel see all RAM; AMD-Vi; untested on real hardware |
 | Resources | `map_mmio` maps whatever is asked | assignment and conflict detection |
 | Loadable drivers | signed PE or ELF, ABI 6 | provide disk, network and watchdog; register stop and interrupt; fully privileged |
 | Manifests | name, version, kind, architectures, ABI, dependencies, `hardware` or `class` | vendor, firmware, capabilities, limits, test status |
@@ -120,6 +120,8 @@ Pending: there is no per-device DMA API; and on ARM64 and RISC-V, USB disks and 
 Stage 3: the network cards live in `nano-driver`; on ARM64 and RISC-V they are loadable drivers carried on the installation medium (`intel-net-virt`, `realtek-net-virt`, `vmxnet3-virt`), tested in QEMU by serving a web site. x86-64 still links them in, since it needs them to download. `cargo xtask nics` runs only these tests.
 
 Stage 4: driver interface 6 adds `wait`, which sleeps until the next interrupt. NVMe, AHCI, IDE, virtio-blk, virtio-scsi, PVSCSI, LSI (mptsas), MegaRAID, SD/eMMC and the xHCI controller wait this way; network cards signal on receive, to wake the kernel. x86-64 uses MSI or MSI-X and otherwise the ISA line through the IOAPIC (or the PIC without one); ARM64, MSI and MSI-X through GICv2m or INTx; RISC-V, INTx through the PLIC or, with `aia=aplic-imsic`, APLIC and IMSIC. Tested in QEMU (`cargo xtask disks`, `nics`, `irqs`). `irqs` checks delivery for NVMe, AHCI and virtio-blk; `disks`, for virtio-scsi, PVSCSI, mptsas and MegaRAID on x86-64. SD delivery was confirmed once by forcing the wait, since the emulated card answers instantly. No test checks delivery to IDE, the network cards or xHCI: only that they keep working. The kernel is still single-threaded. Never tried on real hardware.
+
+Stage 5: with an IOMMU (VT-d on x86-64, SMMUv3 on ARM64, the RISC-V one), a loadable driver only reaches by DMA the frames it asks for; the first frame takes everything else away. Drivers built into the kernel and devices without a driver still see all RAM, and there is no interrupt remapping. Tested in QEMU with `cargo xtask disks`: every loadable disk is repeated confined, with no rejected accesses (virtio-scsi only on ARM64 and RISC-V, and without `iommu_platform`, so it bypasses the IOMMU). On RISC-V, QEMU 11.1 requires the U bit in intermediate table entries, which the specification reserves: it is set, and strict hardware could fault. The SMMU and the RISC-V IOMMU only cover bus 0. No AMD-Vi, and never tried on real hardware.
 
 ## 5. For real hardware
 

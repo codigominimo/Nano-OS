@@ -149,9 +149,9 @@ fn open(host: &Host, device: PciDevice) -> Option<MegaRaid> {
     if frame >> 32 != 0 {
         return None;
     }
-    // La cola necesita un hueco más que órdenes admite la tarjeta, que es
-    // donde da la vuelta. Si no caben en un marco, no se anota ninguna.
-    let entries = (read(base + FIRMWARE_STATE) & 0xFFFF) + 1;
+    // La tarjeta da la vuelta a la cola tras tantos huecos como órdenes admite,
+    // y no acepta que se declaren más. Si no caben en un marco, no se anota.
+    let entries = read(base + FIRMWARE_STATE) & 0xFFFF;
     let fits = entries <= 1024;
     let replies = kernel.page()?;
     let mut adapter = MegaRaid {
