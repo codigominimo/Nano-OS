@@ -202,6 +202,14 @@ impl Volume {
         }
     }
 
+    fn append(&self, disk: &mut dyn Disk, path: &[u8], data: &[u8]) -> Result<(), Error> {
+        match self {
+            Volume::Fat(v) => Ok(v.append(disk, path, data)?),
+            Volume::Ext(v) => Ok(v.append(disk, path, data)?),
+            Volume::Exfat(v) => Ok(v.append(disk, path, data)?),
+            Volume::Ntfs(v) => Ok(v.append(disk, path, data)?),
+        }
+    }
     fn remove(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
         match self {
             Volume::Fat(v) => Ok(v.remove(disk, path)?),
@@ -288,11 +296,6 @@ pub(crate) enum Failure {
 impl Failure {
     pub(crate) fn damaged() -> Self {
         Failure::Fs(Error::Corrupt)
-    }
-
-    /// Si es que el archivo no está.
-    pub(crate) fn missing(&self) -> bool {
-        matches!(self, Failure::Fs(Error::NotFound))
     }
 
     pub(crate) fn explain(&self) -> &'static str {
@@ -483,6 +486,16 @@ impl Files {
         Ok(())
     }
 
+    /// Añade `data` al final del archivo, que se crea si no está.
+    pub(crate) fn add(&mut self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        if self.as_root(|files| files.stat(path).is_err()) {
+            return self.save(path, data);
+        }
+        self.may(path, false, WRITE)?;
+        let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
+        volume.append(self.disks[disk].as_mut(), inside.as_bytes(), data)?;
+        Ok(())
+    }
     pub(crate) fn remove(&mut self, path: &str) -> Result<(), Failure> {
         self.may_change(path)?;
         let (disk, volume, inside) = self.locate(path)?.ok_or(Failure::ReadOnlyRoot)?;
@@ -626,6 +639,43 @@ impl Files {
 mod tests {
     use super::*;
     use crate::fat32::tests::format;
+
+    #[test]
+    fn appends_on_every_format() {
+        const SECTORS: usize = 70_000;
+        let byte = |i: usize| (i * 7 % 251) as u8;
+        for name in ["fat32", "exfat", "ext4", "ntfs"] {
+            let mut disk = crate::fat32::tests::Ram(alloc::vec![0; SECTORS * 512]);
+            let n = SECTORS as u64;
+            match name {
+                "fat32" => crate::fat32::create(&mut disk, 0, n as u32).unwrap(),
+                "exfat" => crate::exfat::create(&mut disk, 0, n).unwrap(),
+                "ext4" => crate::ext4::create(&mut disk, 0, n).unwrap(),
+                _ => crate::ntfs::create(&mut disk, 0, n).unwrap(),
+            }
+            let mut files = Files::new(alloc::vec![Box::new(disk)]);
+            let mut expected = Vec::new();
+            // Dentro del último grupo, justo hasta su borde y muchos más allá;
+            // con otro archivo en medio para que deje de ir seguido.
+            for (turn, size) in [5, 700, 3391, 4096, 1, 70_000, 33].into_iter().enumerate() {
+                let start = expected.len();
+                expected.extend((start..start + size).map(byte));
+                files.add("/0/log", &expected[start..]).unwrap();
+                let other = alloc::format!("/0/other{turn}");
+                files.save(&other, &[turn as u8; 5000]).unwrap();
+                assert_eq!(files.whole("/0/log").unwrap(), expected, "{name} {turn}");
+            }
+            files.save("/0/empty", b"").unwrap();
+            files.add("/0/empty", b"now").unwrap();
+            assert_eq!(files.whole("/0/empty").unwrap(), b"now", "{name}");
+            if let Ok(path) = std::env::var("NANO_APPEND_MADE") {
+                let disk = files.disks[0].as_mut();
+                let mut all = alloc::vec![0; SECTORS * 512];
+                disk.read(0, &mut all).unwrap();
+                std::fs::write(alloc::format!("{path}.{name}"), all).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn runs_the_commands() {

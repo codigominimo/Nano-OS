@@ -1575,6 +1575,86 @@ impl Volume {
         self.rebuild(disk, parent, entries)?;
         self.discard(disk, number)
     }
+    /// Escribe `data` desde el byte `at`, conservando lo que comparte sector.
+    fn patch(&self, disk: &mut dyn Disk, runs: &[Run], at: u64, data: &[u8]) -> Result<()> {
+        let offset = (at % SECTOR as u64) as usize;
+        let head = match offset {
+            0 => 0,
+            offset => data.len().min(SECTOR - offset),
+        };
+        if head > 0 {
+            let mut sector = [0; SECTOR];
+            self.read_at(disk, runs, at - offset as u64, &mut sector)?;
+            sector[offset..offset + head].copy_from_slice(&data[..head]);
+            self.write_at(disk, runs, at - offset as u64, &sector)?;
+        }
+        self.write_at(disk, runs, at + head as u64, &data[head..])
+    }
+
+    /// Añade `content` al final sin reescribir lo que ya había; si no existe,
+    /// lo crea.
+    pub fn append(&self, disk: &mut dyn Disk, path: &[u8], content: &[u8]) -> Result<()> {
+        let (parent, number) = match self.lookup(disk, path) {
+            Err(Error::NotFound) => return self.write(disk, path, content),
+            other => other?,
+        };
+        if number < FIRST_USER {
+            return Err(Error::ReadOnly);
+        }
+        self.writable(disk)?;
+        let record = self.record(disk, number)?;
+        if u16_at(&record, 22) & 2 != 0 {
+            return Err(Error::IsDirectory);
+        }
+        let old = attribute(&record, DATA)?.ok_or(Error::Unsupported)?;
+        if u16_at(old, 12) & SPECIAL != 0 {
+            return Err(Error::Unsupported);
+        }
+        // Dentro del registro es pequeño: se rehace entero.
+        if old[8] == 0 {
+            let whole = [value(old)?, content].concat();
+            return self.write(disk, path, &whole);
+        }
+        let (size, initialized) = (u64_at(old, 48), u64_at(old, 56));
+        let id = u16_at(old, 14);
+        let mut all = runs(old)?;
+        let cluster = self.cluster_bytes();
+        let total = size + content.len() as u64;
+        let have: u64 = all.iter().map(|r| r.length).sum();
+        let added = self.allocate(disk, total.div_ceil(cluster).saturating_sub(have))?;
+        for run in group(&added) {
+            match all.last_mut() {
+                Some(last) if last.first.map(|f| f + last.length) == run.first => {
+                    last.length += run.length;
+                }
+                _ => all.push(run),
+            }
+        }
+        let allocated = (have + added.len() as u64) * cluster;
+        let mut data = outside(DATA, &[], &all, allocated, total);
+        put16(&mut data, 14, id);
+        let changed = set_attribute(&record, &data).and_then(|changed| {
+            // Lo que nunca se escribió pasa a ser ceros de verdad.
+            let zeros = [0; SECTOR];
+            let mut at = initialized;
+            while at < size {
+                let part = (size - at).min(SECTOR as u64 - at % SECTOR as u64);
+                self.patch(disk, &all, at, &zeros[..part as usize])?;
+                at += part;
+            }
+            self.patch(disk, &all, size, content)?;
+            Ok(changed)
+        });
+        let mut changed = match changed {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.mark(disk, &added, false)?;
+                return Err(error);
+            }
+        };
+        self.put_record(disk, number, &mut changed)?;
+        self.resize_entries(disk, parent, number, allocated, total)
+    }
     /// Cambia el contenido de un archivo, que crea si no existe.
     pub fn write(&self, disk: &mut dyn Disk, path: &[u8], content: &[u8]) -> Result<()> {
         let (parent, number) = match self.lookup(disk, path) {

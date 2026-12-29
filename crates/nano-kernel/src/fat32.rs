@@ -326,11 +326,20 @@ impl Volume {
         Ok(self.data + u64::from(cluster - 2) * u64::from(self.per_cluster))
     }
 
-    fn next(&self, disk: &mut dyn Disk, cluster: u32) -> Result<u32, Error> {
-        let sector = read_sector(disk, self.fat + u64::from(cluster / 128))?;
-        Ok(long(&sector, (cluster % 128) as usize * 4) & 0x0FFF_FFFF)
+    /// La entrada de la FAT, sin volver a leer el sector ya cargado. Solo para
+    /// recorridos que no cambian la FAT.
+    fn cached(
+        &self,
+        disk: &mut dyn Disk,
+        cluster: u32,
+        loaded: &mut (u64, [u8; SECTOR]),
+    ) -> Result<u32, Error> {
+        let at = self.fat + u64::from(cluster / 128);
+        if loaded.0 != at {
+            *loaded = (at, read_sector(disk, at)?);
+        }
+        Ok(long(&loaded.1, (cluster % 128) as usize * 4) & 0x0FFF_FFFF)
     }
-
     /// Cambia una entrada en todas las copias de la FAT.
     fn link(&self, disk: &mut dyn Disk, cluster: u32, value: u32) -> Result<(), Error> {
         for copy in 0..self.fats {
@@ -348,6 +357,7 @@ impl Volume {
     /// Los grupos de la cadena que empieza en `first`.
     fn chain(&self, disk: &mut dyn Disk, first: u32) -> Result<Vec<u32>, Error> {
         let mut chain = Vec::new();
+        let mut loaded = (u64::MAX, [0; SECTOR]);
         let mut cluster = first;
         while cluster < END && cluster != 0 {
             self.sector_of(cluster)?;
@@ -356,7 +366,7 @@ impl Volume {
                 return Err(Error::Corrupt);
             }
             chain.push(cluster);
-            cluster = self.next(disk, cluster)?;
+            cluster = self.cached(disk, cluster, &mut loaded)?;
         }
         Ok(chain)
     }
@@ -365,8 +375,9 @@ impl Volume {
     fn allocate(&self, disk: &mut dyn Disk, count: usize) -> Result<Vec<u32>, Error> {
         let mut free = Vec::new();
         let mut cluster = 2;
+        let mut loaded = (u64::MAX, [0; SECTOR]);
         while free.len() < count && cluster < self.clusters + 2 {
-            if self.next(disk, cluster)? == 0 {
+            if self.cached(disk, cluster, &mut loaded)? == 0 {
                 free.push(cluster);
             }
             cluster += 1;
@@ -692,6 +703,59 @@ impl Volume {
         disk.write(slot.sector, &sector)?;
         self.release(disk, entry.cluster)
     }
+    /// Añade `data` al final sin reescribir lo que ya había; si no existe, lo
+    /// crea.
+    pub fn append(&self, disk: &mut dyn Disk, path: &[u8], data: &[u8]) -> Result<(), Error> {
+        let (directory, name) = self.parent(disk, path)?;
+        let Some((entry, slot, _)) = self.find(disk, directory, name)? else {
+            return self.write(disk, path, data);
+        };
+        if entry.directory {
+            return Err(Error::IsDirectory);
+        }
+        if entry.size == 0 || entry.cluster == 0 {
+            return self.write(disk, path, data);
+        }
+        let size = u64::from(entry.size) + data.len() as u64;
+        let size = u32::try_from(size).map_err(|_| Error::Full)?;
+        let cluster = self.cluster_bytes();
+        let chain = self.chain(disk, entry.cluster)?;
+        let used = entry.size as usize;
+        if used > chain.len() * cluster {
+            return Err(Error::Corrupt);
+        }
+        self.forget_free_count(disk)?;
+        let room = data.len().min(chain.len() * cluster - used);
+        let (head, tail) = data.split_at(room);
+        let last = *chain.last().ok_or(Error::Corrupt)?;
+        let added = self.allocate(disk, tail.len().div_ceil(cluster))?;
+        for (part, &new) in tail.chunks(cluster).zip(&added) {
+            let mut full = vec![0; cluster];
+            full[..part.len()].copy_from_slice(part);
+            disk.write(self.sector_of(new)?, &full)?;
+        }
+        // Lo que cabía en los grupos que ya tenía.
+        let mut at = used;
+        let mut head = head;
+        while !head.is_empty() {
+            let sector = self.sector_of(chain[at / cluster])? + (at % cluster / SECTOR) as u64;
+            let mut full = read_sector(disk, sector)?;
+            let offset = at % SECTOR;
+            let part = head.len().min(SECTOR - offset);
+            full[offset..offset + part].copy_from_slice(&head[..part]);
+            disk.write(sector, &full)?;
+            head = &head[part..];
+            at += part;
+        }
+        if let Some(&first) = added.first() {
+            self.link(disk, last, first)?;
+        }
+        let mut sector = read_sector(disk, slot.sector)?;
+        let raw = &mut sector[slot.offset..slot.offset + ENTRY];
+        raw[28..32].copy_from_slice(&size.to_le_bytes());
+        disk.write(slot.sector, &sector)?;
+        Ok(())
+    }
     /// Borra una carpeta vacía.
     pub fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
         let (directory, name) = self.parent(disk, path)?;
@@ -813,7 +877,11 @@ pub(crate) mod tests {
             volume.remove(&mut disk, b"other").unwrap();
             assert!(volume.list(&mut disk, b"").unwrap().is_empty());
             // Todo liberado salvo la raíz.
-            assert!((3..volume.clusters + 2).all(|c| volume.next(&mut disk, c) == Ok(0)));
+            assert!((3..volume.clusters + 2).all(|c| volume.cached(
+                &mut disk,
+                c,
+                &mut (u64::MAX, [0; SECTOR])
+            ) == Ok(0)));
         }
     }
 
