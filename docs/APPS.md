@@ -58,7 +58,7 @@ Static ELF64 (`ET_EXEC`), with this subset:
 - `PT_LOAD` segments aligned to 4 KiB, none both writable and executable, no
   relocations or libraries.
 - A `PT_NOTE` note named `NanoOS`, type 1, holding the ABI version.
-- The file and the image take whatever memory the machine has, up to 256 MiB of address space; the stack starts at 32 KiB and grows as it is used, up to 256 MiB, while 1/16 of memory stays free.
+- Programs are loaded from disk page by page as they are used, so they need not fit in memory: read-only pages (code and constants) are dropped and read again when memory runs short; written data stays. The image takes up to 256 MiB of address space; the stack starts at 32 KiB and grows as it is used, up to 256 MiB, while 1/16 of memory stays free.
 
 ## ABI
 

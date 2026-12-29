@@ -4,6 +4,7 @@
 
 use crate::apkg;
 use crate::files::{Error, Failure, Files};
+use crate::pager::Program;
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::{LINE_BYTES, LIST_BYTES, call, error, tr};
@@ -18,7 +19,7 @@ const TRANSFER: usize = 1 << 20;
 pub struct Launch {
     pub name: String,
     pub args: Vec<u8>,
-    pub program: Vec<u8>,
+    pub program: Program,
     /// Declaró `files.read`. Un ejecutable suelto no declara nada.
     pub reads_files: bool,
     /// Declaró `files.write`.
@@ -34,16 +35,16 @@ pub fn fetch(files: &mut Files, line: &[u8], machine: u16, out: &mut dyn Write) 
     if name == "nano" {
         return installed(files, args, out);
     }
-    let Some(file) = files.program(name) else {
+    let Some((path, size)) = files.program(name) else {
         let text = tr!("command not found", "orden no encontrada");
         let _ = writeln!(out, "{name}: {text}");
         return None;
     };
-    match check(&file, machine) {
-        Ok(_) => Some(Launch {
+    match Program::open(files, path, 0, size, machine) {
+        Ok(program) => Some(Launch {
             name: name.into(),
             args: args.to_vec(),
-            program: file,
+            program,
             reads_files: false,
             writes_files: false,
         }),
@@ -63,23 +64,28 @@ fn installed(files: &mut Files, rest: &[u8], out: &mut dyn Write) -> Option<Laun
     let found = crate::manager::installed(files)
         .into_iter()
         .rfind(|a| a.id == id);
-    let Some(data) = found.and_then(|a| files.whole(&a.path).ok()) else {
+    let Some(found) = found else {
         let text = tr!("not installed", "no está instalada");
         let _ = writeln!(out, "{id}: {text}");
         return None;
     };
-    let checked = apkg::parse(&data).and_then(|p| {
-        let reads = p.permissions.contains(&apkg::FILES_READ);
-        let writes = p.permissions.contains(&apkg::FILES_WRITE);
-        Ok((p.program(apkg::THIS)?, reads, writes))
-    });
-    match checked {
-        Ok((program, reads_files, writes_files)) => Some(Launch {
+    // Comprobado entero por trozos; después se carga según se usa.
+    let package = match crate::manager::scan(files, &found.path, Some(apkg::THIS)) {
+        Ok(package) => package,
+        Err(problem) => {
+            let _ = writeln!(out, "{id}: {problem}");
+            return None;
+        }
+    };
+    let (offset, length) = package.program;
+    let asks = |name| package.permissions.iter().any(|p| p == name);
+    match Program::open(files, found.path, offset, length, apkg::THIS.1) {
+        Ok(program) => Some(Launch {
             name: id.into(),
             args: args.to_vec(),
-            program: program.to_vec(),
-            reads_files,
-            writes_files,
+            reads_files: asks(apkg::FILES_READ),
+            writes_files: asks(apkg::FILES_WRITE),
+            program,
         }),
         Err(reason) => {
             let _ = writeln!(out, "{id}: {reason}");
@@ -88,6 +94,31 @@ fn installed(files: &mut Files, rest: &[u8], out: &mut dyn Write) -> Option<Laun
     }
 }
 
+/// Los búferes del proceso que usa una llamada de aplicación según sus
+/// argumentos: el kernel los carga antes de copiar.
+pub fn buffers(number: u64, [first, second, third]: [u64; 3]) -> [(u64, u64); 2] {
+    let length = second & u64::from(u32::MAX);
+    let other = match number {
+        call::STAT => (third, 16),
+        call::LIST => (third, LIST_BYTES as u64),
+        call::READ_FILE..=call::MKDIR => (third, 24),
+        _ => (0, 0),
+    };
+    let one = match number {
+        call::WRITE | call::ARGS | call::READ_LINE => (first, second.min(64 * 1024)),
+        call::STAT | call::LIST | call::READ_FILE..=call::MKDIR => {
+            (first, length.min(nano_abi::PATH_BYTES as u64))
+        }
+        _ => (0, 0),
+    };
+    [one, other]
+}
+
+/// El búfer de datos que nombra la petición de una llamada de archivos.
+pub fn data(request: &[u8; 24]) -> (u64, u64) {
+    let word = |at: usize| u64::from_le_bytes(*request[at..].first_chunk().unwrap_or(&[0; 8]));
+    (word(0), word(8).min(MAX_IMAGE))
+}
 /// Lo único que una aplicación puede pedir: ni pantalla, ni red, ni órdenes.
 pub fn allowed(number: u64) -> bool {
     matches!(
@@ -204,7 +235,8 @@ pub fn transfer(
         Err(code) => return code,
     };
     if writing {
-        if protected(&files.full(path)) {
+        let full = files.full(path);
+        if protected(&full) || full.eq_ignore_ascii_case(&files.full(&job.program)) {
             return error::DENIED;
         }
         let done = |result: Result<(), Failure>| result.map_or_else(failed, |()| 0);
@@ -264,6 +296,8 @@ pub struct Job {
     pub status: Option<Exit>,
     pub reads_files: bool,
     pub writes_files: bool,
+    /// El archivo del que se está cargando: no lo puede cambiar.
+    pub program: String,
     pub input: Input,
 }
 
@@ -464,6 +498,7 @@ pub(crate) mod tests {
             status: None,
             reads_files: true,
             writes_files: false,
+            program: String::new(),
             input: Input::default(),
         };
         // La «memoria del proceso»: las direcciones son posiciones en ella.
@@ -535,6 +570,7 @@ pub(crate) mod tests {
             status: Some(Exit::Code(3)),
             reads_files: false,
             writes_files: false,
+            program: String::new(),
             input: Input::default(),
         };
         let mut out = String::new();

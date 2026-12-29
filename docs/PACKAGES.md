@@ -65,7 +65,7 @@ A Java application will declare `runtime=java…`. There is no JVM yet, so it is
 | `/N/nano/apps/<id>_<version>.nano` | The application. It is its own record: the installer writes and deletes nothing else of the application |
 | `/N/home/<user>/.local/share/<id>/` | Personal data of the user who installed it. Kept by `nano remove` |
 
-The directory entry of the new file is written last, so a failed install or upgrade leaves the previous version or the new one, whole. If power fails between the new file and deleting the old one, both stay and the newest is used. Some disk space can be left allocated after a power cut.
+Packages are read, checked and copied in 1 MiB pieces; nothing of the package has to stay in memory, and the program is [loaded as it runs](APPS.md). An interrupted copy is not listed and the next `nano install` replaces it, so a failed install or upgrade leaves the previous version or the new one, whole. If power fails between the new file and deleting the old one, both stay and the newest is used. Some disk space can be left allocated after a power cut.
 
 An older version is not installed over a newer one: remove it first. A file with the same name that is not the application's is never overwritten.
 

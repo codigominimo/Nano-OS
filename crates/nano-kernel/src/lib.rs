@@ -42,6 +42,7 @@ mod perms;
 pub use netshell::run as network_command;
 pub mod ntfs;
 pub mod package;
+pub mod pager;
 pub mod paging39;
 pub mod paging_x86_64;
 pub mod pci;

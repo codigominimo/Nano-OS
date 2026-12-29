@@ -370,23 +370,21 @@ impl Files {
         }
     }
 
-    /// El archivo de la aplicación `name`: con `/` es una ruta; si no, se
-    /// busca en la carpeta `bin` de cada volumen.
-    pub fn program(&mut self, name: &str) -> Option<Vec<u8>> {
+    /// La ruta y el tamaño de la aplicación `name`: con `/` es una ruta; si
+    /// no, se busca en la carpeta `bin` de cada volumen.
+    pub fn program(&mut self, name: &str) -> Option<(String, u64)> {
         let paths: Vec<String> = match name.contains('/') {
             true => alloc::vec![String::from(name)],
             false => (0..self.volumes().len())
                 .map(|n| alloc::format!("/{n}/bin/{name}"))
                 .collect(),
         };
-        paths.iter().find_map(|path| {
-            self.may(path, false, READ).ok()?;
-            let (disk, volume, inside) = self.locate(path).ok()??;
-            let disk = self.disks[disk].as_mut();
-            Some(volume.read(disk, inside.as_bytes(), usize::MAX).ok()?.0)
+        paths.into_iter().find_map(|path| {
+            self.may(&path, false, READ).ok()?;
+            let (directory, size) = self.stat(&path).ok()?;
+            (!directory).then(|| (self.full(&path), size))
         })
     }
-
     /// Lo que hace el sistema por su cuenta, sin mirar permisos.
     pub(crate) fn as_root<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
         let before = core::mem::replace(&mut self.admin, true);

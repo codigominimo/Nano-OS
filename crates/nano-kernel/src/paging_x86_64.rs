@@ -165,6 +165,19 @@ impl Mapper {
         Ok(())
     }
 
+    /// Quita la página de 4 KiB de `address`; quien llama invalida la TLB.
+    pub fn unmap(&self, tables: &mut impl Tables, address: u64) {
+        let mut table = self.root;
+        for level in (1..4).rev() {
+            let entry = *tables.entry(table, index(address, level));
+            if entry & PRESENT == 0 || entry & HUGE != 0 {
+                return;
+            }
+            table = entry & ADDRESS;
+        }
+        *tables.entry(table, index(address, 0)) = 0;
+    }
+
     /// La página que cubre `address`, si está mapeada.
     pub fn lookup(&self, tables: &mut impl Tables, address: u64) -> Option<Page> {
         let mut table = self.root;

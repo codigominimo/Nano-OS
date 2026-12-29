@@ -36,9 +36,8 @@ pub fn installed(files: &mut Files) -> Vec<Installed> {
                 continue;
             };
             let path = format!("{folder}/{name}");
-            let holds = files.whole(&path).is_ok_and(|data| {
-                apkg::parse(&data).is_ok_and(|p| p.id == id && p.version == version)
-            });
+            // Solo la forma: los resúmenes se comprueban al usarlo.
+            let holds = scan(files, &path, None).is_ok_and(|p| p.id == id && p.version == version);
             if holds {
                 found.push(Installed {
                     id: id.into(),
@@ -53,7 +52,7 @@ pub fn installed(files: &mut Files) -> Vec<Installed> {
     found
 }
 
-enum Problem {
+pub(crate) enum Problem {
     Package(Bad),
     Disk(Failure),
     Already(Version),
@@ -62,6 +61,12 @@ enum Problem {
     Foreign(String),
     NoVolume,
     NotInstalled,
+}
+
+impl From<Bad> for Problem {
+    fn from(bad: Bad) -> Self {
+        Problem::Package(bad)
+    }
 }
 
 impl From<Failure> for Problem {
@@ -100,6 +105,45 @@ impl core::fmt::Display for Problem {
     }
 }
 
+/// Lee el paquete `path` por trozos; con `wanted`, comprobándolo entero.
+pub(crate) fn scan(
+    files: &mut Files,
+    path: &str,
+    wanted: Option<(&str, u16)>,
+) -> Result<apkg::Scanned, Problem> {
+    let (_, size) = files.stat(path)?;
+    apkg::scan(size, wanted, &mut |from, length| {
+        Ok(files.part(path, from, length)?)
+    })
+}
+
+/// Si `target` es el principio de `source`: una copia que se quedó a medias.
+fn leftover(files: &mut Files, source: &str, target: &str) -> Result<bool, Failure> {
+    let mut offset = 0;
+    loop {
+        let part = files.part(target, offset, PIECE)?;
+        if part.is_empty() {
+            return Ok(true);
+        }
+        if files.part(source, offset, part.len())? != part {
+            return Ok(false);
+        }
+        offset += part.len() as u64;
+    }
+}
+
+/// Copia el paquete por trozos y lo relee.
+fn keep(files: &mut Files, source: &str, target: &str) -> Result<(), Failure> {
+    crate::commands::copy_file(files, source, target)?;
+    let same = files.stat(source)?.1 == files.stat(target)?.1 && leftover(files, source, target)?;
+    match same {
+        true => Ok(()),
+        false => Err(Failure::damaged()),
+    }
+}
+
+const PIECE: usize = 1 << 20;
+
 fn folders(files: &mut Files, volume: usize, path: &str) -> Result<(), Failure> {
     let mut at = format!("/{volume}");
     for part in path.split('/') {
@@ -112,10 +156,8 @@ fn folders(files: &mut Files, volume: usize, path: &str) -> Result<(), Failure> 
 }
 
 fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem> {
-    let data = files.whole(source)?;
-    let package = apkg::parse(&data).map_err(Problem::Package)?;
-    package.program(apkg::THIS).map_err(Problem::Package)?;
-    let (id, version) = (String::from(package.id), package.version);
+    let package = scan(files, source, Some(apkg::THIS))?;
+    let (id, version) = (package.id, package.version);
     let mut before: Vec<Installed> = installed(files);
     before.retain(|a| a.id == id);
     if let Some(newest) = before.last() {
@@ -138,18 +180,14 @@ fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem
     let kept = format!("home/{}/.local/share/{id}", files.user);
     folders(files, volume, &kept)?;
     let target = format!("/{volume}/nano/apps/{id}_{}.nano", shown(version));
-    if files.whole(&target).is_ok() {
-        return Err(Problem::Foreign(target));
-    }
-    // La entrada del directorio se escribe la última: o queda entera o no está.
-    let written = files.save(&target, &data).and_then(|()| {
-        let back = files.whole(&target)?;
-        match back == data {
-            true => Ok(()),
-            false => Err(Failure::damaged()),
+    // Sin registro y con el principio del paquete: una copia interrumpida.
+    if files.stat(&target).is_ok() {
+        if !leftover(files, source, &target)? {
+            return Err(Problem::Foreign(target));
         }
-    });
-    if let Err(failure) = written {
+        files.remove(&target)?;
+    }
+    if let Err(failure) = keep(files, source, &target) {
         let _ = files.remove(&target);
         return Err(failure.into());
     }
@@ -163,10 +201,7 @@ fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem
 /// Los permisos que pide el paquete `source`, explicados. Vacío también si no
 /// se puede leer: de eso avisa la instalación.
 pub(crate) fn requested(files: &mut Files, source: &str) -> Vec<String> {
-    let Ok(data) = files.whole(source) else {
-        return Vec::new();
-    };
-    let Ok(package) = apkg::parse(&data) else {
+    let Ok(package) = scan(files, source, None) else {
         return Vec::new();
     };
     let explain = |name: &str| match name {
@@ -180,7 +215,7 @@ pub(crate) fn requested(files: &mut Files, source: &str) -> Vec<String> {
     package
         .permissions
         .iter()
-        .map(|&p| format!("{p}: {}", explain(p)))
+        .map(|p| format!("{p}: {}", explain(p)))
         .collect()
 }
 
@@ -392,6 +427,37 @@ mod tests {
         assert_eq!(with("", here, "/a"), Some(Bad::Path));
         let id = apkg::build("../x", "1.0.0", "", &[(here, &binary)], &[]);
         assert_eq!(reason(&id), Some(Bad::Manifest));
+    }
+
+    #[test]
+    fn installs_a_big_package_piece_by_piece() {
+        let mut ram = Ram(alloc::vec![0; 16 << 20]);
+        crate::exfat::create(&mut ram, 0, 32 << 10).unwrap();
+        let mut files = Files::new(alloc::vec![Box::new(ram)]);
+        let binary = program(apkg::THIS.1, APP_ABI);
+        let data = apkg::build(
+            "nano.big",
+            "1.0.0",
+            "console",
+            &[(apkg::THIS.0, &binary)],
+            &[("data.bin", &alloc::vec![7; 3 * PIECE + 5])],
+        );
+        files.save("/0/big.nano", &data).unwrap();
+        run(&mut files, "mkdir -p /0/nano/apps");
+        // Lo que deja un apagón a media copia no estorba.
+        let target = "/0/nano/apps/nano.big_1.0.0.nano";
+        files.save(target, &data[..PIECE + 100]).unwrap();
+        assert!(run(&mut files, "nano list").is_empty());
+        assert!(run(&mut files, "nano install /0/big.nano").contains("installed"));
+        assert_eq!(files.whole(target).unwrap(), data);
+        let found = scan(&mut files, target, Some(apkg::THIS)).ok().unwrap();
+        let (from, length) = found.program;
+        assert_eq!(data[from as usize..][..length as usize], binary[..]);
+
+        let mut damaged = data.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        files.save("/0/bad.nano", &damaged).unwrap();
+        assert!(run(&mut files, "nano install /0/bad.nano").contains("damaged"));
     }
 
     #[test]
