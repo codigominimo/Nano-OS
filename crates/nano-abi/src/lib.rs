@@ -53,6 +53,9 @@ pub const USER_BASE: u64 = user_base(false);
 #[cfg(not(target_arch = "x86_64"))]
 pub const USER_END: u64 = USER_BASE + (1 << 30);
 /// Dónde aparece la pantalla en el proceso que la abre.
+/// Lo más que puede crecer la pila de un programa, bajo [`USER_END`]. Solo se
+/// le da la memoria que toca.
+pub const STACK_ROOM: u64 = 256 << 20;
 pub const DISPLAY_BASE: u64 = USER_BASE + 0x1000_0000;
 
 /// Dónde aparece el modelo en el proceso que lo abre.

@@ -653,8 +653,15 @@ pub fn console(name: &str) -> Result<(), String> {
 
     // En un disco con sitio, lo instalado guarda archivos sin otro disco.
     let big = root().join(format!("build/console-data-{name}.img"));
-    fs::File::create(&big)
-        .and_then(|f| f.set_len(512 << 20))
+    // Relleno de antemano: si no, Windows lo rellena al escribir al final, y el
+    // controlador de disco se cansa de esperar.
+    std::fs::File::create(&big)
+        .and_then(|mut f| {
+            std::io::copy(
+                &mut std::io::Read::take(std::io::repeat(0), 512 << 20),
+                &mut f,
+            )
+        })
         .map_err(|e| e.to_string())?;
     let drive = format!("file={},format=raw,if=none,id=d0", big.display());
     let installed = ["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"];

@@ -651,6 +651,17 @@ impl Volume {
 
     /// Los primeros `limit` bytes del archivo y su tamaño.
     pub fn read(&self, disk: &mut dyn Disk, path: &[u8], limit: usize) -> Result<(Vec<u8>, u64)> {
+        self.read_from(disk, path, 0, limit)
+    }
+
+    /// Hasta `limit` bytes desde `offset`, y el tamaño del archivo.
+    pub fn read_from(
+        &self,
+        disk: &mut dyn Disk,
+        path: &[u8],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<u8>, u64)> {
         let (_, number) = self.lookup(disk, path)?;
         let record = self.record(disk, number)?;
         if u16_at(&record, 22) & 2 != 0 {
@@ -662,14 +673,27 @@ impl Volume {
         }
         if data[8] == 0 {
             let value = value(data)?;
-            return Ok((value[..value.len().min(limit)].to_vec(), value.len() as u64));
+            let from = usize::try_from(offset).map_or(value.len(), |o| o.min(value.len()));
+            let part = &value[from..];
+            return Ok((part[..part.len().min(limit)].to_vec(), value.len() as u64));
         }
         let (size, initialized) = (u64_at(data, 48), u64_at(data, 56));
-        let wanted = (limit as u64).min(size) as usize;
-        let mut content = vec![0; wanted];
+        let offset = offset.min(size);
+        let wanted = (limit as u64).min(size - offset) as usize;
+        // Se lee desde el sector que contiene `offset`.
+        let skip = (offset % SECTOR as u64) as usize;
+        let start = offset - skip as u64;
+        let mut content = Vec::new();
+        content
+            .try_reserve_exact(skip + wanted)
+            .map_err(|_| Error::Full)?;
+        content.resize(skip + wanted, 0);
         // Lo no inicializado se lee como ceros.
-        let stored = (wanted as u64).min(initialized) as usize;
-        self.read_at(disk, &runs(data)?, 0, &mut content[..stored])?;
+        let stored = (offset + wanted as u64)
+            .min(initialized)
+            .saturating_sub(start) as usize;
+        self.read_at(disk, &runs(data)?, start, &mut content[..stored])?;
+        content.drain(..skip.min(content.len()));
         Ok((content, size))
     }
 
@@ -1333,6 +1357,15 @@ mod tests {
         v.write(&mut disk, b"empty.bin", b"").unwrap();
         assert_eq!(v.list(&mut disk, b"many").unwrap().len(), 250);
         assert_eq!(v.read(&mut disk, b"seed.txt", 70_000).unwrap().0, big);
+        // Trozos desde cualquier posición, también más allá del final.
+        for at in [0, 1, 511, 512, 4097, 33_000, 59_999, 60_000, 70_000] {
+            let from = at.min(big.len());
+            let want = &big[from..(from + 5000).min(big.len())];
+            let (got, _) = v
+                .read_from(&mut disk, b"seed.txt", at as u64, 5000)
+                .unwrap();
+            assert_eq!(got, want, "desde {at}");
+        }
         std::fs::write(&path, disk.0).unwrap();
     }
 }

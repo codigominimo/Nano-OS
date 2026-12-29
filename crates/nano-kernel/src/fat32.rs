@@ -522,30 +522,61 @@ impl Volume {
         path: &[u8],
         limit: usize,
     ) -> Result<(Vec<u8>, u32), Error> {
+        self.read_from(disk, path, 0, limit)
+    }
+
+    /// Hasta `limit` bytes desde `offset`, y el tamaño del archivo. Del disco
+    /// solo salen los grupos que hacen falta.
+    pub fn read_from(
+        &self,
+        disk: &mut dyn Disk,
+        path: &[u8],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<u8>, u32), Error> {
         let (directory, name) = self.parent(disk, path)?;
         let (entry, ..) = self.find(disk, directory, name)?.ok_or(Error::NotFound)?;
         if entry.directory {
             return Err(Error::IsDirectory);
         }
-        let wanted = limit.min(entry.size as usize);
+        let size = u64::from(entry.size);
+        let offset = offset.min(size);
+        let wanted = limit.min((size - offset) as usize);
+        let step = self.cluster_bytes();
+        let skip = (offset % step as u64) as usize;
         let mut data = Vec::new();
         // Sin tope fijo: lo que quepa en memoria.
-        data.try_reserve_exact(wanted.next_multiple_of(self.cluster_bytes()))
+        data.try_reserve_exact((skip + wanted).next_multiple_of(step))
             .map_err(|_| Error::Full)?;
-        if wanted > 0 {
-            for cluster in self.chain(disk, entry.cluster)? {
-                let mut part = vec![0; self.cluster_bytes()];
-                disk.read(self.sector_of(cluster)?, &mut part)?;
-                data.extend_from_slice(&part);
-                if data.len() >= wanted {
-                    break;
-                }
+        let mut cluster = entry.cluster;
+        // El último sector leído de la FAT, que describe 128 grupos.
+        let mut table = None;
+        let mut before = offset / step as u64;
+        let mut walked = 0;
+        while wanted > 0 && data.len() < skip + wanted {
+            // Fin antes de tiempo, o más largo que el volumen: un ciclo.
+            if cluster >= END || cluster == 0 || walked >= self.clusters {
+                return Err(Error::Corrupt);
             }
+            let sector = self.sector_of(cluster)?;
+            if before > 0 {
+                before -= 1;
+            } else {
+                let start = data.len();
+                data.resize(start + step, 0);
+                disk.read(sector, &mut data[start..])?;
+            }
+            let at = self.fat + u64::from(cluster / 128);
+            let links = match table {
+                Some((held, links)) if held == at => links,
+                _ => read_sector(disk, at)?,
+            };
+            table = Some((at, links));
+            cluster = long(&links, (cluster % 128) as usize * 4) & 0x0FFF_FFFF;
+            walked += 1;
         }
-        if data.len() < wanted {
-            return Err(Error::Corrupt);
-        }
-        data.truncate(wanted);
+        data.truncate(skip + wanted);
+        data.drain(..skip.min(data.len()));
         Ok((data, entry.size))
     }
 
@@ -746,6 +777,21 @@ pub(crate) mod tests {
             image[510..512].copy_from_slice(&[0x55, 0xAA]);
         }
         Ram(image)
+    }
+
+    #[test]
+    fn reads_from_the_middle_of_a_file() {
+        let mut disk = format(0);
+        let v = volumes(&mut disk)[0];
+        let big: Vec<u8> = (0..60_000).map(|i| i as u8).collect();
+        v.write(&mut disk, b"big.bin", &big).unwrap();
+        // Trozos desde cualquier posición, también más allá del final.
+        for at in [0, 1, 511, 512, 4097, 33_000, 59_999, 60_000, 70_000] {
+            let from = at.min(big.len());
+            let want = &big[from..(from + 5000).min(big.len())];
+            let (got, _) = v.read_from(&mut disk, b"big.bin", at as u64, 5000).unwrap();
+            assert_eq!(got, want, "desde {at}");
+        }
     }
 
     #[test]

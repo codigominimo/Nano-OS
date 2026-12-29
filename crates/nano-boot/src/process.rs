@@ -18,6 +18,7 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use nano_abi::OUTPUT_BYTES;
+use nano_abi::STACK_ROOM;
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
 use nano_kernel::app::{self, Exit, Input, Job};
@@ -37,10 +38,11 @@ const TICK_BUDGET: u32 = 100;
 /// Quien abre el modelo calcula durante mucho más tiempo.
 const MODEL_TICK_BUDGET: u32 = 6000;
 const STACK_PAGES: u64 = 8;
-/// Límite de memoria de la imagen de un programa.
-const MAX_IMAGE: u64 = 1 << 20;
+/// Huecos del espacio de direcciones: la imagen llega hasta la pantalla, y esta
+/// hasta el modelo. Dentro, manda la memoria que haya.
+const IMAGE_ROOM: u64 = DISPLAY_BASE - USER_BASE;
 const LOG_BYTES: u64 = 128;
-const MAX_DISPLAY: u64 = 16 << 20;
+const DISPLAY_ROOM: u64 = MODEL_BASE - DISPLAY_BASE;
 /// Sin caché: es memoria del dispositivo (PWT y PCD).
 const UNCACHED: u64 = 0x18;
 
@@ -89,6 +91,8 @@ struct Runtime {
     /// La aplicación en primer plano y el hueco de proceso que usan.
     job: Option<Job>,
     slot: Option<usize>,
+    /// Memoria que las pilas no pueden tocar.
+    spare: u64,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -146,6 +150,7 @@ pub unsafe fn run(
             paging,
             job: None,
             slot: None,
+            spare: free_before / 16,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -274,7 +279,7 @@ fn load(
         (image.entry - USER_BASE, sections?)
     } else {
         let image = pe::parse(file).ok_or("not a 64-bit PE image")?;
-        if image.base != USER_BASE || image.entry >= MAX_IMAGE {
+        if image.base != USER_BASE || image.entry >= IMAGE_ROOM {
             return Err("invalid base or entry point");
         }
         let mut sections = Vec::new();
@@ -282,7 +287,7 @@ fn load(
             let end = s.address.saturating_add(s.size);
             if !s.address.is_multiple_of(PAGE_SIZE)
                 || s.address == 0
-                || end > MAX_IMAGE
+                || end > IMAGE_ROOM
                 || (s.write && s.execute)
             {
                 return Err("invalid section");
@@ -577,10 +582,33 @@ impl Runtime {
             status: None,
             reads_files: launch.reads_files,
             writes_files: launch.writes_files,
-            cache: None,
             input: Input::default(),
         });
         true
+    }
+
+    /// Amplía la pila del proceso en ejecución hasta `address`, mientras quede
+    /// memoria para el resto.
+    fn grow_stack(&mut self, address: u64) -> bool {
+        if !(USER_END - STACK_ROOM..USER_END).contains(&address) {
+            return false;
+        }
+        // SAFETY: `run` no usa el asignador mientras hay procesos en marcha.
+        let frames = unsafe { &mut *self.frame_allocator };
+        let pid = self.scheduler.current();
+        let process = &mut self.processes[pid - 1];
+        let mut mapper = Mapper::from_root(process.root);
+        let page = address - address % PAGE_SIZE;
+        frames.free_bytes() > self.spare
+            && mapper.lookup(&mut Walk, page).is_none()
+            && map_user(
+                &mut mapper,
+                frames,
+                &mut process.frames,
+                page,
+                WRITE | NO_EXECUTE,
+            )
+            .is_ok()
     }
 
     /// Mapea la pantalla en el proceso en ejecución.
@@ -593,7 +621,7 @@ impl Runtime {
         if self.viewer.is_some()
             || !display.base.is_multiple_of(PAGE_SIZE)
             || bytes == 0
-            || bytes > MAX_DISPLAY
+            || bytes > DISPLAY_ROOM
         {
             return None;
         }
@@ -713,6 +741,10 @@ pub fn preempt(frame: &mut Frame) {
 
 pub fn fault(frame: &mut Frame, cr2: u64) {
     let (vector, error) = (frame.vector, frame.error);
+    // Una página de pila sin estrenar: se le da y se repite la instrucción.
+    if vector == 14 && runtime().grow_stack(cr2) {
+        return;
+    }
     // CR2 solo tiene sentido en un fallo de página.
     let address = if vector == 14 { cr2 } else { frame.rip };
     runtime().kill(

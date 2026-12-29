@@ -116,8 +116,15 @@ pub fn console() -> Result<(), String> {
 /// En un disco con sitio, lo instalado guarda archivos sin otro disco.
 fn data_partition(iso: &Path) -> Result<(), String> {
     let disk = root().join("build/disk-data.img");
+    // Relleno de antemano: si no, Windows lo rellena al escribir al final, y el
+    // controlador de disco se cansa de esperar.
     std::fs::File::create(&disk)
-        .and_then(|f| f.set_len(512 << 20))
+        .and_then(|mut f| {
+            std::io::copy(
+                &mut std::io::Read::take(std::io::repeat(0), 512 << 20),
+                &mut f,
+            )
+        })
         .map_err(|e| e.to_string())?;
     converse(iso, &disk, true, &answers("core"), true)?;
     let args = disk_args(&disk, "");

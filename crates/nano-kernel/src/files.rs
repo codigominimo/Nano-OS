@@ -439,6 +439,25 @@ impl Files {
         }
     }
 
+    /// Hasta `limit` bytes desde `offset`, sin traer el resto del archivo.
+    pub(crate) fn part(
+        &mut self,
+        path: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Vec<u8>, Failure> {
+        self.may(path, false, READ)?;
+        let (disk, volume, inside) = self.locate(path)?.ok_or(Error::IsDirectory)?;
+        let disk = self.disks[disk].as_mut();
+        let inside = inside.as_bytes();
+        Ok(match volume {
+            Volume::Fat(v) => v.read_from(disk, inside, offset, limit)?.0,
+            Volume::Ext(v) => v.read_from(disk, inside, offset, limit)?.0,
+            Volume::Exfat(v) => v.read_from(disk, inside, offset, limit)?.0,
+            Volume::Ntfs(v) => v.read_from(disk, inside, offset, limit)?.0,
+        })
+    }
+
     pub(crate) fn save(&mut self, path: &str, data: &[u8]) -> Result<(), Failure> {
         // En la raíz solo están los volúmenes: no se crea nada.
         if resolve(&self.current, path).matches('/').count() < 2 {

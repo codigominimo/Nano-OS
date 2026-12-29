@@ -30,6 +30,8 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 | Usuarios y permisos de archivos | hecho; verificado en QEMU en x86-64, ARM64 y RISC-V |
 | Leer, escribir, borrar y crear archivos desde las aplicaciones (ABI 3) | hecho; verificado en QEMU en las tres |
 | Partición de datos FAT32 en lo instalado | hecho; verificado en QEMU en las tres |
+| Sin topes fijos de imagen, pantalla y pila de los programas | hecho; verificado en QEMU en las tres |
+| Lectura de archivos por trozos desde las aplicaciones (FAT32, exFAT, NTFS, ext4) | hecho; verificado en host y QEMU |
 
 Pendiente, sin orden decidido: acceso con usuario en la terminal del escritorio, catálogo remoto firmado y más pruebas en hardware real.
 

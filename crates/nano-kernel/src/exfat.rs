@@ -442,27 +442,52 @@ impl Volume {
 
     /// Los primeros `limit` bytes del archivo y su tamaño.
     pub fn read(&self, disk: &mut dyn Disk, path: &[u8], limit: usize) -> Result<(Vec<u8>, u64)> {
+        self.read_from(disk, path, 0, limit)
+    }
+
+    /// Hasta `limit` bytes desde `offset`, y el tamaño del archivo.
+    pub fn read_from(
+        &self,
+        disk: &mut dyn Disk,
+        path: &[u8],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<u8>, u64)> {
         let (folder, name) = self.parent(disk, path)?;
         let set = self.find(disk, &folder, &name)?.ok_or(Error::NotFound)?;
         if set.directory() {
             return Err(Error::IsDirectory);
         }
-        let wanted = (limit as u64).min(set.length()) as usize;
+        let offset = offset.min(set.length());
+        let wanted = (limit as u64).min(set.length() - offset) as usize;
+        // Se lee desde el sector que contiene `offset`.
+        let skip = (offset % SECTOR as u64) as usize;
+        let start = offset - skip as u64;
+        let end = offset + wanted as u64;
         // Lo que pasa de la longitud válida se lee como ceros.
-        let stored = (wanted as u64).min(set.valid()) as usize;
-        let mut data = vec![0; wanted];
-        let count = (stored as u64).div_ceil(self.cluster_bytes());
+        let stored = end.min(set.valid()).saturating_sub(start) as usize;
+        let mut data = Vec::new();
+        data.try_reserve_exact(skip + wanted)
+            .map_err(|_| Error::Full)?;
+        data.resize(skip + wanted, 0);
+        let count = (start + stored as u64).div_ceil(self.cluster_bytes());
         let chain = self.chain(disk, set.first(), set.flags() & CONTIGUOUS != 0, count)?;
+        let mut before = start / SECTOR as u64;
         let mut parts = data[..stored].chunks_mut(SECTOR);
         for cluster in chain {
             let first = self.sector_of(cluster)?;
             for sector in first..first + u64::from(self.per_cluster) {
+                if before > 0 {
+                    before -= 1;
+                    continue;
+                }
                 let Some(part) = parts.next() else {
                     break;
                 };
                 part.copy_from_slice(&read_sector(disk, sector)?[..part.len()]);
             }
         }
+        data.drain(..skip.min(data.len()));
         Ok((data, set.length()))
     }
 
@@ -799,6 +824,13 @@ mod tests {
         v.remove(&mut disk, b"gone.bin").unwrap();
         v.remove(&mut disk, b"linux.bin").unwrap();
         assert_eq!(v.read(&mut disk, b"big.bin", 70_000).unwrap().0, big);
+        // Trozos desde cualquier posición, también más allá del final.
+        for at in [0, 1, 511, 512, 4097, 33_000, 59_999, 60_000, 70_000] {
+            let from = at.min(big.len());
+            let want = &big[from..(from + 5000).min(big.len())];
+            let (got, _) = v.read_from(&mut disk, b"big.bin", at as u64, 5000).unwrap();
+            assert_eq!(got, want, "desde {at}");
+        }
         assert_eq!(v.list(&mut disk, b"folder").unwrap().len(), 41);
         std::fs::write(&path, disk.0).unwrap();
     }

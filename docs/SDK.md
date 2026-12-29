@@ -141,6 +141,7 @@ In `sdk/examples`; run `nano package` and `nano run` inside each.
 - `hello` (`nano.hello`): a message and an exit code (`nano run nano.hello 3`).
 - `calculator` (`nano.calculator`): `nano run nano.calculator 6 x 7`; checks
   overflow and division by zero.
+- `deep` (`nano.deep`): uses 2 MiB of data and 1 MiB of stack; checks there are no fixed per-program limits.
 - `notes` (`nano.notes`): `nano run nano.notes /0/notes/list buy bread` appends a line
   (creating the folder) and shows the file; `-d <path>` deletes it.
 - `explorer` (`nano.explorer`): `nano run nano.explorer /0` lists a folder;
