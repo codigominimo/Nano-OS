@@ -227,19 +227,10 @@ pub fn transfer(
         if !copy(address, &mut data, false) {
             return error::BAD_ADDRESS;
         }
-        if number == call::APPEND_FILE && files.stat(path).is_ok() {
-            // Los volúmenes solo escriben archivos enteros.
-            let mut whole = match files.whole(path) {
-                Ok(before) => before,
-                Err(failure) => return failed(failure),
-            };
-            if whole.len() as u64 + length > MAX_IMAGE || whole.try_reserve(data.len()).is_err() {
-                return error::TOO_BIG;
-            }
-            whole.append(&mut data);
-            data = whole;
-        }
-        return done(files.save(path, &data));
+        return done(match number {
+            call::APPEND_FILE => files.add(path, &data),
+            _ => files.save(path, &data),
+        });
     }
     // Del disco sale solo el trozo pedido; si es muy grande, por partes: la
     // aplicación sigue desde donde quedó.

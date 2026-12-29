@@ -699,6 +699,80 @@ impl Volume {
         })
     }
 
+    /// Escribe `data` a partir del byte `at` de los grupos `chain`.
+    fn put_at(
+        &self,
+        disk: &mut dyn Disk,
+        chain: &[u32],
+        mut at: u64,
+        mut data: &[u8],
+    ) -> Result<()> {
+        let bytes = self.cluster_bytes();
+        while !data.is_empty() {
+            let cluster = *chain.get((at / bytes) as usize).ok_or(Error::Corrupt)?;
+            let sector = self.sector_of(cluster)? + at % bytes / SECTOR as u64;
+            let offset = (at % SECTOR as u64) as usize;
+            let part = data.len().min(SECTOR - offset);
+            let mut full = [0; SECTOR];
+            if part < SECTOR {
+                full = read_sector(disk, sector)?;
+            }
+            full[offset..offset + part].copy_from_slice(&data[..part]);
+            write_sector(disk, sector, &full)?;
+            data = &data[part..];
+            at += part as u64;
+        }
+        Ok(())
+    }
+
+    /// Añade `data` al final sin reescribir lo que ya había; si no existe, lo
+    /// crea.
+    pub fn append(&self, disk: &mut dyn Disk, path: &[u8], data: &[u8]) -> Result<()> {
+        let (folder, name) = self.parent(disk, path)?;
+        let Some(mut set) = self.find(disk, &folder, &name)? else {
+            return self.write(disk, path, data);
+        };
+        if set.directory() {
+            return Err(Error::IsDirectory);
+        }
+        if set.attributes() & READ_ONLY != 0 {
+            return Err(Error::ReadOnly);
+        }
+        if set.length() == 0 || set.first() == 0 {
+            return self.write(disk, path, data);
+        }
+        self.change(disk, |disk| {
+            let bytes = self.cluster_bytes();
+            let (length, valid) = (set.length(), set.valid());
+            let size = length + data.len() as u64;
+            let contiguous = set.flags() & CONTIGUOUS != 0;
+            let mut chain = self.chain(disk, set.first(), contiguous, length.div_ceil(bytes))?;
+            let added = self.allocate(disk, size.div_ceil(bytes) - chain.len() as u64)?;
+            let last = *chain.last().ok_or(Error::Corrupt)?;
+            // Si los nuevos siguen a los viejos, el archivo sigue de una pieza.
+            let still = contiguous && (last + 1..).zip(&added).all(|(want, &got)| want == got);
+            if contiguous && !still && !added.is_empty() {
+                for pair in chain.windows(2) {
+                    self.link(disk, pair[0], pair[1])?;
+                }
+            }
+            if let Some(&first) = added.first().filter(|_| !still) {
+                self.link(disk, last, first)?;
+            }
+            chain.extend(added);
+            // Lo reservado y nunca escrito pasa a ser ceros de verdad.
+            let zeros = [0; SECTOR];
+            let mut at = valid;
+            while at < length {
+                let part = (length - at).min(SECTOR as u64);
+                self.put_at(disk, &chain, at, &zeros[..part as usize])?;
+                at += part;
+            }
+            self.put_at(disk, &chain, length, data)?;
+            set.point(if still { CONTIGUOUS | 1 } else { 1 }, set.first(), size);
+            self.put_set(disk, &mut set)
+        })
+    }
     /// Crea una carpeta vacía de un grupo.
     pub fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
         let (mut folder, name) = self.parent(disk, path)?;

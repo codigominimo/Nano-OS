@@ -1282,6 +1282,66 @@ impl Volume {
         done
     }
 
+    /// Añade `data` al final sin reescribir lo que ya había; si no existe, lo
+    /// crea.
+    pub fn append(&self, disk: &mut dyn Disk, path: &[u8], data: &[u8]) -> Result<()> {
+        self.writable()?;
+        let (directory, name) = self.parent(disk, path)?;
+        let Some(number) = self.find(disk, &directory, name)? else {
+            return self.write(disk, path, data);
+        };
+        let mut inode = self.inode(disk, number)?;
+        self.changeable(&inode)?;
+        let length = inode.size();
+        let blocks = length.div_ceil(self.block as u64);
+        let map = self.map(disk, &inode, blocks)?;
+        let whole = map.data.len() as u64 == blocks
+            && (0..).zip(&map.data).all(|(i, &(l, p))| l == i && p != 0);
+        // Con huecos se rehace entero: añadir los perdería de vista.
+        if !whole {
+            let (mut all, _) = self.read_from(disk, path, 0, usize::MAX)?;
+            all.try_reserve(data.len()).map_err(|_| Error::Full)?;
+            all.extend_from_slice(data);
+            return self.write(disk, path, &all);
+        }
+        let used = (length % self.block as u64) as usize;
+        let room = match used {
+            0 => 0,
+            used => data.len().min(self.block - used),
+        };
+        let (head, tail) = data.split_at(room);
+        if !head.is_empty() {
+            let &(_, last) = map.data.last().ok_or(Error::Corrupt)?;
+            let mut full = self.read_block(disk, last)?;
+            full[used..used + head.len()].copy_from_slice(head);
+            self.write_block(disk, last, &full)?;
+        }
+        if !tail.is_empty() {
+            let added = self.allocate(disk, tail.len().div_ceil(self.block))?;
+            for (part, &block) in tail.chunks(self.block).zip(&added) {
+                let mut full = vec![0; self.block];
+                full[..part.len()].copy_from_slice(part);
+                self.write_block(disk, block, &full)?;
+            }
+            let mut listed = map.data;
+            listed.extend((blocks..).zip(added.iter().copied()));
+            let index = match self.set_blocks(disk, &mut inode, &listed) {
+                Ok(index) => index,
+                Err(error) => {
+                    self.release(disk, &added)?;
+                    return Err(error);
+                }
+            };
+            let sectors = (listed.len() + index) * (self.block / 512);
+            put32(&mut inode.data, 28, sectors as u32);
+        }
+        inode.set_size(length + data.len() as u64);
+        self.put_inode(disk, &mut inode)?;
+        match tail.is_empty() {
+            true => Ok(()),
+            false => self.release(disk, &map.index),
+        }
+    }
     /// Libera un inodo sin nombres y sus bloques.
     fn drop_inode(&self, disk: &mut dyn Disk, mut inode: Inode) -> Result<()> {
         if inode.flags() & EXTENT_FLAG != 0 && u16_at(&inode.data, 40) == 0xF30A

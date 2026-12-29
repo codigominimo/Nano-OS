@@ -185,10 +185,25 @@ fn remove_tree(files: &mut Files, path: &str) -> Result<(), Failure> {
     files.rmdir(path)
 }
 
+/// Copia por trozos: el archivo no tiene que caber en memoria.
+fn copy_file(files: &mut Files, from: &str, to: &str) -> Result<(), Failure> {
+    const PIECE: usize = 1 << 20;
+    let mut piece = files.part(from, 0, PIECE)?;
+    files.save(to, &piece)?;
+    let mut offset = piece.len() as u64;
+    while piece.len() == PIECE {
+        piece = files.part(from, offset, PIECE)?;
+        if !piece.is_empty() {
+            files.add(to, &piece)?;
+        }
+        offset += piece.len() as u64;
+    }
+    Ok(())
+}
+
 fn copy_tree(files: &mut Files, from: &str, to: &str) -> Result<(), Failure> {
     if !files.stat(from)?.0 {
-        let data = files.whole(from)?;
-        return files.save(to, &data);
+        return copy_file(files, from, to);
     }
     if files.stat(to).is_err() {
         files.mkdir(to)?;
@@ -672,10 +687,9 @@ pub fn run(files: &mut Files, line: &str, out: &mut dyn Write) {
     let data = piped.unwrap_or_default();
     match target {
         Some((append, Some(path))) => {
-            let saved = match (append, files.whole(&path)) {
-                (true, Ok(before)) => files.save(&path, &[before, data].concat()),
-                (true, Err(failure)) if !failure.missing() => Err(failure),
-                _ => files.save(&path, &data),
+            let saved = match append {
+                true => files.add(&path, &data),
+                false => files.save(&path, &data),
             };
             if let Err(failure) = saved {
                 let _ = writeln!(out, "{path}: {}", failure.explain());

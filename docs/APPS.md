@@ -94,8 +94,7 @@ application signatures (anything on the disk runs), disk limits and ASLR. Applic
 - It is killed after about a second of continuous CPU use.
 - In the desktop window the output appears when it ends, cut at 1 KiB.
 - Line input only comes from the console, not from the desktop.
-- No `alloc`, processes or IPC. Appending
-  rewrites the whole file.
+- No `alloc`, processes or IPC. Appending writes only what is new (except to sparse ext files and very small NTFS ones, which are rewritten).
 
 ## Next phases
 
