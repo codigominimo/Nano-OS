@@ -355,6 +355,29 @@ impl Runtime<'_, '_> {
                     }
                 }
             }
+            call::READ_FILE..=call::MKDIR if application => {
+                let mut path = [0; nano_abi::PATH_BYTES];
+                let mut request = [0; 24];
+                let length = second.min(path.len() as u64 + 1) as usize;
+                if length > path.len() {
+                    error::TOO_BIG
+                } else if !user_copy(frames, root, first, &mut path[..length], false)
+                    || !user_copy(frames, root, third, &mut request, false)
+                {
+                    error::BAD_ADDRESS
+                } else if let Some(job) = self.job.as_mut() {
+                    let path = &path[..length];
+                    let frames = &mut *self.frames;
+                    let copy =
+                        |at, data: &mut Vec<u8>, write| user_copy(frames, root, at, data, write);
+                    let result = app::transfer(&mut self.files, job, number, path, &request, copy);
+                    // Lee o escribe el disco: no cuenta como bucle.
+                    self.scheduler.refill(pid);
+                    result
+                } else {
+                    error::DENIED
+                }
+            }
             call::EXIT => {
                 let name = &self.processes[pid - 1].name;
                 println!("NANO process.exit pid={pid} name={name} code={first}");
@@ -643,6 +666,8 @@ impl Runtime<'_, '_> {
             output: Vec::new(),
             status: None,
             reads_files: launch.reads_files,
+            writes_files: launch.writes_files,
+            cache: None,
             input: Input::default(),
         });
         true

@@ -31,6 +31,10 @@ nano remove nano.calculator
 
 `/0` is the first volume; `df` lists them.
 
+If the application asks for permissions, `nano install` shows them and asks `[y/N]`;
+any answer but `y` cancels. Where it cannot ask (the desktop terminal, or with pipes
+or redirection) it refuses, except with `nano install -y`.
+
 ## Format
 
 `NANOAPP1`, the manifest length (u32, little endian), the manifest and then the files it declares, in order:
@@ -38,7 +42,7 @@ nano remove nano.calculator
 ```
 id=nano.calculator
 version=1.0.0
-abi=2
+abi=3
 runtime=native
 requires=console
 name=Nano Calculator
@@ -50,7 +54,7 @@ res=help.txt <bytes> <sha256>
 
 The installer rejects: a file that is not a package, truncated or with extra bytes; an invalid id or version; a resource name that leaves the package; a digest that does not match; another ABI; a runtime other than `native`; a module the system does not provide (today `console` and `files`); an unknown permission; a `min_os` newer than the system; and a package without a program for this machine.
 
-`name`, `description`, `author`, `type`, `min_os` and `permissions` (today only `files.read`) are optional. Build packages with `nano package` ([SDK](SDK.md)).
+`name`, `description`, `author`, `type`, `min_os` and `permissions` (`files.read` and `files.write`) are optional. Build packages with `nano package` ([SDK](SDK.md)).
 
 A Java application will declare `runtime=java…`. There is no JVM yet, so it is rejected.
 
@@ -80,7 +84,7 @@ sequence=1
 id=nano.calculator
 version=1.0.0
 arch=x86_64 arm64 riscv64
-abi=2
+abi=3
 runtime=native
 requires=console
 file=packages/nano.calculator_1.0.0.nano
@@ -108,4 +112,4 @@ Until then, installing a local file trusts whoever copied it.
 - Signatures, remote catalog and dependencies between applications.
 - A data partition on installed systems: today apps live on a separate FAT32 disk or USB drive.
 - Creating folders on ext4, exFAT and NTFS, so `nano install` needs a FAT32 volume.
-- Applications can list files but not open them, so they cannot read their resources or write their data.
+- Applications read, write and delete files, but cannot read the resources of their package.

@@ -24,7 +24,7 @@ pub const VERSION: u64 = 4;
 /// ABI de las aplicaciones que se cargan desde disco, anotada en cada
 /// ejecutable. Añadir llamadas sube [`APP_ABI`]; un cambio incompatible sube
 /// también [`APP_ABI_MIN`].
-pub const APP_ABI: u32 = 2;
+pub const APP_ABI: u32 = 3;
 pub const APP_ABI_MIN: u32 = 1;
 /// Lo más largo de los argumentos de una aplicación.
 pub const ARGS_BYTES: usize = LINE_BYTES;
@@ -143,6 +143,20 @@ pub mod call {
     /// `d|f <tamaño> <nombre>` enteras y devuelve sus bytes; 0 es que no hay
     /// más. Permiso `files.read`. Desde ABI 2.
     pub const LIST: u64 = 16;
+    /// `rdi`, `rsi`: ruta absoluta y longitud; `rdx`: tres `u64`: búfer, su
+    /// capacidad y posición en el archivo. Devuelve los bytes copiados; 0 es
+    /// el final. Permiso `files.read`. Desde ABI 3.
+    pub const READ_FILE: u64 = 17;
+    /// Como [`READ_FILE`], con los datos y su longitud (la posición se ignora):
+    /// crea o sustituye el archivo entero. Permiso `files.write`. Desde ABI 3.
+    pub const WRITE_FILE: u64 = 18;
+    /// Como [`WRITE_FILE`], pero añade al final. Desde ABI 3.
+    pub const APPEND_FILE: u64 = 19;
+    /// Borra un archivo o una carpeta vacía. Argumentos como [`WRITE_FILE`],
+    /// sin usar los datos. Permiso `files.write`. Desde ABI 3.
+    pub const REMOVE: u64 = 20;
+    /// Crea una carpeta, con los argumentos de [`REMOVE`]. Desde ABI 3.
+    pub const MKDIR: u64 = 21;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.
@@ -176,6 +190,10 @@ pub mod error {
     pub const NO_INPUT: u64 = u64::MAX - 11;
     /// El disco falla o el volumen está dañado.
     pub const IO: u64 = u64::MAX - 12;
+    pub const EXISTS: u64 = u64::MAX - 13;
+    pub const NOT_EMPTY: u64 = u64::MAX - 14;
+    /// El sistema de archivos del volumen no sabe hacerlo.
+    pub const UNSUPPORTED: u64 = u64::MAX - 15;
     pub const NO_MODEL: u64 = u64::MAX - 8;
     pub const NO_SUCH_CALL: u64 = u64::MAX;
     pub const BAD_ADDRESS: u64 = u64::MAX - 1;

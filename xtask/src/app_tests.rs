@@ -189,6 +189,7 @@ pub fn run(
             ("bad.nano", b"not a package"),
             ("explorer.nano", &apps::package("explorer", None)?.1),
             ("note.txt", b"hello"),
+            ("notes.nano", &apps::package("notes", None)?.1),
         ],
     )?;
     let talk = |typed: &[(&str, &str)], wanted: &[&str]| check(name, &boot, &disk, typed, wanted);
@@ -196,6 +197,9 @@ pub fn run(
     talk(
         &[
             (PROMPT, "nano install /0/explorer.nano"),
+            ("[y/N] ", ""),
+            (PROMPT, "nano install /0/explorer.nano"),
+            ("[y/N] ", "y"),
             (PROMPT, "nano run nano.explorer /0"),
             (PROMPT, "nano run nano.explorer"),
             ("explorer /> ", "cd 0"),
@@ -205,6 +209,8 @@ pub fn run(
             (PROMPT, "exit"),
         ],
         &[
+            "files.read: read your files",
+            "nothing was installed",
             "nano.explorer 1.0.0: installed",
             "note.txt  5\n",
             "nano.explorer: exit code 0",
@@ -214,6 +220,32 @@ pub fn run(
         ],
     )?;
     println!("ok {name}::app-reads-files-and-input");
+    talk(
+        &[
+            (PROMPT, "nano install /0/notes.nano"),
+            ("[y/N] ", "y"),
+            (PROMPT, "nano run nano.notes /0/box/list buy bread"),
+            (PROMPT, "nano run nano.notes /0/box/list and milk"),
+            (PROMPT, "cat /0/box/list"),
+            (PROMPT, "nano run nano.notes -d /0/box"),
+            (PROMPT, "nano run nano.notes -d /0/box/list"),
+            (PROMPT, "nano run nano.notes -d /0/box"),
+            (PROMPT, "ls /0/box"),
+            (PROMPT, "nano run nano.notes /0/N/etc/passwd oops"),
+            (PROMPT, "exit"),
+        ],
+        &[
+            "nano.notes 1.0.0: installed",
+            "buy bread\nand milk\n",
+            "nano.notes: exit code 0",
+            "/0/box: directory not empty",
+            "nano.notes: exit code 0",
+            "/0/box: no such file or directory",
+            "/0/N/etc/passwd: permission denied",
+            "nano.notes: exit code 1",
+        ],
+    )?;
+    println!("ok {name}::app-writes-files");
     session(
         &[
             "nano install /0/bad.nano",

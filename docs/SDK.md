@@ -65,12 +65,12 @@ author = ""
 version = "0.1.0"
 type = "console"             # console | desktop | service | game
 min_nanoos = "0.2.0"
-abi = 2
+abi = 3
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]        # console | files
 runtimes = ["native"]
 resources = ["assets"]
-permissions = []             # "files.read"
+permissions = []             # "files.read", "files.write"
 ```
 
 ## SDK
@@ -80,15 +80,19 @@ permissions = []             # "files.read"
 | Module | API | Notes |
 |---|---|---|
 | `console` | `print!`, `println!`, `write`, `read_line` | `read_line` returns `NoInput` on Ctrl+D or from the desktop window |
-| `fs` | `metadata`, `read_dir` | Absolute paths; `/0`, `/1`… are the volumes. Needs `files.read` |
+| `fs` | `metadata`, `read_dir`, `read`, `write`, `append`, `remove`, `create_dir` | Absolute paths; `/0`, `/1`… are the volumes. `files.read` and `files.write` |
 | `process` | `args`, `exit`, `yield_now` | |
 
-`files.read` lists and stats **every** volume; it does not read file contents.
-It only works in an installed application that declares it, and declaring it
-grants it: the system asks nothing.
+`files.read` lists, stats and reads **every** volume, and `files.write` writes:
+always with the user's permissions, and never in `EFI`, `/N/etc` or `/N/nano`.
+They only work in an installed application that declares them, and installing shows them
+and asks for confirmation.
 
-Pending: reading and writing files (so also package resources and application
-data), heap, child processes, IPC, background execution, graphics, windows,
+`read(path, offset, buffer)` returns how many bytes it copied (0 is the end);
+`write(path, data)` creates the file or replaces all of it; `append` adds to the end, `remove`
+deletes a file or an empty folder and `create_dir` makes a folder (FAT32 only).
+
+Pending: package resources, heap, child processes, IPC, background execution, graphics, windows,
 keyboard and mouse events, audio, network, clock and randomness.
 
 ## Architectures
@@ -137,6 +141,8 @@ In `sdk/examples`; run `nano package` and `nano run` inside each.
 - `hello` (`nano.hello`): a message and an exit code (`nano run nano.hello 3`).
 - `calculator` (`nano.calculator`): `nano run nano.calculator 6 x 7`; checks
   overflow and division by zero.
+- `notes` (`nano.notes`): `nano run nano.notes /0/notes/list buy bread` appends a line
+  (creating the folder) and shows the file; `-d <path>` deletes it.
 - `explorer` (`nano.explorer`): `nano run nano.explorer /0` lists a folder;
   without arguments it takes `ls`, `cd`, `info`, `pwd` and `exit`.
 

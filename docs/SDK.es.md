@@ -79,12 +79,12 @@ author = ""
 version = "0.1.0"
 type = "console"             # console | desktop | service | game
 min_nanoos = "0.2.0"
-abi = 2
+abi = 3
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]        # console | files
 runtimes = ["native"]
 resources = ["assets"]       # archivos o carpetas del proyecto
-permissions = []             # "files.read"
+permissions = []             # "files.read", "files.write"
 ```
 
 No hay dependencias entre aplicaciones: `modules` y `runtimes` son las
@@ -109,18 +109,22 @@ fn main() -> u64 {
 | Módulo | API | Notas |
 |---|---|---|
 | `console` | `print!`, `println!`, `write`, `read_line` | `read_line` devuelve `NoInput` con Ctrl+D o desde la ventana del escritorio |
-| `fs` | `metadata`, `read_dir` | Rutas absolutas; `/0`, `/1`… son los volúmenes. Permiso `files.read` |
+| `fs` | `metadata`, `read_dir`, `read`, `write`, `append`, `remove`, `create_dir` | Rutas absolutas; `/0`, `/1`… son los volúmenes. `files.read` y `files.write` |
 | `process` | `args`, `exit`, `yield_now` | |
 
-`files.read` permite listar y consultar **todos** los volúmenes; no lee el
-contenido de los archivos. Solo vale en una aplicación instalada que lo declare:
-un ejecutable suelto de `/bin` recibe `Denied`. El sistema no pregunta nada al
-instalar: declarar el permiso lo concede.
+`files.read` permite listar, consultar y leer en **todos** los volúmenes, y
+`files.write`, escribir: siempre con los permisos del usuario, y nunca en `EFI`,
+`/N/etc` ni `/N/nano`. Solo valen en una aplicación instalada que los declare: un
+ejecutable suelto de `/bin` recibe `Denied`. Al instalar, el sistema enseña los permisos y
+pide confirmación.
+
+`read(ruta, posición, búfer)` devuelve cuántos bytes copió (0 es el final);
+`write(ruta, datos)` crea el archivo o sustituye todo su contenido; `append` añade al final, `remove`
+borra un archivo o una carpeta vacía y `create_dir` crea una carpeta (solo en FAT32).
 
 ### Pendiente
 
-Sin módulo en el SDK hasta que exista en el sistema: leer y escribir archivos (y
-por tanto los recursos del paquete y los datos de la aplicación), memoria
+Sin módulo en el SDK hasta que exista en el sistema: los recursos del paquete, memoria
 dinámica, procesos hijos, IPC, segundo plano, gráficos, ventanas, eventos de
 teclado y ratón, audio, red, reloj y azar.
 
@@ -182,6 +186,8 @@ nano run
 - **`calculator`** (`nano.calculator`): `nano run nano.calculator 6 x 7`. Lee los
   argumentos, comprueba desbordamientos y división por cero; código 2 si la
   entrada no vale y 1 si no se puede calcular.
+- **`notes`** (`nano.notes`): `nano run nano.notes /0/notas/lista comprar pan` añade
+  una línea (creando la carpeta) y enseña el archivo; `-d <ruta>` la borra.
 - **`explorer`** (`nano.explorer`): `nano run nano.explorer /0` lista una
   carpeta; sin argumentos acepta `ls`, `cd`, `info`, `pwd` y `exit`. Muestra
   `read_line`, `fs` y el permiso `files.read`.

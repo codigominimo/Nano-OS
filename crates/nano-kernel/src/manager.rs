@@ -160,6 +160,48 @@ fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem
     Ok((id, version))
 }
 
+/// Los permisos que pide el paquete `source`, explicados. Vacío también si no
+/// se puede leer: de eso avisa la instalación.
+pub(crate) fn requested(files: &mut Files, source: &str) -> Vec<String> {
+    let Ok(data) = files.whole(source) else {
+        return Vec::new();
+    };
+    let Ok(package) = apkg::parse(&data) else {
+        return Vec::new();
+    };
+    let explain = |name: &str| match name {
+        apkg::FILES_READ => tr!("read your files", "leer tus archivos"),
+        apkg::FILES_WRITE => tr!(
+            "create, change and delete your files",
+            "crear, cambiar y borrar tus archivos"
+        ),
+        _ => "?",
+    };
+    package
+        .permissions
+        .iter()
+        .map(|&p| format!("{p}: {}", explain(p)))
+        .collect()
+}
+
+/// Enseña lo que pide `source`; `false` si no pide nada.
+pub(crate) fn warn(files: &mut Files, source: &str, out: &mut dyn Write) -> bool {
+    let requested = requested(files, source);
+    if !requested.is_empty() {
+        let text = tr!("asks for permission to:", "pide permiso para:");
+        let _ = writeln!(out, "{source} {text}");
+        for permission in &requested {
+            let _ = writeln!(out, "  {permission}");
+        }
+    }
+    !requested.is_empty()
+}
+
+pub(crate) fn not_installed(out: &mut dyn Write) {
+    let text = tr!("nothing was installed", "no se ha instalado nada");
+    let _ = writeln!(out, "nano install: {text}");
+}
+
 fn remove(files: &mut Files, id: &str) -> Result<(), Problem> {
     let mut found = installed(files);
     found.retain(|a| a.id == id);
@@ -174,17 +216,31 @@ fn remove(files: &mut Files, id: &str) -> Result<(), Problem> {
 
 /// `rest` es lo escrito tras `nano`. `nano run` no llega aquí.
 pub fn command(files: &mut Files, rest: &str, out: &mut dyn Write) {
-    let mut words = rest.split_whitespace();
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    // `-y` es el permiso dado de antemano, donde no se puede preguntar.
+    let accepted = words.first() == Some(&"install") && words.get(1) == Some(&"-y");
+    if accepted {
+        words.remove(1);
+    }
+    let mut words = words.into_iter();
     match (words.next(), words.next(), words.next()) {
-        (Some("install"), Some(source), None) => match install(files, source) {
-            Ok((id, version)) => {
-                let text = tr!("installed", "instalada");
-                let _ = writeln!(out, "{id} {}: {text}", shown(version));
+        (Some("install"), Some(source), None) => {
+            if !accepted && warn(files, source, out) {
+                let text = tr!("to accept, use", "para aceptarlo, usa");
+                let _ = writeln!(out, "{text}: nano install -y {source}");
+                not_installed(out);
+                return;
             }
-            Err(problem) => {
-                let _ = writeln!(out, "nano install: {problem}");
+            match install(files, source) {
+                Ok((id, version)) => {
+                    let text = tr!("installed", "instalada");
+                    let _ = writeln!(out, "{id} {}: {text}", shown(version));
+                }
+                Err(problem) => {
+                    let _ = writeln!(out, "nano install: {problem}");
+                }
             }
-        },
+        }
         (Some("list"), None, None) => {
             let apps = installed(files);
             for (index, app) in apps.iter().enumerate() {
@@ -209,7 +265,7 @@ pub fn command(files: &mut Files, rest: &str, out: &mut dyn Write) {
         _ => {
             let _ = writeln!(
                 out,
-                "nano install <file.nano> | list | run <id> [args] | remove <id>"
+                "nano install [-y] <file.nano> | list | run <id> [args] | remove <id>"
             );
         }
     }

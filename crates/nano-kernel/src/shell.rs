@@ -452,7 +452,19 @@ impl Shell {
             _ => {
                 let text = core::str::from_utf8(&line).unwrap_or_default();
                 let mut words = text.split_ascii_whitespace();
+                // Solo la orden a secas: con tuberías o redirección no se
+                // puede preguntar y la orden se niega sola.
+                let install = match text.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                    ["nano", "install", source] if crate::manager::warn(files, source, out) => {
+                        Some(source)
+                    }
+                    _ => None,
+                };
                 match words.next() {
+                    _ if install.is_some() => {
+                        self.asking = install.map(|source| Ask::Install(source.into()));
+                        None
+                    }
                     Some(order @ ("adduser" | "deluser" | "passwd" | "su")) => {
                         let words: Vec<&str> = words.collect();
                         let previous = &mut self.previous;

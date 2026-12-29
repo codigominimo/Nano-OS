@@ -2,7 +2,7 @@
 //! memoria dinámica.
 //!
 //! - [`console`]: escribir en la terminal y leer líneas.
-//! - [`fs`]: listar carpetas y consultar archivos (permiso `files.read`).
+//! - [`fs`]: listar, leer y escribir archivos (`files.read`, `files.write`).
 //! - [`process`]: argumentos, código de salida y ceder el procesador.
 //!
 //! Lo que aún no existe para una aplicación (memoria dinámica, procesos hijos,
@@ -82,6 +82,14 @@ pub enum Error {
     Io,
     /// La ruta es demasiado larga.
     TooBig,
+    /// El volumen está lleno.
+    Full,
+    /// Ya existe.
+    Exists,
+    /// La carpeta no está vacía.
+    NotEmpty,
+    /// El sistema de archivos del volumen no sabe hacerlo.
+    Unsupported,
     Other(u64),
 }
 
@@ -94,6 +102,10 @@ impl Error {
             error::NO_INPUT => Error::NoInput,
             error::IO => Error::Io,
             error::TOO_BIG => Error::TooBig,
+            error::FULL => Error::Full,
+            error::EXISTS => Error::Exists,
+            error::NOT_EMPTY => Error::NotEmpty,
+            error::UNSUPPORTED => Error::Unsupported,
             other => Error::Other(other),
         }
     }
@@ -107,7 +119,11 @@ impl core::fmt::Display for Error {
             Error::NotFound => "no such file or directory",
             Error::NoInput => "no input",
             Error::Io => "input/output error",
-            Error::TooBig => "path too long",
+            Error::TooBig => "too big",
+            Error::Full => "no space left on device",
+            Error::Exists => "file exists",
+            Error::NotEmpty => "directory not empty",
+            Error::Unsupported => "not supported on this volume",
             Error::Other(_) => "unknown error",
         })
     }

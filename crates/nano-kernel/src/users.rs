@@ -171,12 +171,15 @@ pub(crate) enum Ask {
     /// Contraseña nueva de un usuario.
     New(String),
     Retype(String, String),
+    /// Conceder los permisos del paquete en esta ruta.
+    Install(String),
 }
 
 impl Ask {
     pub(crate) fn prompt(&self) -> &'static str {
         match self {
             Ask::Login => "login: ",
+            Ask::Install(_) => tr!("Allow? [y/N] ", "¿Permitir? [s/N] "),
             Ask::New(_) => tr!("New password: ", "Contraseña nueva: "),
             Ask::Retype(..) => tr!("Retype new password: ", "Repite la contraseña: "),
             Ask::LoginPassword(_) | Ask::Su(_) => tr!("Password: ", "Contraseña: "),
@@ -185,7 +188,7 @@ impl Ask {
 
     /// Las contraseñas no se ven.
     pub(crate) fn hidden(&self) -> bool {
-        !matches!(self, Ask::Login)
+        !matches!(self, Ask::Login | Ask::Install(_))
     }
 
     /// Lo contestado; devuelve la pregunta siguiente.
@@ -236,6 +239,17 @@ impl Ask {
                 None
             }
             Ask::New(name) => Some(Ask::Retype(name, text.into())),
+            Ask::Install(source) => {
+                // Cualquier otra respuesta es que no.
+                let yes = tr!("y", "s");
+                if text.trim().eq_ignore_ascii_case(yes) {
+                    let order = alloc::format!("install -y {source}");
+                    crate::manager::command(files, &order, out);
+                } else {
+                    crate::manager::not_installed(out);
+                }
+                None
+            }
             Ask::Retype(name, first) => {
                 if first != text {
                     let _ = writeln!(
