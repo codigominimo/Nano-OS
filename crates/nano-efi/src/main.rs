@@ -34,8 +34,6 @@ mod boot {
         0x21, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72,
         0x3B,
     ];
-    /// Un volumen de arranque nuestro no mide más.
-    const MAX_VOLUME: u64 = 4 << 20;
     const ANY_ADDRESS: u32 = 0;
     const BY_ADDRESS: u32 = 2;
     const LOADER_DATA: u32 = 2;
@@ -134,16 +132,32 @@ mod boot {
             let media = read(block + 8);
             let id = read(media) as u32;
             let size = read(media + 8) >> 32;
-            let bytes = read(media + 24).checked_add(1)?.checked_mul(size)?;
-            if bytes == 0 || bytes > MAX_VOLUME {
+            let device_bytes = read(media + 24).checked_add(1)?.checked_mul(size)?;
+            if device_bytes == 0 || size == 0 || size > 4096 {
                 return None;
             }
+            let load: ReadBlocks = core::mem::transmute(read(block + 24));
+            // El volumen dice cuánto ocupa; la partición puede ser mayor.
+            let mut first = 0;
+            if allocate(ANY_ADDRESS, LOADER_DATA, 1, &mut first) != 0
+                || load(block, id, 0, size as usize, first as *mut u8) != 0
+            {
+                return None;
+            }
+            let boot = core::slice::from_raw_parts(first as *const u8, 512);
+            let sectors = match u16::from_le_bytes([boot[19], boot[20]]) {
+                0 => u32::from_le_bytes([boot[32], boot[33], boot[34], boot[35]]).into(),
+                short => u64::from(short),
+            };
+            if boot[510..] != [0x55, 0xAA] || sectors == 0 {
+                return None;
+            }
+            let bytes = (sectors * 512).next_multiple_of(size).min(device_bytes);
             let mut at = 0;
             let pages = bytes.div_ceil(4096) as usize;
             if allocate(ANY_ADDRESS, LOADER_DATA, pages, &mut at) != 0 {
                 return None;
             }
-            let load: ReadBlocks = core::mem::transmute(read(block + 24));
             (load(block, id, 0, bytes as usize, at as *mut u8) == 0).then_some((at, bytes))
         }
     }

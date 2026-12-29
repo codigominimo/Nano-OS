@@ -113,6 +113,68 @@ pub fn open(disk: &mut dyn Disk, start: u64) -> Option<Volume> {
     })
 }
 
+/// Formatea como FAT32 vacío los `sectors` sectores que empiezan en `start`.
+pub fn create(disk: &mut dyn Disk, start: u64, sectors: u32) -> Result<(), DiskError> {
+    const RESERVED: u32 = 32;
+    // Sectores por grupo según el tamaño, como hacen los formateadores.
+    let per_cluster: u32 = match sectors {
+        0..532_480 => 1,
+        532_480..16_777_216 => 8,
+        16_777_216..33_554_432 => 16,
+        33_554_432..67_108_864 => 32,
+        _ => 64,
+    };
+    // Cada sector de FAT describe 128 grupos; hay dos copias.
+    let fat = (sectors - RESERVED).div_ceil(128 * per_cluster + 2);
+    let mut boot = [0; SECTOR];
+    let mut put = |at: usize, bytes: &[u8]| boot[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, &[0xEB, 0x58, 0x90]);
+    put(3, b"NANO    ");
+    put(11, &512_u16.to_le_bytes());
+    put(13, &[per_cluster as u8]);
+    put(14, &(RESERVED as u16).to_le_bytes());
+    put(16, &[2]);
+    put(21, &[0xF8]);
+    put(28, &u32::try_from(start).unwrap_or(0).to_le_bytes());
+    put(32, &sectors.to_le_bytes());
+    put(36, &fat.to_le_bytes());
+    // Raíz en el grupo 2, información en el sector 1 y copia en el 6.
+    put(44, &2_u32.to_le_bytes());
+    put(48, &1_u16.to_le_bytes());
+    put(50, &6_u16.to_le_bytes());
+    put(64, &[0x80, 0, 0x29]);
+    put(67, b"NANO");
+    put(71, b"NANO DATA  ");
+    put(82, b"FAT32   ");
+    put(510, &[0x55, 0xAA]);
+    let mut info = [0; SECTOR];
+    info[..4].copy_from_slice(b"RRaA");
+    info[484..488].copy_from_slice(b"rrAa");
+    // Espacio libre desconocido.
+    info[488..496].fill(0xFF);
+    info[510..].copy_from_slice(&[0x55, 0xAA]);
+    // Reservados, las dos FAT y la raíz, a cero.
+    let used = u64::from(RESERVED + 2 * fat + per_cluster);
+    let zeros = [0; 8 * SECTOR];
+    for at in (0..used).step_by(8) {
+        let length = (used - at).min(8) as usize * SECTOR;
+        disk.write(start + at, &zeros[..length])?;
+    }
+    for copy in [0, 6] {
+        disk.write(start + copy, &boot)?;
+        disk.write(start + copy + 1, &info)?;
+    }
+    let mut first = [0; SECTOR];
+    for (entry, value) in [0x0FFF_FFF8_u32, 0x0FFF_FFFF, 0x0FFF_FFFF]
+        .iter()
+        .enumerate()
+    {
+        first[entry * 4..][..4].copy_from_slice(&value.to_le_bytes());
+    }
+    disk.write(start + u64::from(RESERVED), &first)?;
+    disk.write(start + u64::from(RESERVED + fat), &first)
+}
+
 /// Los volúmenes FAT32 del disco.
 #[cfg(test)]
 fn volumes(disk: &mut dyn Disk) -> Vec<Volume> {
@@ -460,30 +522,61 @@ impl Volume {
         path: &[u8],
         limit: usize,
     ) -> Result<(Vec<u8>, u32), Error> {
+        self.read_from(disk, path, 0, limit)
+    }
+
+    /// Hasta `limit` bytes desde `offset`, y el tamaño del archivo. Del disco
+    /// solo salen los grupos que hacen falta.
+    pub fn read_from(
+        &self,
+        disk: &mut dyn Disk,
+        path: &[u8],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<u8>, u32), Error> {
         let (directory, name) = self.parent(disk, path)?;
         let (entry, ..) = self.find(disk, directory, name)?.ok_or(Error::NotFound)?;
         if entry.directory {
             return Err(Error::IsDirectory);
         }
-        let wanted = limit.min(entry.size as usize);
+        let size = u64::from(entry.size);
+        let offset = offset.min(size);
+        let wanted = limit.min((size - offset) as usize);
+        let step = self.cluster_bytes();
+        let skip = (offset % step as u64) as usize;
         let mut data = Vec::new();
         // Sin tope fijo: lo que quepa en memoria.
-        data.try_reserve_exact(wanted.next_multiple_of(self.cluster_bytes()))
+        data.try_reserve_exact((skip + wanted).next_multiple_of(step))
             .map_err(|_| Error::Full)?;
-        if wanted > 0 {
-            for cluster in self.chain(disk, entry.cluster)? {
-                let mut part = vec![0; self.cluster_bytes()];
-                disk.read(self.sector_of(cluster)?, &mut part)?;
-                data.extend_from_slice(&part);
-                if data.len() >= wanted {
-                    break;
-                }
+        let mut cluster = entry.cluster;
+        // El último sector leído de la FAT, que describe 128 grupos.
+        let mut table = None;
+        let mut before = offset / step as u64;
+        let mut walked = 0;
+        while wanted > 0 && data.len() < skip + wanted {
+            // Fin antes de tiempo, o más largo que el volumen: un ciclo.
+            if cluster >= END || cluster == 0 || walked >= self.clusters {
+                return Err(Error::Corrupt);
             }
+            let sector = self.sector_of(cluster)?;
+            if before > 0 {
+                before -= 1;
+            } else {
+                let start = data.len();
+                data.resize(start + step, 0);
+                disk.read(sector, &mut data[start..])?;
+            }
+            let at = self.fat + u64::from(cluster / 128);
+            let links = match table {
+                Some((held, links)) if held == at => links,
+                _ => read_sector(disk, at)?,
+            };
+            table = Some((at, links));
+            cluster = long(&links, (cluster % 128) as usize * 4) & 0x0FFF_FFFF;
+            walked += 1;
         }
-        if data.len() < wanted {
-            return Err(Error::Corrupt);
-        }
-        data.truncate(wanted);
+        data.truncate(skip + wanted);
+        data.drain(..skip.min(data.len()));
         Ok((data, entry.size))
     }
 
@@ -684,6 +777,21 @@ pub(crate) mod tests {
             image[510..512].copy_from_slice(&[0x55, 0xAA]);
         }
         Ram(image)
+    }
+
+    #[test]
+    fn reads_from_the_middle_of_a_file() {
+        let mut disk = format(0);
+        let v = volumes(&mut disk)[0];
+        let big: Vec<u8> = (0..60_000).map(|i| i as u8).collect();
+        v.write(&mut disk, b"big.bin", &big).unwrap();
+        // Trozos desde cualquier posición, también más allá del final.
+        for at in [0, 1, 511, 512, 4097, 33_000, 59_999, 60_000, 70_000] {
+            let from = at.min(big.len());
+            let want = &big[from..(from + 5000).min(big.len())];
+            let (got, _) = v.read_from(&mut disk, b"big.bin", at as u64, 5000).unwrap();
+            assert_eq!(got, want, "desde {at}");
+        }
     }
 
     #[test]

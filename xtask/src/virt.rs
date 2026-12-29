@@ -649,7 +649,33 @@ pub fn console(name: &str) -> Result<(), String> {
         ]
         .concat();
         uefi_run(machine, &target, &extra, typed)
-    })
+    })?;
+
+    // En un disco con sitio, lo instalado guarda archivos sin otro disco.
+    let big = root().join(format!("build/console-data-{name}.img"));
+    // Relleno de antemano: si no, Windows lo rellena al escribir al final, y el
+    // controlador de disco se cansa de esperar.
+    std::fs::File::create(&big)
+        .and_then(|mut f| {
+            std::io::copy(
+                &mut std::io::Read::take(std::io::repeat(0), 512 << 20),
+                &mut f,
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let drive = format!("file={},format=raw,if=none,id=d0", big.display());
+    let installed = ["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"];
+    let blank = [&installed[..], &network].concat();
+    let run = uefi_run(machine, &source, &blank, &steps)?;
+    expect(&run, QEMU_SUCCESS, &["NANO install=ok"]).map_err(|e| format!("{name} datos: {e}"))?;
+    let wanted = [("echo kept > /0/note", "nano> "), ("cat /0/note", "\nkept")];
+    for (order, wanted) in wanted {
+        let typed = [("nano> ", order), ("nano> ", "exit")];
+        let run = uefi_run(machine, &big, &network, &typed)?;
+        expect(&run, QEMU_SUCCESS, &[wanted]).map_err(|e| format!("{name} {order}: {e}"))?;
+    }
+    println!("ok {name}::keeps-files-on-the-installed-disk");
+    Ok(())
 }
 
 /// Arranca desde el firmware UEFI de QEMU, sin `-kernel`.

@@ -648,6 +648,17 @@ impl Volume {
 
     /// Los primeros `limit` bytes del archivo y su tamaño.
     pub fn read(&self, disk: &mut dyn Disk, path: &[u8], limit: usize) -> Result<(Vec<u8>, u64)> {
+        self.read_from(disk, path, 0, limit)
+    }
+
+    /// Hasta `limit` bytes desde `offset`, y el tamaño del archivo.
+    pub fn read_from(
+        &self,
+        disk: &mut dyn Disk,
+        path: &[u8],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<u8>, u64)> {
         let inode = self.lookup(disk, path)?;
         if inode.directory() {
             return Err(Error::IsDirectory);
@@ -655,17 +666,28 @@ impl Volume {
         if !inode.regular() || inode.flags() & (ENCRYPTED | INLINE) != 0 {
             return Err(Error::NotFound);
         }
-        let wanted = (limit as u64).min(inode.size()) as usize;
-        let mut data = vec![0; wanted];
-        let blocks = wanted.div_ceil(self.block) as u64;
+        let offset = offset.min(inode.size());
+        let wanted = (limit as u64).min(inode.size() - offset) as usize;
+        // Se lee desde el bloque que contiene `offset`.
+        let first = offset / self.block as u64;
+        let skip = (offset % self.block as u64) as usize;
+        let length = skip + wanted;
+        let mut data = Vec::new();
+        data.try_reserve_exact(length).map_err(|_| Error::Full)?;
+        data.resize(length, 0);
+        let blocks = first + length.div_ceil(self.block) as u64;
         for (logical, physical) in self.map(disk, &inode, blocks)?.data {
-            let at = logical as usize * self.block;
-            if physical != 0 && at < wanted {
+            let Some(at) = logical.checked_sub(first) else {
+                continue;
+            };
+            let at = at as usize * self.block;
+            if physical != 0 && at < length {
                 let block = self.read_block(disk, physical)?;
-                let length = self.block.min(wanted - at);
-                data[at..at + length].copy_from_slice(&block[..length]);
+                let part = self.block.min(length - at);
+                data[at..at + part].copy_from_slice(&block[..part]);
             }
         }
+        data.drain(..skip.min(data.len()));
         Ok((data, inode.size()))
     }
 
@@ -1187,6 +1209,13 @@ mod tests {
         assert_eq!(seed, b"seed\n");
         let big: Vec<u8> = (0..60_000).map(|i| i as u8).collect();
         v.write(&mut disk, b"big.bin", &big).unwrap();
+        // Trozos desde cualquier posición, también más allá del final.
+        for at in [0, 1, 511, 512, 4097, 33_000, 59_999, 60_000, 70_000] {
+            let from = at.min(big.len());
+            let want = &big[from..(from + 5000).min(big.len())];
+            let (got, _) = v.read_from(&mut disk, b"big.bin", at as u64, 5000).unwrap();
+            assert_eq!(got, want, "desde {at}");
+        }
         v.write(&mut disk, b"new.txt", b"first\n").unwrap();
         v.write(&mut disk, b"new.txt", b"written by nano\n")
             .unwrap();

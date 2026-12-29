@@ -190,6 +190,7 @@ pub fn run(
             ("explorer.nano", &apps::package("explorer", None)?.1),
             ("note.txt", b"hello"),
             ("notes.nano", &apps::package("notes", None)?.1),
+            ("deep.nano", &apps::package("deep", None)?.1),
         ],
     )?;
     let talk = |typed: &[(&str, &str)], wanted: &[&str]| check(name, &boot, &disk, typed, wanted);
@@ -246,6 +247,11 @@ pub fn run(
         ],
     )?;
     println!("ok {name}::app-writes-files");
+    session(
+        &["nano install /0/deep.nano", "nano run nano.deep"],
+        &["data pages=512 stack levels=64", "nano.deep: exit code 0"],
+    )?;
+    println!("ok {name}::app-uses-more-than-a-megabyte");
     session(
         &[
             "nano install /0/bad.nano",

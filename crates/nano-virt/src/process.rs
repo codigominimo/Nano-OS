@@ -11,7 +11,8 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering;
 use nano_abi::input::pack;
 use nano_abi::{
-    MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES, USER_BASE, USER_END, call, error,
+    MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES, STACK_ROOM, USER_BASE, USER_END,
+    call, error,
 };
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
@@ -192,6 +193,8 @@ enum Next {
 
 struct Runtime<'a, 'b> {
     frames: &'a mut FrameAllocator<'b>,
+    /// Memoria que las pilas no pueden tocar.
+    spare: u64,
     processes: Vec<Process>,
     scheduler: Scheduler,
     net: Option<Service>,
@@ -589,10 +592,41 @@ impl Runtime<'_, '_> {
                     self.kill(pid, format_args!("reason=budget"));
                 }
             }
+            Trap::Fault { address, .. } if self.grow_stack(pid, address) => {}
             Trap::Fault { address, cause } => {
                 self.kill(pid, format_args!("cause={cause:#x} address={address:#x}"))
             }
         }
+    }
+
+    /// Amplía la pila de `pid` hasta `address`, mientras quede memoria para el
+    /// resto. La instrucción que falló se repite.
+    fn grow_stack(&mut self, pid: usize, address: u64) -> bool {
+        if !(USER_END - STACK_ROOM..USER_END).contains(&address) {
+            return false;
+        }
+        let process = &mut self.processes[pid - 1];
+        let mut memory = Owned {
+            frames: &mut *self.frames,
+            owned: &mut process.frames,
+        };
+        let page = address - address % PAGE_SIZE;
+        if memory.frames.free_bytes() <= self.spare
+            || paging39::lookup_user(&mut memory, arch::PAGING, process.root, page).is_some()
+        {
+            return false;
+        }
+        memory.frame().is_some_and(|frame| {
+            paging39::map_user(
+                &mut memory,
+                arch::PAGING,
+                process.root,
+                page,
+                frame,
+                Kind::Data,
+            )
+            .is_ok()
+        })
     }
 
     fn kill(&mut self, pid: usize, reason: core::fmt::Arguments) {
@@ -667,7 +701,6 @@ impl Runtime<'_, '_> {
             status: None,
             reads_files: launch.reads_files,
             writes_files: launch.writes_files,
-            cache: None,
             input: Input::default(),
         });
         true
@@ -730,7 +763,9 @@ pub fn run(
     frequency: u64,
     disks: Vec<Box<dyn Disk>>,
 ) {
+    let spare = frames.free_bytes() / 16;
     let mut runtime = Runtime {
+        spare,
         frames,
         processes: Vec::new(),
         scheduler: Scheduler::default(),

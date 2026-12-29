@@ -186,6 +186,8 @@ nano run
 - **`calculator`** (`nano.calculator`): `nano run nano.calculator 6 x 7`. Lee los
   argumentos, comprueba desbordamientos y división por cero; código 2 si la
   entrada no vale y 1 si no se puede calcular.
+- **`deep`** (`nano.deep`): usa 2 MiB de datos y 1 MiB de pila; comprueba que no hay topes
+  fijos por programa.
 - **`notes`** (`nano.notes`): `nano run nano.notes /0/notas/lista comprar pan` añade
   una línea (creando la carpeta) y enseña el archivo; `-d <ruta>` la borra.
 - **`explorer`** (`nano.explorer`): `nano run nano.explorer /0` lista una

@@ -11,6 +11,8 @@ pub use nano_pkg::exec::{MAX_IMAGE, Reject, check};
 
 /// Lo que admite cada `WRITE`.
 pub const WRITE_BYTES: usize = 256;
+/// Lo más que se copia en una llamada de lectura.
+const TRANSFER: usize = 1 << 20;
 
 /// Una aplicación comprobada y lista para cargar.
 pub struct Launch {
@@ -205,7 +207,6 @@ pub fn transfer(
         if protected(&files.full(path)) {
             return error::DENIED;
         }
-        job.cache = None;
         let done = |result: Result<(), Failure>| result.map_or_else(failed, |()| 0);
         match number {
             call::MKDIR => return done(files.mkdir(path)),
@@ -240,22 +241,14 @@ pub fn transfer(
         }
         return done(files.save(path, &data));
     }
-    // Se lee del disco al empezar; los trozos siguientes salen de esta copia.
-    let cached = offset != 0 && job.cache.as_ref().is_some_and(|c| c.0 == path);
-    if !cached {
-        match files.whole(path) {
-            Ok(data) => job.cache = Some((path.into(), data)),
-            Err(failure) => return failed(failure),
-        }
-    }
-    let data = job
-        .cache
-        .as_ref()
-        .map(|c| c.1.as_slice())
-        .unwrap_or_default();
-    let start = usize::try_from(offset).map_or(data.len(), |o| o.min(data.len()));
-    let count = (data.len() - start).min(usize::try_from(length).unwrap_or(usize::MAX));
-    let mut chunk = data.iter().skip(start).take(count).copied().collect();
+    // Del disco sale solo el trozo pedido; si es muy grande, por partes: la
+    // aplicación sigue desde donde quedó.
+    let wanted = usize::try_from(length).unwrap_or(usize::MAX).min(TRANSFER);
+    let mut chunk = match files.part(path, offset, wanted) {
+        Ok(chunk) => chunk,
+        Err(failure) => return failed(failure),
+    };
+    let count = chunk.len();
     match copy(address, &mut chunk, true) {
         true => count as u64,
         false => error::BAD_ADDRESS,
@@ -280,8 +273,6 @@ pub struct Job {
     pub status: Option<Exit>,
     pub reads_files: bool,
     pub writes_files: bool,
-    /// El último archivo leído: ruta y contenido.
-    pub cache: Option<(String, Vec<u8>)>,
     pub input: Input,
 }
 
@@ -482,7 +473,6 @@ pub(crate) mod tests {
             status: None,
             reads_files: true,
             writes_files: false,
-            cache: None,
             input: Input::default(),
         };
         // La «memoria del proceso»: las direcciones son posiciones en ella.
@@ -554,7 +544,6 @@ pub(crate) mod tests {
             status: Some(Exit::Code(3)),
             reads_files: false,
             writes_files: false,
-            cache: None,
             input: Input::default(),
         };
         let mut out = String::new();

@@ -18,6 +18,16 @@ const ESP_TYPE: [u8; 16] = [
 ];
 /// Tipo propio de las particiones de sistema: el firmware no las arranca solo.
 const SYSTEM_TYPE: [u8; 16] = *b"NanoOS-system-01";
+/// «Datos básicos», para que otros sistemas también la monten.
+const DATA_TYPE: [u8; 16] = [
+    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+];
+const DATA_GUID: [u8; 16] = *b"NanoOS-data-0001";
+/// Con menos no hay partición de datos: FAT32 pide unos 34 MiB.
+const DATA_MIN: u64 = 34 * 2048;
+/// Con datos detrás, que ya no le dejan crecer, a cada sistema le toca al
+/// menos esta fracción del disco.
+const SYSTEM_SHARE: u64 = 64;
 /// La partición del cargador mide 1 MiB.
 const LOADER_SECTORS: u64 = 2048;
 /// Primer sector del sistema A.
@@ -152,17 +162,41 @@ pub fn check(disk: &mut dyn Disk, bytes: usize) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Crea la tabla de particiones y copia `volume` (FAT) en la partición EFI.
+/// El hueco de cada uno de `count` sistemas de `sectors` a partir de `first`, y
+/// si detrás cabe una partición de datos.
+fn room(total: u64, first: u64, count: u64, sectors: u64) -> (u64, bool) {
+    let wide = (2 * sectors).max(total / SYSTEM_SHARE);
+    if first + count * wide + DATA_MIN + GUARD <= total {
+        (wide, true)
+    } else {
+        ((2 * sectors).min((total - first - GUARD) / count), false)
+    }
+}
+
+/// Formatea como FAT32 lo que queda desde `after`.
+fn data_partition(disk: &mut dyn Disk, after: u64) -> Result<Partition, InstallError> {
+    let start = after.next_multiple_of(2048);
+    let sectors = u32::try_from(disk.sectors() - GUARD - start).unwrap_or(u32::MAX);
+    crate::fat32::create(disk, start, sectors)?;
+    Ok((DATA_TYPE, DATA_GUID, start, u64::from(sectors)))
+}
+
+/// Crea la tabla de particiones y copia `volume` (FAT) en la partición EFI. El
+/// resto del disco, si basta, queda para datos.
 pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
     check(disk, volume.len())?;
     let total = disk.sectors();
     let sectors = volume.len().div_ceil(SECTOR) as u64;
     // La partición deja sitio para que una actualización pueda crecer.
-    let room = (2 * sectors).min(total - PARTITION_START - GUARD);
+    let (room, data) = room(total, PARTITION_START, 1, sectors);
 
     // Las tablas van al final: un corte antes deja el disco «vacío».
     write_checked(disk, PARTITION_START, volume)?;
-    write_tables(disk, &[(ESP_TYPE, PARTITION_GUID, PARTITION_START, room)])
+    let mut partitions = vec![(ESP_TYPE, PARTITION_GUID, PARTITION_START, room)];
+    if data {
+        partitions.push(data_partition(disk, PARTITION_START + room)?);
+    }
+    write_tables(disk, &partitions)
 }
 
 fn write_tables(disk: &mut dyn Disk, partitions: &[Partition]) -> Result<(), InstallError> {
@@ -193,7 +227,7 @@ pub fn install_slots(
         return Err(InstallError::TooSmall);
     }
     check(disk, (LOADER_SECTORS + 2 * sectors) as usize * SECTOR)?;
-    let room = (2 * sectors).min((total - SYSTEM_START - GUARD) / 2);
+    let (room, data) = room(total, SYSTEM_START, 2, sectors);
     // El segundo hueco queda sin sistema: que no arranque restos anteriores.
     write_checked(disk, SYSTEM_START + room, &[0; SECTOR])?;
     write_checked(disk, SYSTEM_START, system)?;
@@ -204,14 +238,15 @@ pub fn install_slots(
         tried: false,
     };
     write_state(disk, &first)?;
-    write_tables(
-        disk,
-        &[
-            (ESP_TYPE, PARTITION_GUID, PARTITION_START, LOADER_SECTORS),
-            (SYSTEM_TYPE, SYSTEM_A, SYSTEM_START, room),
-            (SYSTEM_TYPE, SYSTEM_B, SYSTEM_START + room, room),
-        ],
-    )
+    let mut partitions = vec![
+        (ESP_TYPE, PARTITION_GUID, PARTITION_START, LOADER_SECTORS),
+        (SYSTEM_TYPE, SYSTEM_A, SYSTEM_START, room),
+        (SYSTEM_TYPE, SYSTEM_B, SYSTEM_START + room, room),
+    ];
+    if data {
+        partitions.push(data_partition(disk, SYSTEM_START + 2 * room)?);
+    }
+    write_tables(disk, &partitions)
 }
 
 /// Sector de `STATE` en el disco.
@@ -287,10 +322,23 @@ impl Layout {
     }
 }
 
-/// Inicio y sectores del sistema fijo.
+/// Inicio y sectores que ocupa el volumen del sistema fijo, que pueden ser
+/// muchos menos que los de su partición.
 pub fn installed(disk: &mut dyn Disk) -> Result<(u64, u64), InstallError> {
     let layout = layout(disk)?;
-    Ok((layout.system(layout.active())?, layout.sectors))
+    let first = layout.system(layout.active())?;
+    let mut boot = [0; SECTOR];
+    disk.read(first, &mut boot)?;
+    let sectors = match u16::from_le_bytes([boot[19], boot[20]]) {
+        0 => u32::from_le_bytes([boot[32], boot[33], boot[34], boot[35]]).into(),
+        short => u64::from(short),
+    };
+    let used = if sectors == 0 {
+        layout.sectors
+    } else {
+        sectors.min(layout.sectors)
+    };
+    Ok((first, used))
 }
 
 fn fits(volume: &[u8], sectors: u64) -> Result<(), InstallError> {
@@ -479,6 +527,29 @@ mod tests {
         write_state(&mut disk, &boot_state::choose(state).1.unwrap()).unwrap();
         assert_eq!(confirm(&mut disk), Ok(true));
         assert_eq!(installed(&mut disk), Ok((4096 + 8, 8)));
+    }
+
+    #[test]
+    fn leaves_the_rest_for_data_when_it_fits() {
+        for loader in [false, true] {
+            let mut disk = Memory::new(120_000);
+            let mut volume = VOLUME;
+            volume[19..21].copy_from_slice(&4_u16.to_le_bytes());
+            match loader {
+                true => install_slots(&mut disk, &[5; SECTOR], &volume).unwrap(),
+                false => install(&mut disk, &volume).unwrap(),
+            }
+            // La última partición es un FAT32 que se monta y se escribe.
+            let start = *crate::files::partitions(&mut disk).last().unwrap();
+            let data = crate::fat32::open(&mut disk, start).unwrap();
+            data.write(&mut disk, b"note", b"kept").unwrap();
+            data.mkdir(&mut disk, b"N").unwrap();
+            // La partición crece con el disco; el volumen, no.
+            assert_eq!(installed(&mut disk).unwrap().1, 4);
+            // Actualizar el sistema no la toca.
+            rewrite(&mut disk, &[9; SECTOR]).unwrap();
+            assert_eq!(data.read(&mut disk, b"note", 16).unwrap().0, b"kept");
+        }
     }
 
     #[test]

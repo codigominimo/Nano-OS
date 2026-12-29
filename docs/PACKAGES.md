@@ -110,6 +110,5 @@ Until then, installing a local file trusts whoever copied it.
 ## Not yet
 
 - Signatures, remote catalog and dependencies between applications.
-- A data partition on installed systems: today apps live on a separate FAT32 disk or USB drive.
 - Creating folders on ext4, exFAT and NTFS, so `nano install` needs a FAT32 volume.
 - Applications read, write and delete files, but cannot read the resources of their package.

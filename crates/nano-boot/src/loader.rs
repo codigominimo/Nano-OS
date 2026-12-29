@@ -25,8 +25,6 @@ use nano_kernel::{pci, pe};
 /// Zona de los controladores, lejos de la identidad y de los procesos. Todos
 /// se cargan antes del primer proceso, así que sus tablas la comparten.
 const BASE: u64 = 0x2000_0000_0000;
-/// Ninguna imagen de controlador mide más.
-const MAX_IMAGE: u64 = 1 << 20;
 
 pub struct Loader {
     next: u64,
@@ -182,7 +180,7 @@ impl Loader {
     fn place(&mut self, platform: &mut Platform, file: &[u8]) -> Result<Entry, &'static str> {
         let image = pe::parse(file).ok_or("not a PE image")?;
         let size = image.size().next_multiple_of(PAGE_SIZE);
-        if size == 0 || size > MAX_IMAGE || image.entry >= size {
+        if size == 0 || image.entry >= size {
             return Err("invalid image size");
         }
         let pages = (size / PAGE_SIZE) as usize;
