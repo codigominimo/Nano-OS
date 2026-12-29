@@ -139,3 +139,7 @@ In `sdk/examples`; run `nano package` and `nano run` inside each.
   overflow and division by zero.
 - `explorer` (`nano.explorer`): `nano run nano.explorer /0` lists a folder;
   without arguments it takes `ls`, `cd`, `info`, `pwd` and `exit`.
+
+## Isolation
+
+Each application is a user-mode process with its own address space and can only make the allowed calls. Missing: package signatures, disk limits and ASLR. See [applications](APPS.md).

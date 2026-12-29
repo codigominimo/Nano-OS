@@ -2,6 +2,8 @@
 
 **English** · [Castellano](PHASE-8.es.md)
 
+> Report written when the phase closed. For the current state see the [roadmap](../ROADMAP.md) and [hardware](../HARDWARE.md).
+
 ## Delivered
 
 - Linear framebuffer left by the firmware (GOP), mapped only in the process that asks for it.

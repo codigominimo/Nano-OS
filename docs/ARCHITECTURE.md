@@ -61,6 +61,10 @@ Inference happens in a user process with `nano-ai`, a portable crate tested on t
 
 The [console](CONSOLE.md) is part of `nano-kernel`, so it is the same on every platform, which only supplies keys, screen, clock and network card. Users and file permissions are kernel logic too: they are kept in `/N/etc` rather than in the file system, so they behave alike on FAT32, exFAT, ext and NTFS, and only Nano OS honours them.
 
+## Drivers, interrupts and DMA
+
+Disk drivers and some network ones are signed binaries loaded at boot that talk to the kernel through a versioned interface (`nano-driver`); they run fully privileged. They wait on interrupts where they can and poll otherwise. With an IOMMU, each loadable driver reaches by DMA only the memory it asked for (see [Nano Hardware](HARDWARE.md)).
+
 ## Contracts
 
 System calls, IPC, devices and modules carry their own version and `repr(C)` types or serialized formats. The Rust ABI is not exposed. `BootInfo` is internal (compiled together) and is versioned all the same.

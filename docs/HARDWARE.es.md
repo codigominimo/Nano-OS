@@ -2,7 +2,7 @@
 
 [English](HARDWARE.md)
 
-Inventario de lo que hay, matriz de viabilidad y plan para un subsistema de controladores propio. Los apartados de arquitectura y etapas son **diseño, no código**.
+Inventario de lo que hay, matriz de viabilidad y plan del subsistema de controladores. La arquitectura del apartado 3 es el objetivo y no está toda hecha; el estado de cada etapa está en el apartado 4.
 
 Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las pruebas y documentos del repositorio; **sin ejecutar** = el código existe y nunca ha corrido contra ese hardware; **físico** = comprobado en una máquina real.
 
@@ -12,9 +12,9 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 
 | Pieza | Hay | Falta |
 |---|---|---|
-| PCI | enumeración con puentes; asignación de BAR en ARM64/RISC-V | espacio extendido de PCIe (solo 256 bytes), capacidades, MSI/MSI-X |
+| PCI | enumeración con puentes; asignación de BAR en ARM64/RISC-V; MSI y MSI-X | espacio extendido de PCIe (solo 256 bytes) |
 | USB | xHCI, UHCI, OHCI, EHCI, concentradores | conexión en caliente; solo x86-64 |
-| ACPI | tablas e inventario de dispositivos I2C y SPI | intérprete AML, energía por dispositivo |
+| ACPI | tablas, inventario de I2C y SPI, base de los controladores I2C que rellena el firmware (no validado) | intérprete AML, energía por dispositivo |
 | Árbol de dispositivos | RAM, reservas, PCI, teclado de matriz | enumeración general |
 | I2C, SPI, GPIO | DesignWare I2C y SPI de Intel LPSS, matriz sobre PL061 | un bus común |
 | SDIO | nada | todo |
@@ -22,7 +22,7 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 | DMA | cada controlador pide marcos y da direcciones físicas; con IOMMU (VT-d, SMMUv3, RISC-V), un controlador cargable solo alcanza los suyos | los integrados en el kernel ven toda la RAM; AMD-Vi; sin probar en hardware real |
 | Recursos | `map_mmio` mapea lo que se le pida | reparto y detección de conflictos |
 | Controladores cargables | PE o ELF firmados, ABI 6 | dan disco, red y watchdog; registran parada e interrupción; corren con todo el privilegio |
-| Manifiestos | nombre, versión, tipo, arquitecturas, ABI, dependencias, `hardware` o `class` | fabricante, firmware, capacidades, limitaciones, estado de las pruebas |
+| Manifiestos | nombre, versión, tipo, arquitecturas, ABI, dependencias, `hardware` o `class`, identificadores, fabricante, capacidades, limitaciones y estado de las pruebas | ningún controlador declara firmware |
 | Repositorio e instalador | catálogo firmado, descarga según lo detectado, HTTPS | firmware como paquete |
 
 ### Controladores existentes
@@ -40,7 +40,7 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 | pcnet, red USB (CDC-ECM, RNDIS) | en el kernel | QEMU | no (la red USB, sin ejecutar) | no (la red USB, sin ejecutar) |
 | PS/2, USB HID, punteros HID | en el kernel | QEMU; teclado USB físico en un portátil | QEMU (solo teclado USB) | QEMU (solo teclado USB) |
 | UHCI, OHCI, EHCI, SPI de Apple, Bluetooth clásico | en el kernel | sin ejecutar | no | no |
-| I2C-HID | en el kernel | solo contra un controlador simulado | no | no |
+| I2C-HID | en el kernel | **no validado**: solo controlador simulado | no | no |
 | Matriz por GPIO | en el kernel | no | sin ejecutar | sin ejecutar |
 | Framebuffer GOP | firmware | QEMU y físico | no | no |
 
@@ -121,6 +121,8 @@ Etapa 4: la interfaz de controladores 6 añade `wait`, que duerme hasta la sigui
 
 Etapa 5: con IOMMU (VT-d en x86-64, SMMUv3 en ARM64, la de RISC-V), cada controlador cargable solo alcanza por DMA los marcos que él mismo pide; el primer marco le quita todo lo demás. Los integrados en el kernel y los dispositivos sin controlador siguen viendo toda la RAM, y no hay reasignación de interrupciones. Probado en QEMU con `cargo xtask disks`: cada disco cargable se repite confinado, sin accesos rechazados (virtio-scsi solo en ARM64 y RISC-V, y sin `iommu_platform`, así que no pasa por la IOMMU). QEMU 11.1 exige en RISC-V el bit U en las entradas intermedias de la tabla, que la especificación reserva: se pone, y en hardware estricto podría fallar. La SMMU y la IOMMU de RISC-V solo cubren el bus 0. No hay AMD-Vi ni se ha probado en hardware real.
 
+Etapa 6, **escrita y no validada** (ningún equipo la ha ejecutado): si la base de un controlador I2C la rellena el firmware en `_CRS`, se sigue esa copia sin ejecutar AML (la forma del firmware de referencia de Intel); el táctil y el teclado I2C-HID hacen el reinicio que pide la norma y prueban más registros de descriptor; los acelerómetros Kionix dan una lectura al arrancar (`NANO i2c.acceleration`); y si ningún bus o dispositivo responde, el arranque lo dice. Probado solo contra un controlador simulado. Quedan fuera: un intérprete AML completo (interrupciones, energía por dispositivo y otras formas de calcular la base), la batería AXP288 (comparte bus con el procesador y equivocarse puede colgar el equipo), el sonido con Intel SST (firmware firmado del fabricante) y SDIO (nada lo usa hasta que haya Wi-Fi sobre ese bus).
+
 ## 5. Para probar en hardware real
 
 Lo que se elija a partir de la etapa 6 depende del equipo. Desde Linux, en el portátil de pruebas:
@@ -130,3 +132,6 @@ lspci -nn
 lsusb
 ls /sys/bus/sdio/devices /sys/bus/i2c/devices /sys/bus/acpi/devices
 ```
+
+
+lspci -nn

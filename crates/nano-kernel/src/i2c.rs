@@ -108,6 +108,24 @@ enum Kind {
     Pointer(Tablet),
 }
 
+/// Enciende un acelerómetro Kionix (KXCJ9, KXTJ2) a ±2 g y 12 bits. La primera
+/// muestra tarda unos 20 ms.
+pub fn accelerometer_start(r: &mut impl Registers, address: u16) -> bool {
+    // CTRL_REG1: parado para configurar; luego en marcha y alta resolución.
+    transfer(r, address, &[0x1B, 0x00], &mut []) && transfer(r, address, &[0x1B, 0xC0], &mut [])
+}
+
+/// La aceleración en los tres ejes; 1 g son 1024.
+pub fn acceleration(r: &mut impl Registers, address: u16) -> Option<[i16; 3]> {
+    let mut data = [0_u8; 6];
+    if !transfer(r, address, &[0x06], &mut data) {
+        return None;
+    }
+    Some(core::array::from_fn(|axis| {
+        i16::from_le_bytes([data[axis * 2], data[axis * 2 + 1]]) >> 4
+    }))
+}
+
 /// Un teclado o puntero HID sobre I2C ya preparado.
 pub struct Device {
     pub address: u16,
@@ -133,9 +151,12 @@ impl Device {
     /// método de ACPI que no se ejecuta: se prueban los habituales y se valida.
     pub fn open(r: &mut impl Registers, address: u16) -> Option<Self> {
         let mut head = [0_u8; 30];
-        let found = [0x0001_u16, 0x0020].into_iter().any(|register| {
-            transfer(r, address, &register.to_le_bytes(), &mut head) && head[..4] == [30, 0, 0, 1]
-        });
+        let found = [0x0001_u16, 0x0020, 0x0000, 0x0030, 0x0021]
+            .into_iter()
+            .any(|register| {
+                transfer(r, address, &register.to_le_bytes(), &mut head)
+                    && head[..4] == [30, 0, 0, 1]
+            });
         if !found {
             return None;
         }
@@ -149,6 +170,17 @@ impl Device {
         // Encender (SET_POWER) y dejar el modo de informes por defecto.
         if !transfer(r, address, &[low, high, 0, 0x08], &mut []) {
             return None;
+        }
+        // RESET, que la norma exige al arrancar. Termina cuando el registro de
+        // entrada da longitud cero; si no llega, se sigue igualmente.
+        if !transfer(r, address, &[low, high, 0, 0x01], &mut []) {
+            return None;
+        }
+        let mut answer = [0xFF_u8; 2];
+        for _ in 0..100 {
+            if transfer(r, address, &input.to_le_bytes(), &mut answer) && answer == [0, 0] {
+                break;
+            }
         }
         let mut descriptor = alloc::vec![0; usize::from(size)];
         if !transfer(r, address, &report.to_le_bytes(), &mut descriptor) {
@@ -221,6 +253,8 @@ mod tests {
                     head
                 }
                 2 => REPORT.to_vec(),
+                // Eje Y a 1 g.
+                6 => alloc::vec![0, 0, 0, 0x40, 0, 0],
                 // Longitud y la tecla «a».
                 3 => alloc::vec![8, 0, 4, 0, 0, 0, 0, 0],
                 _ => Vec::new(),
@@ -257,7 +291,8 @@ mod tests {
                     if value & READ == 0 {
                         self.written.push(value as u8);
                     } else if value & RESTART != 0 {
-                        self.register = u16::from_le_bytes([self.written[0], self.written[1]]);
+                        let high = self.written.get(1).copied().unwrap_or(0);
+                        self.register = u16::from_le_bytes([self.written[0], high]);
                         self.answer = self.content().into();
                         self.answer.resize(4096, 0);
                     }
@@ -268,6 +303,15 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn accelerometer_axes() {
+        let mut fake = Fake::default();
+        assert!(start(&mut fake));
+        assert!(accelerometer_start(&mut fake, 0x2C));
+        assert_eq!(acceleration(&mut fake, 0x2C), Some([0, 1024, 0]));
+        assert_eq!(acceleration(&mut fake, 0x15), None);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 **English** · [Castellano](PHASE-7.es.md)
 
+> Report written when the phase closed. For the current state see the [roadmap](../ROADMAP.md) and [hardware](../HARDWARE.md).
+
 ## Delivered
 
 - `virtio-net` driver as a module (only if there is a card); the virtio transport accepts several queues.

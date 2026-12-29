@@ -2,6 +2,8 @@
 
 **English** · [Castellano](PHASE-9.es.md)
 
+> Report written when the phase closed. For the current state see the [roadmap](../ROADMAP.md) and [hardware](../HARDWARE.md).
+
 ## Delivered
 
 - `nano-ai`: GGUF reader and Llama models in `f32`, on CPU. `no_std`, without `unsafe`, memory allocations or dependencies; it brings its own exponential, square root, sine and cosine.

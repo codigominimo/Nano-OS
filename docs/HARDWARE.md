@@ -2,7 +2,7 @@
 
 [Castellano](HARDWARE.es.md)
 
-Inventory of what exists, viability matrix and plan for a driver subsystem of our own. The architecture and stages sections are **design, not code**.
+Inventory of what exists, feasibility matrix and plan of the driver subsystem. The architecture in section 3 is the goal and not all of it is built; section 4 gives the state of each stage.
 
 Reading the tests: **QEMU** = tested in a virtual machine according to the repository's tests and documents; **never run** = the code exists and has never run against that hardware; **physical** = checked on a real machine.
 
@@ -12,9 +12,9 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 
 | Piece | Present | Missing |
 |---|---|---|
-| PCI | enumeration with bridges; BAR assignment on ARM64/RISC-V | PCIe extended space (256 bytes only), capabilities, MSI/MSI-X |
+| PCI | enumeration with bridges; BAR assignment on ARM64/RISC-V; MSI and MSI-X | PCIe extended space (256 bytes only) |
 | USB | xHCI, UHCI, OHCI, EHCI, hubs | hot plugging; x86-64 only |
-| ACPI | tables and inventory of I2C and SPI devices | AML interpreter, per-device power |
+| ACPI | tables, I2C and SPI inventory, I2C controller bases filled by firmware (not validated) | AML interpreter, per-device power |
 | Device tree | RAM, reservations, PCI, matrix keypad | general enumeration |
 | I2C, SPI, GPIO | DesignWare I2C and SPI of Intel LPSS, matrix over PL061 | a common bus |
 | SDIO | nothing | everything |
@@ -22,7 +22,7 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | DMA | each driver asks for frames and hands out physical addresses; with an IOMMU (VT-d, SMMUv3, RISC-V), a loadable driver only reaches its own | drivers built into the kernel see all RAM; AMD-Vi; untested on real hardware |
 | Resources | `map_mmio` maps whatever is asked | assignment and conflict detection |
 | Loadable drivers | signed PE or ELF, ABI 6 | provide disk, network and watchdog; register stop and interrupt; fully privileged |
-| Manifests | name, version, kind, architectures, ABI, dependencies, `hardware` or `class` | vendor, firmware, capabilities, limits, test status |
+| Manifests | name, version, kind, architectures, ABI, dependencies, `hardware` or `class`, identifiers, vendor, capabilities, limits and test status | no driver declares firmware |
 | Repository and installer | signed catalog, download by detected hardware, HTTPS | firmware as a package |
 
 ### Existing drivers
@@ -40,7 +40,7 @@ Reading the tests: **QEMU** = tested in a virtual machine according to the repos
 | pcnet, USB network (CDC-ECM, RNDIS) | in the kernel | QEMU | no (USB network never run) | no (USB network never run) |
 | PS/2, USB HID, HID pointers | in the kernel | QEMU; physical USB keyboard on a laptop | QEMU (USB keyboard only) | QEMU (USB keyboard only) |
 | UHCI, OHCI, EHCI, Apple SPI, classic Bluetooth | in the kernel | never run | no | no |
-| I2C-HID | in the kernel | against a simulated controller only | no | no |
+| I2C-HID | in the kernel | **not validated**: simulated controller only | no | no |
 | GPIO matrix | in the kernel | no | never run | never run |
 | GOP framebuffer | firmware | QEMU and physical | no | no |
 
@@ -123,6 +123,8 @@ Stage 4: driver interface 6 adds `wait`, which sleeps until the next interrupt. 
 
 Stage 5: with an IOMMU (VT-d on x86-64, SMMUv3 on ARM64, the RISC-V one), a loadable driver only reaches by DMA the frames it asks for; the first frame takes everything else away. Drivers built into the kernel and devices without a driver still see all RAM, and there is no interrupt remapping. Tested in QEMU with `cargo xtask disks`: every loadable disk is repeated confined, with no rejected accesses (virtio-scsi only on ARM64 and RISC-V, and without `iommu_platform`, so it bypasses the IOMMU). On RISC-V, QEMU 11.1 requires the U bit in intermediate table entries, which the specification reserves: it is set, and strict hardware could fault. The SMMU and the RISC-V IOMMU only cover bus 0. No AMD-Vi, and never tried on real hardware.
 
+Stage 6, **written and not validated** (no machine has run it): when the firmware fills an I2C controller base in `_CRS`, that copy is followed without running AML (the shape used by Intel reference firmware); I2C-HID touch screens and keyboards now do the reset the specification requires and try more descriptor registers; Kionix accelerometers give one reading at boot (`NANO i2c.acceleration`); and boot says so when no bus or device answers. Tested only against a simulated controller. Left out: a full AML interpreter (interrupts, per-device power and other ways of computing the base), the AXP288 battery (it shares a bus with the processor and a mistake can hang the machine), sound through Intel SST (signed vendor firmware) and SDIO (nothing uses it until there is Wi-Fi on that bus).
+
 ## 5. For real hardware
 
 What gets picked from stage 6 on depends on the machine. From Linux, on the test laptop:
@@ -132,3 +134,6 @@ lspci -nn
 lsusb
 ls /sys/bus/sdio/devices /sys/bus/i2c/devices /sys/bus/acpi/devices
 ```
+
+
+lspci -nn

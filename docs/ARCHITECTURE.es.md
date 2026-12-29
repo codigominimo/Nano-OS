@@ -61,6 +61,10 @@ La inferencia ocurre en un proceso de usuario con `nano-ai`, un crate portable p
 
 La [consola](CONSOLE.es.md) es parte de `nano-kernel`, así que es igual en todas las plataformas, que solo ponen teclas, pantalla, reloj y tarjeta de red. Los usuarios y los permisos de archivos también son lógica del kernel: se guardan en `/N/etc` y no en el sistema de archivos, así que se comportan igual en FAT32, exFAT, ext y NTFS, y solo Nano OS los respeta.
 
+## Controladores, interrupciones y DMA
+
+Los controladores de disco y algunos de red son binarios firmados que se cargan al arrancar y hablan con el kernel por una interfaz versionada (`nano-driver`); corren con todo el privilegio. Esperan por interrupciones donde pueden y sondean si no. Con IOMMU, cada controlador cargable solo alcanza por DMA la memoria que pidió (ver [Nano Hardware](HARDWARE.es.md)).
+
 ## Contratos
 
 Llamadas al sistema, IPC, dispositivos y módulos llevarán versión propia y tipos `repr(C)` o formatos serializados. No se expone la ABI de Rust. `BootInfo` es interno (se compila junto) y aun así lleva versión.

@@ -17,7 +17,7 @@ Each phase delivers code, tests, regression of the previous ones and a report in
 | 9 ✅ | AI: GGUF and inference with a small model | Measured memory budget, no specific models promised |
 | 10 ✅ | ARM64 and RISC-V | The same basic battery on both |
 
-Pending in installation, with no phase assigned: dependencies between packages and a record of unsupported hardware.
+Pending for installation, with no phase assigned: dependencies between packages.
 
 Run-time loadable modules are decided after phase 5, with cost data.
 
@@ -31,4 +31,12 @@ Run-time loadable modules are decided after phase 5, with cost data.
 
 Pending, with no order decided: a data partition on installed systems, login in the desktop terminal, signed remote catalog, more testing on real hardware.
 
-The driver subsystem has its own inventory and stages: [Nano Hardware](HARDWARE.md). Stages 1 to 3 are done; stages 4 (interrupts) and 5 (IOMMU) are done in QEMU.
+The driver subsystem has its inventory and stages in [Nano Hardware](HARDWARE.md):
+
+| Stage | Status |
+|---|---|
+| 1 to 3: registry, driver ABI, portable network and USB | done, tested in QEMU |
+| 4: interrupts | done, tested in QEMU |
+| 5: IOMMU | done, tested in QEMU |
+| 6: laptops and tablets | partly written, **not validated** on any machine |
+| 7: Wi-Fi | pending |

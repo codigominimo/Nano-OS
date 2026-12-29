@@ -60,6 +60,9 @@ pub enum Found<'a> {
         id: Id,
         name: &'a str,
         base: u32,
+        /// Si ase la rellena el firmware al ejecutar _CRS, la dirección
+        /// física de los 4 bytes de donde la copia.
+        stored: Option<u64>,
     },
 }
 
@@ -200,6 +203,125 @@ fn memory(body: &[u8]) -> u32 {
         .unwrap_or(0)
 }
 
+/// Un entero constante y lo que ocupa.
+fn constant(data: &[u8]) -> Option<(u64, usize)> {
+    let width = match *data.first()? {
+        0x00 => return Some((0, 1)),
+        0x01 => return Some((1, 1)),
+        0x0A => 1,
+        0x0B => 2,
+        0x0C => 4,
+        0x0E => 8,
+        _ => return None,
+    };
+    let bytes = data.get(1..1 + width)?;
+    let value = bytes.iter().rev().fold(0, |v, &b| v << 8 | u64::from(b));
+    Some((value, 1 + width))
+}
+
+/// Sigue la forma en que el firmware de referencia de Intel rellena la base:
+/// `CreateDWordField(RBUF, n, X)` sobre el `Memory32Fixed` de `RBUF`, y
+/// `X = Y`, con `Y` un campo de una región de memoria de dirección fija. No
+/// ejecuta AML.
+fn stored_base(table: &[u8], body: &[u8]) -> Option<u64> {
+    for at in 0..body.len() {
+        // `Name (buffer, Buffer (n) {...})`.
+        let Some([0x08, a, b, c, d, 0x11, rest @ ..]) = body.get(at..) else {
+            continue;
+        };
+        let buffer = [*a, *b, *c, *d];
+        let (_, used) = package_length(rest)?;
+        let Some((_, taken)) = rest.get(used..).and_then(constant) else {
+            continue;
+        };
+        let data = rest.get(used + taken..)?;
+        let Some(descriptor) = data.windows(3).position(|w| w == [0x86, 9, 0]) else {
+            continue;
+        };
+        let field = body.windows(5).enumerate().find_map(|(i, w)| {
+            if w[0] != 0x8A || w[1..] != buffer {
+                return None;
+            }
+            let (offset, taken) = constant(body.get(i + 5..)?)?;
+            (offset == descriptor as u64 + 4)
+                .then(|| body.get(i + 5 + taken..)?.first_chunk::<4>().copied())?
+        })?;
+        // `Store (origen, campo)`.
+        let source = (0..body.len()).find_map(|i| {
+            if body[i] != 0x70 {
+                return None;
+            }
+            let (source, taken) = name(body.get(i + 1..)?)?;
+            body.get(i + 1 + taken..)?
+                .starts_with(&field)
+                .then_some(source)
+        })?;
+        return field_address(table, source.as_bytes());
+    }
+    None
+}
+
+/// La dirección física del campo `wanted`, si cae en un byte entero de una
+/// región `SystemMemory` de dirección constante.
+fn field_address(table: &[u8], wanted: &[u8]) -> Option<u64> {
+    for at in 0..table.len() {
+        // `Field (región, ...) { ... }`.
+        let Some([0x5B, 0x81, rest @ ..]) = table.get(at..) else {
+            continue;
+        };
+        let Some((length, used)) = package_length(rest) else {
+            continue;
+        };
+        let Some(content) = rest.get(used..length) else {
+            continue;
+        };
+        let Some((region, taken)) = name(content) else {
+            continue;
+        };
+        let (mut cursor, mut bits) = (taken + 1, 0_u64);
+        while let Some(&lead) = content.get(cursor) {
+            match lead {
+                0x00 => {
+                    let Some((size, used)) = content.get(cursor + 1..).and_then(package_length)
+                    else {
+                        break;
+                    };
+                    bits += size as u64;
+                    cursor += 1 + used;
+                }
+                0x01 => cursor += 3,
+                b'A'..=b'Z' | b'_' => {
+                    let Some((size, used)) = content.get(cursor + 4..).and_then(package_length)
+                    else {
+                        break;
+                    };
+                    if content.get(cursor..cursor + 4) == Some(wanted) {
+                        let start = region_address(table, region.as_bytes())?;
+                        return (bits % 8 == 0 && size == 32).then(|| start + bits / 8);
+                    }
+                    bits += size as u64;
+                    cursor += 4 + used;
+                }
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+fn region_address(table: &[u8], wanted: &[u8]) -> Option<u64> {
+    (0..table.len()).find_map(|at| {
+        let [0x5B, 0x80, rest @ ..] = table.get(at..)? else {
+            return None;
+        };
+        let (region, taken) = name(rest)?;
+        if region.as_bytes() != wanted || rest.get(taken) != Some(&0) {
+            return None;
+        }
+        constant(rest.get(taken + 1..)?).map(|(address, _)| address)
+    })
+}
+
 /// Lo que una tabla (DSDT o SSDT) declara sobre los buses serie.
 pub fn scan(table: &[u8], mut found: impl FnMut(Found)) {
     let devices = devices(table);
@@ -222,6 +344,11 @@ pub fn scan(table: &[u8], mut found: impl FnMut(Found)) {
                 id,
                 name: device.name,
                 base: memory(&body),
+                stored: if memory(&body) == 0 {
+                    stored_base(table, &body)
+                } else {
+                    None
+                },
             });
             continue;
         }
@@ -306,6 +433,31 @@ mod tests {
         assert_eq!(found, [(true, touch), (false, spi)]);
         assert!(lines[0].contains("base: 2445279232"), "{}", lines[0]);
         // Truncada en cualquier punto, no falla.
+        for end in 0..table.len() {
+            scan(&table[..end], |_| {});
+        }
+    }
+
+    #[test]
+    fn base_filled_by_firmware() {
+        // OperationRegion (GNVS, SystemMemory, 0x7A000000, 0x100).
+        let mut table = b"\x5b\x80GNVS\0\x0c\0\0\0\x7a\x0b\0\x01".to_vec();
+        // Field (GNVS) { OTRO, 32, , 8, , 24, I10A, 32 }.
+        table.extend(package(
+            &[0x5B, 0x81],
+            b"GNVS\0OTRO\x20\x00\x08\x00\x18I10A\x20",
+        ));
+        let mut bus = b"I2C1\x08_HID\x0d808622C1\0\x08RBUF\x11\x11\x0a\x0e".to_vec();
+        bus.extend([0x86, 9, 0, 1, 0, 0, 0, 0, 0, 0x10, 0, 0, 0x79, 0]);
+        bus.extend(b"\x8aRBUF\x0a\x04B0BA\x70I10AB0BA");
+        table.extend(package(&[0x5B, 0x82], &bus));
+        let mut stored = None;
+        scan(&table, |f| {
+            if let Found::Controller { stored: s, .. } = f {
+                stored = s;
+            }
+        });
+        assert_eq!(stored, Some(0x7A00_0008));
         for end in 0..table.len() {
             scan(&table[..end], |_| {});
         }
