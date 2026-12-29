@@ -29,7 +29,7 @@ Run-time loadable modules are decided after phase 5, with cost data.
 | [Console](CONSOLE.md): line editing, file and text commands, pipes, hardware and network commands | done; `cargo xtask console` passes on x86-64, ARM64 and RISC-V |
 | Users and file permissions | done; verified in QEMU on x86-64, ARM64 and RISC-V |
 | Reading, writing, deleting and creating files from applications (ABI 3) | done; verified in QEMU on all three |
-| FAT32 data partition on installed systems | done; verified in QEMU on all three |
+| Data partition on installed systems, exFAT (default), FAT32, NTFS or ext4; the installer can erase a used disk | done; verified in QEMU on all three |
 | No fixed limits on program image, display and stack | done; verified in QEMU on all three |
 | Reading files piece by piece from applications (FAT32, exFAT, NTFS, ext4) | done; verified on host and QEMU |
 

@@ -90,7 +90,7 @@ and asks for confirmation.
 
 `read(path, offset, buffer)` returns how many bytes it copied (0 is the end);
 `write(path, data)` creates the file or replaces all of it; `append` adds to the end, `remove`
-deletes a file or an empty folder and `create_dir` makes a folder (FAT32 only).
+deletes a file or an empty folder and `create_dir` makes a folder.
 
 Pending: package resources, heap, child processes, IPC, background execution, graphics, windows,
 keyboard and mouse events, audio, network, clock and randomness.

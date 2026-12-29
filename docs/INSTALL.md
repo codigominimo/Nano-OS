@@ -50,7 +50,7 @@ TLS needs real randomness: RDRAND on the processor or a `virtio-rng` device. Wit
 
 ## ARM64 and RISC-V
 
-This generates a disk that boots over UEFI and opens an installer **on the serial port**: it lists the empty disks, asks for the number and then `YES`. Disks with data are not touched, and without an answer the boot keeps waiting. The address is the repository's as seen from the machine (`10.0.2.2` from QEMU), and must be IPv4:
+This generates a disk that boots over UEFI and opens an installer **on the serial port**: it lists the disks, asks for the number, the [format of the data partition](#data-partition) and then `YES`. A disk with data is only erased if you type `ERASE`, and without an answer the boot keeps waiting. The address is the repository's as seen from the machine (`10.0.2.2` from QEMU), and must be IPv4:
 
 ```powershell
 cargo xtask virt arm64 media 10.0.2.2:8000
@@ -83,7 +83,7 @@ It has not been tried on any yet. You need an x86-64 PC with UEFI and **Secure B
 
 **First test, writing nothing:** get to the disk list and power off before confirming. Note which network, keyboard and disks show up.
 
-**Installing:** the installer only writes to an empty disk (start and end zeroed). Use another USB stick as the target. Emptying it with `diskpart` (`list disk`, `select disk N`, `clean all`) **erases everything on it**; check the number carefully.
+**Installing:** use another USB stick as the target. An empty disk (start and end zeroed) only asks for `YES`; a disk with data says so and asks you to type `ERASE`, which **loses everything on it**; check the number carefully.
 
 The system writes no log to disk: if something fails, take a photo of the screen. Boot messages (panics and exceptions included) appear there, and the installer lists the PCI IDs of disks, network and USB. Whatever happens before jumping to the kernel, or between activating its page tables and mapping the screen, is not visible. On installed systems, programs take over the screen afterwards.
 
@@ -149,7 +149,7 @@ They run fully privileged: a fault in one halts the system. With an IOMMU, their
 | `i6300esb` | Intel 6300ESB watchdog: reboots the machine if the kernel stops responding for about 20 s while programs run (x86-64 only) | QEMU: `i6300esb` |
 | `hda` | Intel HD Audio: plays a short tone at boot; programs cannot play sound yet (x86-64 only) | QEMU: `intel-hda` |
 
-None has been tested on real hardware. On a machine with disks, the installer writes to the one you choose among the empty ones.
+None has been tested on real hardware. On a machine with disks, the installer writes to the one you choose.
 
 ## What the base ISO contains
 
@@ -247,17 +247,19 @@ virtio-gpu screen; without one you get the serial console.
 ## Data partition
 
 If the disk has room (about 50 MiB or more in all), the installer formats what is left after the
-system as FAT32, and users, applications and files are kept there: it is `/0` in the console if no
+system, and users, applications and files are kept there: it is `/0` in the console if no
 other volume comes first. Updates and profile changes do not touch it. There is no maximum system size: each
 system partition gets 1/64 of the disk, or twice what it takes if more, and the rest is for data. Small disks and already installed
-ones stay as before: to get it, reinstall on an empty disk.
+ones stay as before: to get it, reinstall.
+
+The installer asks for the format: **exFAT** (the default: Windows, Linux and macOS read and write it, and it has no practical size limit) **FAT32** (up to 2 TiB, files under 4 GiB), **NTFS** (created as version 1.2, which Windows upgrades when it mounts it; checked with the Linux NTFS tools, not yet with Windows) or **ext4** (up to 16 TiB, without journal or checksums). Disks under 100 MiB are not asked and get exFAT.
 
 ## Files
 
 The [console](CONSOLE.md) has the commands, users and permissions. The system reads and writes FAT32, exFAT, ext2, ext3, ext4 and NTFS; volumes appear as `/0`, `/1`… under `/`.
 
 - On FAT32, long names are limited to ASCII.
-- Creating and removing folders only works on FAT32, so users, permissions and `nano install` need a FAT32 volume.
+- Folders can be created and removed on every format. On ext, not inside a large indexed directory.
 - On exFAT it does not write to a volume marked dirty. On NTFS it does not write to a dirty or hibernated volume, nor to compressed or encrypted files.
 - On ext, it refuses to write to a volume that was not cleanly unmounted or that uses features it cannot keep consistent, and it cannot add files to large indexed directories; it does not use the journal, so a power cut during a write can leave errors for `e2fsck`.
 - Volume 0 may be the boot partition of another system.

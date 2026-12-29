@@ -29,7 +29,7 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 | [Consola](CONSOLE.es.md): edición de línea, órdenes de archivos y texto, tuberías, órdenes de hardware y de red | hecho; `cargo xtask console` pasa en x86-64, ARM64 y RISC-V |
 | Usuarios y permisos de archivos | hecho; verificado en QEMU en x86-64, ARM64 y RISC-V |
 | Leer, escribir, borrar y crear archivos desde las aplicaciones (ABI 3) | hecho; verificado en QEMU en las tres |
-| Partición de datos FAT32 en lo instalado | hecho; verificado en QEMU en las tres |
+| Partición de datos en lo instalado, exFAT (por defecto), FAT32, NTFS o ext4; el instalador puede borrar un disco usado | hecho; verificado en QEMU en las tres |
 | Sin topes fijos de imagen, pantalla y pila de los programas | hecho; verificado en QEMU en las tres |
 | Lectura de archivos por trozos desde las aplicaciones (FAT32, exFAT, NTFS, ext4) | hecho; verificado en host y QEMU |
 

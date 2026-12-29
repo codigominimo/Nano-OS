@@ -45,6 +45,8 @@ pub enum Error {
     BadName,
     Full,
     IsDirectory,
+    Exists,
+    NotEmpty,
     /// El volumen o el archivo no se pueden modificar sin riesgo.
     ReadOnly,
 }
@@ -171,6 +173,151 @@ pub fn open(disk: &mut dyn Disk, start: u64) -> Option<Volume> {
     fits.then_some(volume)
 }
 
+/// Los grupos que llevan copia del superbloque: 0, 1 y potencias de 3, 5 y 7.
+fn has_copy(group: u64) -> bool {
+    group <= 1
+        || [3_u64, 5, 7].iter().any(|&base| {
+            let mut n = base;
+            while n < group {
+                n *= base;
+            }
+            n == group
+        })
+}
+
+fn zero(disk: &mut dyn Disk, mut sector: u64, mut count: u64) -> Result<()> {
+    let zeros = vec![0; 64 * 1024];
+    while count > 0 {
+        let part = count.min(128);
+        disk.write(sector, &zeros[..part as usize * 512])
+            .map_err(|_| Error::Disk)?;
+        sector += part;
+        count -= part;
+    }
+    Ok(())
+}
+
+/// Formatea como ext4, sin diario ni sumas, los `sectors` desde `start`.
+/// Con bloques de 4 KiB y números de 32 bits llega a 16 TiB.
+pub fn create(disk: &mut dyn Disk, start: u64, sectors: u64) -> Result<()> {
+    const BLOCK: usize = 4096;
+    const SECTORS: u64 = 8;
+    const PER_GROUP: u64 = 32768;
+    const INODE: u64 = 256;
+    let mut blocks = (sectors / SECTORS).min(u64::from(u32::MAX));
+    if blocks < 512 {
+        return Err(Error::Full);
+    }
+    let mut groups = blocks.div_ceil(PER_GROUP);
+    // Unos dos millones de inodos como mucho: las tablas se escriben enteras.
+    let inodes_per_group = ((1 << 21) / groups).min(blocks / 4).clamp(16, 8192) & !15;
+    let table = inodes_per_group * INODE / BLOCK as u64;
+    let descriptors = |groups: u64| (groups * 32).div_ceil(BLOCK as u64);
+    let overhead = |group: u64, groups: u64| {
+        let copy = if has_copy(group) {
+            1 + descriptors(groups)
+        } else {
+            0
+        };
+        copy + 2 + table
+    };
+    // Un último grupo sin sitio para sus propias tablas se descarta.
+    if blocks - (groups - 1) * PER_GROUP < overhead(groups - 1, groups) + 16 {
+        groups -= 1;
+        blocks = groups * PER_GROUP;
+    }
+    if groups == 0 || blocks < overhead(0, groups) + 16 {
+        return Err(Error::Full);
+    }
+    // Fuera cualquier sector de arranque de un formato anterior.
+    zero(disk, start, SECTORS)?;
+
+    let mut list = vec![0; (descriptors(groups) as usize) * BLOCK];
+    let mut free_blocks = 0;
+    for group in 0..groups {
+        let first = group * PER_GROUP;
+        let size = (blocks - first).min(PER_GROUP);
+        let used = overhead(group, groups);
+        let bitmap = first + used - table - 2;
+        let inodes = bitmap + 2;
+        let taken = if group == 0 { 10 } else { 0 };
+        let entry = &mut list[group as usize * 32..][..32];
+        put32(entry, 0, bitmap as u32);
+        put32(entry, 4, bitmap as u32 + 1);
+        put32(entry, 8, inodes as u32);
+        put16(entry, 12, (size - used) as u16);
+        put16(entry, 14, (inodes_per_group - taken) as u16);
+        free_blocks += size - used;
+
+        // Ocupados: las tablas y lo que sobra del final del grupo.
+        let mut map = vec![0_u8; BLOCK];
+        for bit in (0..used).chain(size..PER_GROUP) {
+            map[bit as usize / 8] |= 1 << (bit % 8);
+        }
+        disk.write(start + bitmap * SECTORS, &map)
+            .map_err(|_| Error::Disk)?;
+        let mut map = vec![0_u8; BLOCK];
+        for bit in (0..taken).chain(inodes_per_group..BLOCK as u64 * 8) {
+            map[bit as usize / 8] |= 1 << (bit % 8);
+        }
+        disk.write(start + (bitmap + 1) * SECTORS, &map)
+            .map_err(|_| Error::Disk)?;
+        zero(disk, start + inodes * SECTORS, table * SECTORS)?;
+    }
+
+    let mut s = [0; 1024];
+    let total = inodes_per_group * groups;
+    put32(&mut s, 0, total as u32);
+    put32(&mut s, 4, blocks as u32);
+    put32(&mut s, 12, free_blocks as u32);
+    put32(&mut s, 16, (total - 10) as u32);
+    put32(&mut s, 24, 2); // bloques de 4 KiB
+    put32(&mut s, 28, 2);
+    put32(&mut s, 32, PER_GROUP as u32);
+    put32(&mut s, 36, PER_GROUP as u32);
+    put32(&mut s, 40, inodes_per_group as u32);
+    // Sin reloj: una fecha fija.
+    for at in [44, 48, 64] {
+        put32(&mut s, at, 1_767_225_600);
+    }
+    put16(&mut s, 54, 0xFFFF);
+    put16(&mut s, 56, MAGIC);
+    put16(&mut s, 58, 1); // cerrado limpio
+    put16(&mut s, 60, 1);
+    put32(&mut s, 76, 1);
+    put32(&mut s, 84, 11);
+    put16(&mut s, 88, INODE as u16);
+    put32(&mut s, 96, FILETYPE | EXTENTS);
+    put32(&mut s, 100, 0x3); // copias repartidas y archivos grandes
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&(start ^ 0x4E61_6E6F_4F53_0000).to_le_bytes());
+    id[8..].copy_from_slice(&blocks.to_le_bytes());
+    s[104..120].copy_from_slice(&id);
+    s[120..129].copy_from_slice(b"NANO DATA");
+    put16(&mut s, 0x15C, 32);
+    put16(&mut s, 0x15E, 32);
+
+    for group in (0..groups).filter(|&g| has_copy(g)) {
+        let at = start + group * PER_GROUP * SECTORS;
+        put16(&mut s, 90, group as u16);
+        let mut first = vec![0; BLOCK];
+        let offset = if group == 0 { 1024 } else { 0 };
+        first[offset..offset + 1024].copy_from_slice(&s);
+        disk.write(at, &first).map_err(|_| Error::Disk)?;
+        disk.write(at + SECTORS, &list).map_err(|_| Error::Disk)?;
+    }
+
+    // La raíz y `lost+found`, con el propio controlador.
+    let volume = open(disk, start).ok_or(Error::Corrupt)?;
+    let mut root = Inode {
+        number: ROOT,
+        data: vec![0; volume.inode_size],
+    };
+    put16(&mut root.data, 128, 32);
+    volume.make_directory(disk, &mut root, ROOT)?;
+    volume.folders(disk, ROOT, 1)?;
+    volume.mkdir(disk, b"lost+found")
+}
 /// Un inodo leído, con su número.
 struct Inode {
     number: u32,
@@ -952,6 +1099,7 @@ impl Volume {
         directory: &mut Inode,
         number: u32,
         name: &[u8],
+        folder: bool,
     ) -> Result<()> {
         // Un directorio indexado ordena por resumen: no se sabe mantener.
         if directory.flags() & INDEXED != 0 {
@@ -978,6 +1126,9 @@ impl Volume {
                     put16(&mut data, at + 4, used as u16);
                 }
                 self.record(&mut data, at + used, length - used, number, name);
+                if folder && self.incompat & FILETYPE != 0 {
+                    data[at + used + 7] = 2;
+                }
                 return self.put_directory(disk, directory, block, &mut data);
             }
         }
@@ -987,6 +1138,9 @@ impl Volume {
         let mut data = vec![0; self.block];
         let tail = if self.checksums() { 12 } else { 0 };
         self.record(&mut data, 0, self.block - tail, number, name);
+        if folder && self.incompat & FILETYPE != 0 {
+            data[7] = 2;
+        }
         if tail != 0 {
             let at = self.block - 12;
             put16(&mut data, at + 4, 12);
@@ -1120,7 +1274,7 @@ impl Volume {
         let done = self
             .fill(disk, &mut inode, data)
             .and_then(|()| self.put_inode(disk, &mut inode))
-            .and_then(|()| self.insert(disk, &mut directory, inode.number, name));
+            .and_then(|()| self.insert(disk, &mut directory, inode.number, name, false));
         if done.is_err() {
             // Se deshace para no dejar un inodo sin nombre.
             self.drop_inode(disk, inode)?;
@@ -1149,6 +1303,106 @@ impl Volume {
         self.free_inode(disk, inode.number)
     }
 
+    /// Cuenta una carpeta más o menos en el grupo de su inodo.
+    fn folders(&self, disk: &mut dyn Disk, number: u32, change: i64) -> Result<()> {
+        let group = (number - 1) / self.inodes_per_group;
+        let mut descriptor = self.group(disk, group)?;
+        self.count(&mut descriptor, 16, 48, change);
+        self.put_group(disk, group, &mut descriptor)
+    }
+
+    /// El primer bloque de una carpeta vacía: `.` y `..`.
+    fn first_block(&self, own: u32, parent: u32) -> Vec<u8> {
+        let mut data = vec![0; self.block];
+        let tail = if self.checksums() { 12 } else { 0 };
+        self.record(&mut data, 0, 12, own, b".");
+        self.record(&mut data, 12, self.block - 12 - tail, parent, b"..");
+        for at in [0, 12] {
+            if self.incompat & FILETYPE != 0 {
+                data[at + 7] = 2;
+            }
+        }
+        if tail != 0 {
+            let at = self.block - 12;
+            put16(&mut data, at + 4, 12);
+            data[at + 7] = 0xDE;
+        }
+        data
+    }
+
+    /// Da a `inode` un bloque con `.` y `..` y lo guarda como carpeta.
+    fn make_directory(&self, disk: &mut dyn Disk, inode: &mut Inode, parent: u32) -> Result<()> {
+        put16(&mut inode.data, 0, DIRECTORY | 0o755);
+        put16(&mut inode.data, 26, 2);
+        let when = u32_at(&superblock(disk, self.start)?, 44);
+        for at in [8, 12, 16] {
+            put32(&mut inode.data, at, when);
+        }
+        if self.incompat & EXTENTS != 0 {
+            let flags = inode.flags() | EXTENT_FLAG;
+            put32(&mut inode.data, 32, flags);
+        }
+        let block = self.allocate(disk, 1)?[0];
+        self.set_blocks(disk, inode, &[(0, block)])?;
+        inode.set_size(self.block as u64);
+        put32(&mut inode.data, 28, (self.block / 512) as u32);
+        let mut data = self.first_block(inode.number, parent);
+        self.put_directory(disk, inode, block, &mut data)?;
+        self.put_inode(disk, inode)
+    }
+
+    pub fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
+        self.writable()?;
+        let (mut directory, name) = self.parent(disk, path)?;
+        if self.find(disk, &directory, name)?.is_some() {
+            return Err(Error::Exists);
+        }
+        if directory.flags() & INDEXED != 0 {
+            return Err(Error::ReadOnly);
+        }
+        let mut inode = self.new_inode(disk)?;
+        let done = self
+            .make_directory(disk, &mut inode, directory.number)
+            .and_then(|()| self.insert(disk, &mut directory, inode.number, name, true));
+        if let Err(error) = done {
+            self.drop_inode(disk, inode)?;
+            return Err(error);
+        }
+        let links = u16_at(&directory.data, 26);
+        put16(&mut directory.data, 26, links + 1);
+        self.put_inode(disk, &mut directory)?;
+        self.folders(disk, inode.number, 1)
+    }
+
+    pub fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
+        self.writable()?;
+        let (mut directory, name) = self.parent(disk, path)?;
+        let number = self.find(disk, &directory, name)?.ok_or(Error::NotFound)?;
+        let inode = self.inode(disk, number)?;
+        if !inode.directory() {
+            return Err(Error::NotFound);
+        }
+        if inode.flags() & (IMMUTABLE | APPEND_ONLY) != 0 || u32_at(&inode.data, 104) != 0 {
+            return Err(Error::ReadOnly);
+        }
+        for block in self.directory_blocks(disk, &inode)? {
+            let data = self.read_block(disk, block)?;
+            let used = self.records(&data)?.into_iter();
+            if used
+                .into_iter()
+                .any(|(_, n, name)| n != 0 && name != b"." && name != b"..")
+            {
+                return Err(Error::NotEmpty);
+            }
+        }
+        self.delete(disk, &directory, name)?;
+        self.folders(disk, number, -1)?;
+        self.drop_inode(disk, inode)?;
+        // `delete` no cambia el inodo de la carpeta que la contiene.
+        let links = u16_at(&directory.data, 26);
+        put16(&mut directory.data, 26, links.saturating_sub(1));
+        self.put_inode(disk, &mut directory)
+    }
     pub fn remove(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
         self.writable()?;
         let (directory, name) = self.parent(disk, path)?;
@@ -1169,6 +1423,31 @@ impl Volume {
 mod tests {
     use super::*;
     use crate::install::DiskError;
+
+    #[test]
+    fn formats_and_keeps_folders() {
+        // Un solo grupo y varios, con sobra al final.
+        for megabytes in [34, 300] {
+            let mut disk = Image(vec![0xAA; (megabytes << 20) + 2048 * 512]);
+            let sectors = (megabytes as u64) << 11;
+            create(&mut disk, 2048, sectors).unwrap();
+            let v = open(&mut disk, 2048).unwrap();
+            assert_eq!(v.kind(), "ext4");
+            v.mkdir(&mut disk, b"N").unwrap();
+            v.mkdir(&mut disk, b"N/etc").unwrap();
+            assert_eq!(v.mkdir(&mut disk, b"N/etc"), Err(Error::Exists));
+            v.write(&mut disk, b"N/etc/note", b"kept").unwrap();
+            assert_eq!(v.rmdir(&mut disk, b"N/etc"), Err(Error::NotEmpty));
+            assert_eq!(v.read(&mut disk, b"N/etc/note", 10).unwrap().0, b"kept");
+            v.mkdir(&mut disk, b"gone").unwrap();
+            v.rmdir(&mut disk, b"gone").unwrap();
+            assert_eq!(v.list(&mut disk, b"").unwrap().len(), 2);
+            if let Ok(path) = std::env::var("NANO_EXT_MADE") {
+                let name = alloc::format!("{path}.{megabytes}");
+                std::fs::write(name, &disk.0[2048 * 512..]).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn checksum_matches_the_standard() {

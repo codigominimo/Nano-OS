@@ -71,7 +71,7 @@ System calls, IPC, devices and modules carry their own version and `repr(C)` typ
 
 ## Installation
 
-The ISO includes screen, keyboard and network. The other drivers, the disk one included, are downloaded according to the detected hardware and stored in `EFI/NANO/DRIVERS`, which the firmware reads before the kernel starts (see [modular installation](INSTALL.md)). A medium with `EFI/NANO/INSTALL` verifies the package bundle, creates on the first empty disk a GPT with three partitions: the loader (`nano-loader`), a system with kernel and packages, and a slot for the second system (see [updates](KERNEL-UPDATE.md)). A single doubtful package aborts before writing.
+The ISO includes screen, keyboard and network. The other drivers, the disk one included, are downloaded according to the detected hardware and stored in `EFI/NANO/DRIVERS`, which the firmware reads before the kernel starts (see [modular installation](INSTALL.md)). A medium with `EFI/NANO/INSTALL` verifies the package bundle, creates on the chosen disk a GPT with three partitions: the loader (`nano-loader`), a system with kernel and packages, and a slot for the second system (see [updates](KERNEL-UPDATE.md)). A single doubtful package aborts before writing.
 
 A package carries name, version, architecture, content and an Ed25519 signature over all of it. The public key is fixed when the kernel is compiled.
 

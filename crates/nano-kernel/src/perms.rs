@@ -73,7 +73,7 @@ fn usual(key: &str, directory: bool) -> Rights {
 }
 
 fn store(files: &mut Files) -> Option<String> {
-    let volume = (0..files.volume_count()).find(|&n| files.is_fat(n))?;
+    let volume = (0..files.volume_count()).find(|&n| files.holds_system(n))?;
     Some(format!("/{volume}/etc/permissions"))
 }
 

@@ -76,7 +76,7 @@ impl Account {
 }
 
 fn volume(files: &mut Files) -> Option<usize> {
-    (0..files.volume_count()).find(|&n| files.is_fat(n))
+    (0..files.volume_count()).find(|&n| files.holds_system(n))
 }
 
 fn load(files: &mut Files) -> Vec<Account> {

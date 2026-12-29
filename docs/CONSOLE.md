@@ -47,7 +47,6 @@ They work between file and text commands, not with `ps`, `free` or applications.
 - `/` holds the volumes: `/0`, `/1`… `df` lists them.
 - `grep` searches for plain text, not regular expressions.
 - There are no wildcards (`*`), variables or scripts.
-- `mkdir`, `rmdir`, `rm -r` and `cp -r` to new folders work on FAT32 only.
 - `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
 - `lshw` lists each PCI device with the driver that took it, `-` when none did; `lshw -v` adds where its registers are. USB, I2C and SPI devices are listed too, without saying who drives them. See [Nano Hardware](HARDWARE.md).
 - `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.
@@ -58,7 +57,7 @@ They work between file and text commands, not with `ps`, `free` or applications.
 
 At first there is only `user`, an administrator with no password. `adduser ana` creates a normal user with a home folder `/N/home/ana` and asks for a password, which may be empty. Only administrators add, delete or change other users. `su` switches user (an administrator needs no password) and `exit` comes back. Once somebody has a password, the system asks `login:` at boot.
 
-They are kept in `/N/etc/passwd` on the first FAT32 volume, which on an installed system is the data partition (see [installation](INSTALL.md#data-partition)); passwords are stored as a salted hash.
+They are kept in `/N/etc/passwd` on the first volume, which on an installed system is the data partition (see [installation](INSTALL.md#data-partition)); passwords are stored as a salted hash.
 
 ## Permissions
 

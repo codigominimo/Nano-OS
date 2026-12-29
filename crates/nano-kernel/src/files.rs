@@ -59,6 +59,8 @@ impl From<ext4::Error> for Error {
             ext4::Error::Full => Error::Full,
             ext4::Error::IsDirectory => Error::IsDirectory,
             ext4::Error::ReadOnly => Error::ReadOnly,
+            ext4::Error::Exists => Error::Exists,
+            ext4::Error::NotEmpty => Error::NotEmpty,
         }
     }
 }
@@ -73,6 +75,8 @@ impl From<ntfs::Error> for Error {
             ntfs::Error::IsDirectory => Error::IsDirectory,
             ntfs::Error::ReadOnly => Error::ReadOnly,
             ntfs::Error::Unsupported => Error::Unsupported,
+            ntfs::Error::Exists => Error::Exists,
+            ntfs::Error::NotEmpty => Error::NotEmpty,
         }
     }
 }
@@ -87,6 +91,8 @@ impl From<exfat::Error> for Error {
             exfat::Error::Full => Error::Full,
             exfat::Error::IsDirectory => Error::IsDirectory,
             exfat::Error::ReadOnly => Error::ReadOnly,
+            exfat::Error::Exists => Error::Exists,
+            exfat::Error::NotEmpty => Error::NotEmpty,
         }
     }
 }
@@ -205,22 +211,23 @@ impl Volume {
         }
     }
 
-    /// Solo FAT32 crea carpetas por ahora.
     fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
         match self {
             Volume::Fat(v) => Ok(v.mkdir(disk, path)?),
-            _ => Err(Error::Unsupported),
+            Volume::Ext(v) => Ok(v.mkdir(disk, path)?),
+            Volume::Exfat(v) => Ok(v.mkdir(disk, path)?),
+            Volume::Ntfs(v) => Ok(v.mkdir(disk, path)?),
         }
     }
 
-    /// Solo FAT32 borra carpetas por ahora.
     fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(), Error> {
         match self {
             Volume::Fat(v) => Ok(v.rmdir(disk, path)?),
-            _ => Err(Error::Unsupported),
+            Volume::Ext(v) => Ok(v.rmdir(disk, path)?),
+            Volume::Exfat(v) => Ok(v.rmdir(disk, path)?),
+            Volume::Ntfs(v) => Ok(v.rmdir(disk, path)?),
         }
     }
-
     /// Si dos rutas son el mismo archivo: FAT no distingue mayúsculas.
     fn same(&self, a: &str, b: &str) -> bool {
         match self {
@@ -496,8 +503,8 @@ impl Files {
         self.volumes().len()
     }
 
-    pub(crate) fn is_fat(&mut self, number: usize) -> bool {
-        matches!(self.volumes().get(number), Some((_, Volume::Fat(_))))
+    pub(crate) fn holds_system(&mut self, number: usize) -> bool {
+        self.volumes().len() > number
     }
 
     /// Los nombres que hay en la carpeta `path`.

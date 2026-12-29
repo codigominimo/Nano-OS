@@ -97,7 +97,7 @@ que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 - Se la mata si gasta cerca de un segundo de CPU seguido.
 - En la ventana del escritorio la salida aparece al terminar y se corta a 1 KiB.
 - La entrada por líneas solo llega desde la consola, no desde el escritorio.
-- Sin `alloc`, procesos ni IPC. Crear carpetas solo funciona en FAT32, y añadir reescribe
+- Sin `alloc`, procesos ni IPC. Añadir reescribe
   el archivo entero.
 
 ## Siguientes fases

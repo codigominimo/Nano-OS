@@ -47,7 +47,6 @@ Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con 
 - `/` contiene los volúmenes: `/0`, `/1`… `df` los enumera.
 - `grep` busca texto tal cual, no expresiones regulares.
 - No hay comodines (`*`), variables ni scripts.
-- `mkdir`, `rmdir`, `rm -r` y `cp -r` a carpetas nuevas solo funcionan en FAT32.
 - `date` enseña el reloj de la placa como UTC y `uptime` cuánto llevan en marcha los programas. `dmesg` guarda los últimos 64 KiB.
 - `lshw` enumera cada dispositivo PCI con el controlador que se lo quedó, o `-` si ninguno; `lshw -v` añade dónde están sus registros. También lista los dispositivos USB, I2C y SPI, sin decir quién los lleva. Ver [Nano Hardware](HARDWARE.es.md).
 - `lspci` y `lsusb` enseñan números, no nombres: lo que había al arrancar o se ha conectado después.
@@ -58,7 +57,7 @@ Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con 
 
 Al principio solo está `user`, administrador y sin contraseña. `adduser ana` crea un usuario normal con su carpeta `/N/home/ana` y pide una contraseña, que puede quedar vacía. Solo los administradores añaden, borran o cambian a otros. `su` cambia de usuario (a un administrador no le pide contraseña) y `exit` vuelve. En cuanto alguien tiene contraseña, el sistema pregunta `login:` al arrancar.
 
-Se guardan en `/N/etc/passwd` del primer volumen FAT32, que en un sistema instalado es la partición de datos (ver [instalación](INSTALL.es.md#partición-de-datos)); de las contraseñas se guarda un resumen con sal.
+Se guardan en `/N/etc/passwd` del primer volumen, que en un sistema instalado es la partición de datos (ver [instalación](INSTALL.es.md#partición-de-datos)); de las contraseñas se guarda un resumen con sal.
 
 ## Permisos
 

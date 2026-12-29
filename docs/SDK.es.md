@@ -120,7 +120,7 @@ pide confirmación.
 
 `read(ruta, posición, búfer)` devuelve cuántos bytes copió (0 es el final);
 `write(ruta, datos)` crea el archivo o sustituye todo su contenido; `append` añade al final, `remove`
-borra un archivo o una carpeta vacía y `create_dir` crea una carpeta (solo en FAT32).
+borra un archivo o una carpeta vacía y `create_dir` crea una carpeta.
 
 ### Pendiente
 

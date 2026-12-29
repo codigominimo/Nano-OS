@@ -31,6 +31,8 @@ pub enum Error {
     Full,
     IsDirectory,
     ReadOnly,
+    Exists,
+    NotEmpty,
 }
 
 type Result<T> = core::result::Result<T, Error>;
@@ -697,6 +699,62 @@ impl Volume {
         })
     }
 
+    /// Crea una carpeta vacía de un grupo.
+    pub fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
+        let (mut folder, name) = self.parent(disk, path)?;
+        if self.find(disk, &folder, &name)?.is_some() {
+            return Err(Error::Exists);
+        }
+        let table = self.upcase(disk)?;
+        self.change(disk, |disk| {
+            let chain = self.allocate(disk, 1)?;
+            let cluster = chain[0];
+            let first = self.sector_of(cluster)?;
+            for sector in first..first + u64::from(self.per_cluster) {
+                write_sector(disk, sector, &[0; SECTOR])?;
+            }
+            let mut set = new_set(&name, &Self::fold(&table, &name));
+            set.raw[4..6].copy_from_slice(&DIRECTORY.to_le_bytes());
+            match self.room(disk, &mut folder, set.raw.len() / ENTRY) {
+                Ok(slots) => set.slots = slots,
+                Err(error) => {
+                    self.link(disk, cluster, 0)?;
+                    self.mark(disk, &chain, false)?;
+                    return Err(error);
+                }
+            }
+            set.point(1, cluster, self.cluster_bytes());
+            self.put_set(disk, &mut set)
+        })
+    }
+
+    /// Borra una carpeta vacía.
+    pub fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
+        let (folder, name) = self.parent(disk, path)?;
+        let set = self.find(disk, &folder, &name)?.ok_or(Error::NotFound)?;
+        if !set.directory() {
+            return Err(Error::NotFound);
+        }
+        let inside = Folder {
+            first: set.first(),
+            set: Some(set.clone()),
+        };
+        if !self.sets(disk, &inside)?.is_empty() {
+            return Err(Error::NotEmpty);
+        }
+        self.change(disk, |disk| self.discard(disk, &set))
+    }
+
+    /// Marca libres las entradas de `set` y suelta sus grupos.
+    fn discard(&self, disk: &mut dyn Disk, set: &Set) -> Result<()> {
+        for (i, &slot) in set.slots.iter().enumerate() {
+            let mut raw = set.raw[i * ENTRY..][..ENTRY].to_vec();
+            raw[0] &= !IN_USE;
+            self.put(disk, slot, &raw)?;
+        }
+        self.release(disk, set)
+    }
+
     pub fn remove(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
         let (folder, name) = self.parent(disk, path)?;
         let set = self.find(disk, &folder, &name)?.ok_or(Error::NotFound)?;
@@ -706,15 +764,146 @@ impl Volume {
         if set.attributes() & READ_ONLY != 0 {
             return Err(Error::ReadOnly);
         }
-        self.change(disk, |disk| {
-            for (i, &slot) in set.slots.iter().enumerate() {
-                let mut raw = set.raw[i * ENTRY..][..ENTRY].to_vec();
-                raw[0] &= !IN_USE;
-                self.put(disk, slot, &raw)?;
-            }
-            self.release(disk, &set)
-        })
+        self.change(disk, |disk| self.discard(disk, &set))
     }
+}
+
+/// Formatea como exFAT vacío los `sectors` sectores que empiezan en `start`.
+pub fn create(disk: &mut dyn Disk, start: u64, sectors: u64) -> Result<()> {
+    const FAT_OFFSET: u64 = 128;
+    // Grupos de 4 KiB, 32 KiB o 128 KiB según el tamaño.
+    let shift: u8 = match sectors {
+        0..524_288 => 3,
+        524_288..67_108_864 => 6,
+        _ => 8,
+    };
+    let per_cluster = 1_u64 << shift;
+    let cluster_bytes = per_cluster as usize * SECTOR;
+    let fat_length = ((sectors / per_cluster + 2) * 4).div_ceil(SECTOR as u64);
+    let heap = (FAT_OFFSET + fat_length).next_multiple_of(per_cluster);
+    let clusters = u32::try_from(sectors.saturating_sub(heap) / per_cluster)
+        .unwrap_or(u32::MAX)
+        .min(0xFFFF_FFF5);
+    let fat_length = u32::try_from(fat_length).map_err(|_| Error::Full)?;
+    let bitmap_bytes = u64::from(clusters).div_ceil(8);
+    let bitmap = bitmap_bytes.div_ceil(cluster_bytes as u64) as u32;
+    let (upcase_at, root) = (2 + bitmap, 3 + bitmap);
+    if clusters < bitmap + 3 {
+        return Err(Error::Full);
+    }
+    let sector_of = |cluster: u32| start + heap + u64::from(cluster - 2) * per_cluster;
+
+    let zeros = [0; 8 * SECTOR];
+    let zero = |disk: &mut dyn Disk, first: u64, count: u64| -> Result<()> {
+        for at in (0..count).step_by(8) {
+            let length = (count - at).min(8) as usize * SECTOR;
+            write_sector(disk, first + at, &zeros[..length])?;
+        }
+        Ok(())
+    };
+    // La FAT y los grupos del mapa, las mayúsculas y la raíz.
+    zero(disk, start + FAT_OFFSET, u64::from(fat_length))?;
+    zero(disk, sector_of(2), u64::from(bitmap + 2) * per_cluster)?;
+
+    // FAT: el mapa encadenado; mayúsculas y raíz, de un grupo.
+    let mut table = [0; SECTOR];
+    let used = root + 1;
+    for cluster in 0..used.next_multiple_of(128) {
+        let value = match cluster {
+            0 => 0xFFFF_FFF8,
+            1 => END,
+            c if c >= used => 0,
+            c if c >= 2 && c < 1 + bitmap => c + 1,
+            _ => END,
+        };
+        put32(&mut table, (cluster % 128) as usize * 4, value);
+        if cluster % 128 == 127 {
+            write_sector(disk, start + FAT_OFFSET + u64::from(cluster / 128), &table)?;
+        }
+    }
+    // Ocupados: el mapa, las mayúsculas y la raíz.
+    let taken = bitmap + 2;
+    for sector in 0..taken.div_ceil(SECTOR as u32 * 8) {
+        let mut map = [0; SECTOR];
+        for bit in 0..SECTOR as u32 * 8 {
+            if sector * SECTOR as u32 * 8 + bit < taken {
+                map[(bit / 8) as usize] |= 1 << (bit % 8);
+            }
+        }
+        write_sector(disk, sector_of(2) + u64::from(sector), &map)?;
+    }
+    // Mayúsculas, comprimidas: solo cambian de la `a` a la `z`.
+    let letters = (u16::from(b'A')..=u16::from(b'Z')).chain([0xFFFF, 0xFF85]);
+    let mut upcase = [0; SECTOR];
+    let mut length = 0;
+    for unit in [0xFFFF, 0x0061].into_iter().chain(letters) {
+        upcase[length..length + 2].copy_from_slice(&unit.to_le_bytes());
+        length += 2;
+    }
+    write_sector(disk, sector_of(upcase_at), &upcase)?;
+    let sum = |sum: u32, &byte: &u8| sum.rotate_right(1).wrapping_add(u32::from(byte));
+
+    // La raíz: etiqueta, mapa y mayúsculas.
+    let mut entries = [0; SECTOR];
+    let label = "NANO DATA";
+    entries[0] = 0x83;
+    entries[1] = label.len() as u8;
+    for (i, byte) in label.bytes().enumerate() {
+        entries[2 + 2 * i] = byte;
+    }
+    entries[ENTRY] = BITMAP;
+    put32(&mut entries, ENTRY + 20, 2);
+    put64(&mut entries, ENTRY + 24, bitmap_bytes);
+    entries[2 * ENTRY] = UPCASE;
+    put32(
+        &mut entries,
+        2 * ENTRY + 4,
+        upcase[..length].iter().fold(0, sum),
+    );
+    put32(&mut entries, 2 * ENTRY + 20, upcase_at);
+    put64(&mut entries, 2 * ENTRY + 24, length as u64);
+    write_sector(disk, sector_of(root), &entries)?;
+
+    // La región de arranque, con su suma, y su copia.
+    let mut boot = [0; SECTOR];
+    boot[..11].copy_from_slice(b"\xEB\x76\x90EXFAT   ");
+    put64(&mut boot, 64, start);
+    put64(&mut boot, 72, sectors);
+    put32(&mut boot, 80, FAT_OFFSET as u32);
+    put32(&mut boot, 84, fat_length);
+    put32(&mut boot, 88, u32::try_from(heap).map_err(|_| Error::Full)?);
+    put32(&mut boot, 92, clusters);
+    put32(&mut boot, 96, root);
+    boot[100..104].copy_from_slice(b"NANO");
+    boot[104..106].copy_from_slice(&0x0100_u16.to_le_bytes());
+    boot[108..113].copy_from_slice(&[9, shift, 1, 0x80, 0xFF]);
+    boot[510..].copy_from_slice(&[0x55, 0xAA]);
+    let mut extended = [0; SECTOR];
+    extended[510..].copy_from_slice(&[0x55, 0xAA]);
+    let empty = [0; SECTOR];
+    let region = |index: u64| match index {
+        0 => &boot,
+        1..=8 => &extended,
+        _ => &empty,
+    };
+    // La marca de sucio y el porcentaje cambian: no entran en la suma.
+    let check = (0..11).fold(0, |total, index| {
+        let bytes = region(index).iter().enumerate();
+        bytes
+            .filter(|&(i, _)| index != 0 || !matches!(i, 106 | 107 | 112))
+            .fold(total, |total, (_, b)| sum(total, b))
+    });
+    let mut checksum = [0; SECTOR];
+    for (i, byte) in checksum.iter_mut().enumerate() {
+        *byte = check.to_le_bytes()[i % 4];
+    }
+    for copy in [0, 12] {
+        for index in 0..11 {
+            write_sector(disk, start + copy + index, region(index))?;
+        }
+        write_sector(disk, start + copy + 11, &checksum)?;
+    }
+    Ok(())
 }
 
 /// El nombre en UTF-16, si exFAT lo admite.
@@ -787,6 +976,28 @@ mod tests {
         }
     }
 
+    /// Con `NANO_EXFAT_MADE`, deja la imagen para que `fsck.exfat` la revise.
+    #[test]
+    fn formats_and_keeps_folders() {
+        for sectors in [80_000_u64, 600_000] {
+            let mut disk = Image(vec![0; (sectors + 8) as usize * 512]);
+            create(&mut disk, 8, sectors).unwrap();
+            let v = open(&mut disk, 8).expect("volume");
+            v.mkdir(&mut disk, b"N").unwrap();
+            v.mkdir(&mut disk, b"N/etc").unwrap();
+            assert_eq!(v.mkdir(&mut disk, b"n/ETC"), Err(Error::Exists));
+            let text: Vec<u8> = (0..100_000).map(|i| i as u8).collect();
+            v.write(&mut disk, b"N/etc/passwd", &text).unwrap();
+            assert_eq!(v.read(&mut disk, b"N/etc/passwd", 200_000).unwrap().0, text);
+            assert_eq!(v.rmdir(&mut disk, b"N/etc"), Err(Error::NotEmpty));
+            v.mkdir(&mut disk, b"gone").unwrap();
+            v.rmdir(&mut disk, b"gone").unwrap();
+            assert_eq!(v.list(&mut disk, b"").unwrap().len(), 1);
+            if let Ok(path) = std::env::var("NANO_EXFAT_MADE") {
+                std::fs::write(path, &disk.0[8 * 512..]).unwrap();
+            }
+        }
+    }
     /// Con `NANO_EXFAT_IMAGE` apuntando a una imagen que Linux haya llenado con
     /// `seed.txt` y `folder/`, la modifica para que se revise después.
     #[test]
