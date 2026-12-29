@@ -31,4 +31,4 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 
 Pendiente, sin orden decidido: partición de datos en lo instalado, acceso con usuario en la terminal del escritorio, catálogo remoto firmado y más pruebas en hardware real.
 
-El subsistema de controladores tiene su inventario y sus etapas: [Nano Hardware](HARDWARE.es.md). Hechas las etapas 1 a 3; la 4 (interrupciones) está hecha en QEMU; sigue la 5, el IOMMU.
+El subsistema de controladores tiene su inventario y sus etapas: [Nano Hardware](HARDWARE.es.md). Hechas las etapas 1 a 3; las etapas 4 (interrupciones) y 5 (IOMMU) están hechas en QEMU.

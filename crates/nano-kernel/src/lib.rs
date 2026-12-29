@@ -47,15 +47,18 @@ pub mod paging_x86_64;
 pub mod pci;
 pub mod pe;
 pub mod process;
+pub mod riscv_iommu;
 pub mod rndis;
 pub mod rtc;
 pub mod shell;
+pub mod smmu;
 pub mod system;
 pub mod tablet;
 pub mod usb;
 mod users;
 pub use users::is_admin;
 pub mod virtio;
+pub mod vtd;
 
 use core::fmt::{self, Write};
 use memory::{FrameAllocator, MemoryRegion, MemoryStats};

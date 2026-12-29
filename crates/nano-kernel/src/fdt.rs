@@ -43,6 +43,8 @@ pub struct Machine {
     pub timebase: u64,
     /// RISC-V con AIA: hay IMSIC y APLIC en lugar del PLIC.
     pub aia: bool,
+    /// Registros de la IOMMU: SMMUv3 en ARM64, la de RISC-V en RISC-V.
+    pub iommu: Option<u64>,
     /// Puente PCIe genérico (ECAM), si lo hay.
     pub pci: Option<PciHost>,
     /// Argumentos de arranque (`/chosen/bootargs`), recortados si no caben.
@@ -85,6 +87,7 @@ struct Node<'a> {
     columns: &'a [u8],
     keymap: &'a [u8],
     active_low: bool,
+    iommu: bool,
 }
 
 impl Node<'_> {
@@ -192,6 +195,7 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
         reserved: Ranges::default(),
         timebase: 0,
         aia: false,
+        iommu: None,
         pci: None,
         bootargs: [0; 128],
         boot_volume: None,
@@ -227,6 +231,9 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                 if node.gpio {
                     machine.gpio = machine.gpio.or_else(|| be64(node.reg, 0));
                 }
+                if node.iommu {
+                    machine.iommu = machine.iommu.or_else(|| be64(node.reg, 0));
+                }
                 node = Node::default();
                 let name = cstr(blob, at)?;
                 at += (name.len() + 1).next_multiple_of(4);
@@ -241,6 +248,9 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                 machine.keypad = machine.keypad.or_else(|| node.keypad());
                 if node.gpio {
                     machine.gpio = machine.gpio.or_else(|| be64(node.reg, 0));
+                }
+                if node.iommu {
+                    machine.iommu = machine.iommu.or_else(|| be64(node.reg, 0));
                 }
                 node = Node::default();
                 depth -= 1;
@@ -262,6 +272,9 @@ pub fn parse(blob: &[u8]) -> Option<Machine> {
                         machine.aia |= names.clone().any(|n| n == b"riscv,imsics");
                         node.pci = names.clone().any(|n| n == b"pci-host-ecam-generic");
                         node.gpio = names.clone().any(|n| n == b"arm,pl061");
+                        node.iommu = names
+                            .clone()
+                            .any(|n| n == b"arm,smmu-v3" || n == b"riscv,iommu");
                         node.matrix = names.any(|n| n == b"gpio-matrix-keypad");
                     }
                     b"ranges" => node.ranges = value,

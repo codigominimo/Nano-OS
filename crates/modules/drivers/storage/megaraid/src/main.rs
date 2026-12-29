@@ -58,10 +58,10 @@ const SGL64: u16 = 0x02;
 const DIR_WRITE: u16 = 0x08;
 const DIR_READ: u16 = 0x10;
 
-// Todo en un marco: orden, sense y cola de respuestas que exige `INIT`.
+// En un marco: orden, sense y la descripción de la cola de respuestas que
+// exige `INIT`. La cola va en otro.
 const SENSE: u64 = 1024;
 const QUEUE_INFO: u64 = 2048;
-const REPLIES: u64 = 2304;
 const PRODUCER: u64 = 3072;
 const CONSUMER: u64 = 3076;
 
@@ -149,6 +149,11 @@ fn open(host: &Host, device: PciDevice) -> Option<MegaRaid> {
     if frame >> 32 != 0 {
         return None;
     }
+    // La tarjeta da la vuelta a la cola tras tantos huecos como órdenes admite,
+    // y no acepta que se declaren más. Si no caben en un marco, no se anota.
+    let entries = read(base + FIRMWARE_STATE) & 0xFFFF;
+    let fits = entries <= 1024;
+    let replies = kernel.page()?;
     let mut adapter = MegaRaid {
         sleep: None,
         base,
@@ -159,8 +164,8 @@ fn open(host: &Host, device: PciDevice) -> Option<MegaRaid> {
     let page = unsafe { bytes(frame) };
     page.fill(0);
     let info = QUEUE_INFO as usize;
-    page[info + 4..info + 8].copy_from_slice(&16_u32.to_le_bytes());
-    page[info + 8..info + 16].copy_from_slice(&(frame + REPLIES).to_le_bytes());
+    page[info + 4..info + 8].copy_from_slice(&entries.min(1024).to_le_bytes());
+    page[info + 8..info + 16].copy_from_slice(&replies.to_le_bytes());
     page[info + 16..info + 24].copy_from_slice(&(frame + PRODUCER).to_le_bytes());
     page[info + 24..info + 32].copy_from_slice(&(frame + CONSUMER).to_le_bytes());
     page[0] = INIT;
@@ -174,13 +179,18 @@ fn open(host: &Host, device: PciDevice) -> Option<MegaRaid> {
         pending: REPLY_PENDING,
         enable: base + OUTBOUND_MASK,
         on: !REPLY_PENDING,
-        off: u32::MAX,
+        // No se enmascara nunca: la tarjeta de QEMU se reinicia al hacerlo y
+        // olvida su cola de respuestas.
+        off: !REPLY_PENDING,
     };
-    adapter.sleep = Sleeper::new(host, kernel, registers);
-    if let Some(sleeper) = adapter.sleep
+    let sleeper = Sleeper::new(host, kernel, registers);
+    // Sin enmascarar, solo un aviso por mensaje se puede dejar sin callar.
+    if let Some(sleeper) = sleeper
+        && fits
         && pci::message_signalled(kernel, pci)
     {
         sleeper.exclusive();
+        adapter.sleep = Some(sleeper);
     }
     Some(adapter)
 }

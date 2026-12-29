@@ -39,6 +39,21 @@ pub const DEVICES: &[u64] = &[
     APLIC + 0x3000,
 ];
 
+pub use nano_kernel::riscv_iommu::Iommu;
+pub const IOMMU_NAME: &str = "riscv";
+pub const IOMMU_PAGES: &[u64] = &[0];
+
+/// Antes de avisar a la unidad, que lo escrito en memoria sea visible.
+pub fn barrier() {
+    // SAFETY: solo ordena accesos.
+    unsafe { asm!("fence iorw, iorw") };
+}
+
+/// Página donde caen los avisos por mensaje: el fichero del IMSIC.
+pub fn message_page() -> Option<u64> {
+    AIA.load(Ordering::Relaxed).then_some(IMSIC)
+}
+
 /// Con AIA: fichero de interrupciones del hart 0 y APLIC del modo S.
 const IMSIC: u64 = 0x2800_0000;
 const APLIC: u64 = 0x0D00_0000;

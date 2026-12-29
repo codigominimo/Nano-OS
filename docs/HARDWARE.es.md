@@ -19,7 +19,7 @@ Cómo leer las pruebas: **QEMU** = probado en máquina virtual según las prueba
 | I2C, SPI, GPIO | DesignWare I2C y SPI de Intel LPSS, matriz sobre PL061 | un bus común |
 | SDIO | nada | todo |
 | Interrupciones | temporizador; MSI y MSI-X (x86-64, ARM64, RISC-V con AIA), líneas por IOAPIC o PIC (x86-64), GIC y PLIC; discos, red cableada y virtio-net, xHCI | líneas 16-23 (piden AML); teclado, ratón y pantalla virtio sondean; sin probar en hardware real |
-| DMA | cada controlador pide marcos y da direcciones físicas | API de DMA e IOMMU: un dispositivo puede leer y escribir toda la RAM |
+| DMA | cada controlador pide marcos y da direcciones físicas; con IOMMU (VT-d, SMMUv3, RISC-V), un controlador cargable solo alcanza los suyos | los integrados en el kernel ven toda la RAM; AMD-Vi; sin probar en hardware real |
 | Recursos | `map_mmio` mapea lo que se le pida | reparto y detección de conflictos |
 | Controladores cargables | PE o ELF firmados, ABI 6 | dan disco, red y watchdog; registran parada e interrupción; corren con todo el privilegio |
 | Manifiestos | nombre, versión, tipo, arquitecturas, ABI, dependencias, `hardware` o `class` | fabricante, firmware, capacidades, limitaciones, estado de las pruebas |
@@ -118,6 +118,8 @@ Etapa 2, hasta ahora: un controlador cargable solo puede mapear las BAR de su di
 Etapa 3: las tarjetas de red viven en `nano-driver`; en ARM64 y RISC-V son controladores cargables que van en el medio de instalación (`intel-net-virt`, `realtek-net-virt`, `vmxnet3-virt`), probados en QEMU sirviendo una web. x86-64 las sigue llevando enlazadas, porque las necesita para descargar. `cargo xtask nics` ejecuta solo estas pruebas.
 
 Etapa 4: la interfaz de controladores 6 añade `wait`, que duerme hasta la siguiente interrupción. Así esperan NVMe, AHCI, IDE, virtio-blk, virtio-scsi, PVSCSI, LSI (mptsas), MegaRAID, SD/eMMC y el controlador xHCI; las tarjetas de red avisan al recibir, para despertar al kernel. x86-64 usa MSI o MSI-X y, si no, la línea ISA por el IOAPIC (o el PIC si no lo hay); ARM64, MSI y MSI-X por GICv2m o INTx; RISC-V, INTx por el PLIC o, con `aia=aplic-imsic`, APLIC e IMSIC. Probado en QEMU (`cargo xtask disks`, `nics`, `irqs`). `irqs` comprueba la entrega de NVMe, AHCI y virtio-blk; `disks`, la de virtio-scsi, PVSCSI, mptsas y MegaRAID en x86-64. La de SD se confirmó una vez forzando la espera, porque la tarjeta emulada contesta al instante. La entrega a IDE, a las tarjetas de red y a xHCI no la comprueba ninguna prueba: solo que siguen funcionando. El kernel sigue siendo de un solo hilo. No se ha probado en hardware real.
+
+Etapa 5: con IOMMU (VT-d en x86-64, SMMUv3 en ARM64, la de RISC-V), cada controlador cargable solo alcanza por DMA los marcos que él mismo pide; el primer marco le quita todo lo demás. Los integrados en el kernel y los dispositivos sin controlador siguen viendo toda la RAM, y no hay reasignación de interrupciones. Probado en QEMU con `cargo xtask disks`: cada disco cargable se repite confinado, sin accesos rechazados (virtio-scsi solo en ARM64 y RISC-V, y sin `iommu_platform`, así que no pasa por la IOMMU). QEMU 11.1 exige en RISC-V el bit U en las entradas intermedias de la tabla, que la especificación reserva: se pone, y en hardware estricto podría fallar. La SMMU y la IOMMU de RISC-V solo cubren el bus 0. No hay AMD-Vi ni se ha probado en hardware real.
 
 ## 5. Para probar en hardware real
 

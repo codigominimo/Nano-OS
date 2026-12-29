@@ -768,7 +768,7 @@ fn other_disks(machine: &Machine) -> Result<(), String> {
         repo::Log::default(),
     )?;
     let repository = format!("nano.repo=10.0.2.2:{port}");
-    for (name, module, devices) in [
+    for (name, module, devices, confined) in [
         ("sata", "ahci", "ahci,id=sata ide-hd,drive=d0,bus=sata.0"),
         ("nvme", "nvme", "nvme,drive=d0,serial=nano"),
         (
@@ -789,13 +789,26 @@ fn other_disks(machine: &Machine) -> Result<(), String> {
         ),
         ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
         ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|disk| [(disk, false), (disk, true)])
+    .map(|((name, module, devices), confined)| (name, module, devices, confined))
+    {
         let path = root().join(format!("build/virt-{}-{name}.img", machine.name));
         let mut image = vec![0; 16 << 20];
         image[..9].copy_from_slice(b"NANO-READ");
         fs::write(&path, image).map_err(|e| e.to_string())?;
         let drive = format!("file={},format=raw,if=none,id=d0", path.display());
         let mut args = machine.args.to_vec();
+        let (option, unit) = if machine.name == "arm64" {
+            ("iommu=smmuv3", "NANO iommu=smmuv3")
+        } else {
+            ("iommu-sys=on", "NANO iommu=riscv")
+        };
+        let board = format!("{},{option}", args[1]);
+        if confined {
+            args[1] = &board;
+        }
         args.extend(["-drive", &drive]);
         for device in devices.split_whitespace() {
             args.extend(["-device", device]);
@@ -815,11 +828,21 @@ fn other_disks(machine: &Machine) -> Result<(), String> {
             expect(&run, QEMU_SUCCESS, &[wanted, "NANO READY"])
                 .map_err(|e| format!("{} {name}: {e}", machine.name))?;
         }
+        if confined && (!run.serial.contains(unit) || run.serial.contains("iommu.fault")) {
+            return Err(format!(
+                "{} {name}: la IOMMU no está bien:\n{}",
+                machine.name, run.serial
+            ));
+        }
         let written = fs::read(&path).map_err(|e| e.to_string())?;
         if written[512..522] != *b"NANO-WRITE" {
             return Err(format!("{} {name}: la escritura no llegó", machine.name));
         }
-        println!("ok {}::disk-{name}", machine.name);
+        println!(
+            "ok {}::disk-{name}{}",
+            machine.name,
+            if confined { "-iommu" } else { "" }
+        );
     }
     Ok(())
 }
