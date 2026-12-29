@@ -2,6 +2,8 @@
 
 **English** · [Castellano](PHASE-6.es.md)
 
+> Report written when the phase closed. For the current state see the [roadmap](../ROADMAP.md) and [hardware](../HARDWARE.md).
+
 ## Delivered
 
 - `virtio-blk` driver as a module (only activated if there is a disk).

@@ -2,6 +2,8 @@
 
 [English](PHASE-9.md) · **Castellano**
 
+> Informe de cuando se cerró la fase. El estado actual está en la [hoja de ruta](../ROADMAP.es.md) y en [hardware](../HARDWARE.es.md).
+
 ## Entregado
 
 - `nano-ai`: lector GGUF y modelos Llama en `f32`, en CPU. `no_std`, sin `unsafe`, sin reservas de memoria y sin dependencias; trae su propia exponencial, raíz, seno y coseno.

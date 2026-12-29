@@ -2,6 +2,8 @@
 
 [English](PHASE-1.md) · **Castellano**
 
+> Informe de cuando se cerró la fase. El estado actual está en la [hoja de ruta](../ROADMAP.es.md) y en [hardware](../HARDWARE.es.md).
+
 ## Entorno
 
 Windows 11, AMD Ryzen 7 3750H, Rust 1.100.1, QEMU 11.1.0 (emulación TCG, máquina `q35`, 256 MiB, sin red).

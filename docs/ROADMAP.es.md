@@ -17,7 +17,7 @@ Cada fase entrega código, pruebas, regresión de las anteriores e informe en `r
 | 9 ✅ | AI: GGUF e inferencia con un modelo pequeño | Presupuesto de memoria medido, sin prometer modelos concretos |
 | 10 ✅ | ARM64 y RISC-V | La misma batería básica en ambos |
 
-Pendiente de la instalación, sin fase asignada: dependencias entre paquetes y registro del hardware no soportado.
+Pendiente de la instalación, sin fase asignada: dependencias entre paquetes.
 
 Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con datos de coste.
 
@@ -31,4 +31,12 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 
 Pendiente, sin orden decidido: partición de datos en lo instalado, acceso con usuario en la terminal del escritorio, catálogo remoto firmado y más pruebas en hardware real.
 
-El subsistema de controladores tiene su inventario y sus etapas: [Nano Hardware](HARDWARE.es.md). Hechas las etapas 1 a 3; las etapas 4 (interrupciones) y 5 (IOMMU) están hechas en QEMU.
+El subsistema de controladores tiene su inventario y sus etapas en [Nano Hardware](HARDWARE.es.md):
+
+| Etapa | Estado |
+|---|---|
+| 1 a 3: registro, ABI de controlador, red y USB portables | hechas, probadas en QEMU |
+| 4: interrupciones | hecha, probada en QEMU |
+| 5: IOMMU | hecha, probada en QEMU |
+| 6: portátiles y tablets | escrita en parte, **no validada** en ningún equipo |
+| 7: Wi-Fi | pendiente |

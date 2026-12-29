@@ -92,6 +92,7 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
     }
     let mut bases = pci_bases(platform, devices);
     bases.extend(state.bases.drain(..).map(|base| (None, base)));
+    let mut ready = 0;
     for (owner, base) in bases {
         if platform.map_mmio(base, 0x1000).is_err() {
             continue;
@@ -108,6 +109,7 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
         if let Some(device) = owner {
             nano_kernel::device::claimed(device, "lpss-i2c");
         }
+        ready += 1;
         let _ = writeln!(Serial, "NANO i2c.bus=ready base={base:#x}");
         for chip in &state.chips {
             if chip.hid {
@@ -125,8 +127,27 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
                     });
                 }
             } else {
-                identify(&mut registers, chip);
+                identify(&mut registers, chip, platform.tsc_khz);
             }
+        }
+    }
+    // Lo que no respondió en ningún bus queda dicho: en un equipo sin puerto
+    // serie es la única pista.
+    if ready == 0 {
+        let _ = writeln!(Serial, "NANO i2c.bus=none chips={}", state.chips.len());
+    }
+    for chip in state.chips.iter().filter(|c| c.hid) {
+        if !state
+            .active
+            .iter()
+            .any(|a| a.device.address == chip.address)
+        {
+            let _ = writeln!(
+                Serial,
+                "NANO i2c.hid=failed id={} address={:#04x}",
+                chip.id.as_str(),
+                chip.address
+            );
         }
     }
     // Cada lectura ocupa el bus: cien veces por segundo bastan.
@@ -134,7 +155,7 @@ pub fn start(platform: &mut Platform, devices: &[pci::Device]) {
 }
 
 /// Chips que no son de entrada: se leen registros, sin configurarlos.
-fn identify(registers: &mut Mmio, chip: &Chip) {
+fn identify(registers: &mut Mmio, chip: &Chip, tsc_khz: u64) {
     let mut byte = [0_u8; 2];
     let id = chip.id.as_str();
     let (name, found) = match id {
@@ -151,12 +172,20 @@ fn identify(registers: &mut Mmio, chip: &Chip) {
         ),
         _ => return,
     };
-    if found {
-        let _ = writeln!(
-            Serial,
-            "NANO i2c.{name}={id} chip={:#06x}",
-            u16::from_be_bytes(byte)
-        );
+    if !found {
+        return;
+    }
+    let _ = writeln!(
+        Serial,
+        "NANO i2c.{name}={id} chip={:#06x}",
+        u16::from_be_bytes(byte)
+    );
+    if name == "accelerometer" && i2c::accelerometer_start(registers, chip.address) {
+        // Una muestra a 50 Hz tarda 20 ms.
+        let _ = nano_driver::virtio::wait_ms(tsc_khz, 30, || false);
+        if let Some([x, y, z]) = i2c::acceleration(registers, chip.address) {
+            let _ = writeln!(Serial, "NANO i2c.acceleration={id} x={x} y={y} z={z}");
+        }
     }
 }
 

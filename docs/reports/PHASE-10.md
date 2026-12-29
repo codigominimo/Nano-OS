@@ -2,6 +2,8 @@
 
 **English** · [Castellano](PHASE-10.es.md)
 
+> Report written when the phase closed. For the current state see the [roadmap](../ROADMAP.md) and [hardware](../HARDWARE.md).
+
 ## Delivered
 
 - `nano-virt`: boot on QEMU's `virt` machines for AArch64 (EL1) and RISC-V (S mode over OpenSBI), loaded with `-kernel`.

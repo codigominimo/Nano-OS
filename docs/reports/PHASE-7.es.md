@@ -3,6 +3,8 @@
 
 [English](PHASE-7.md) · **Castellano**
 
+> Informe de cuando se cerró la fase. El estado actual está en la [hoja de ruta](../ROADMAP.es.md) y en [hardware](../HARDWARE.es.md).
+
 ## Entregado
 
 - Controlador `virtio-net` como módulo (solo si hay tarjeta); el transporte virtio admite varias colas.

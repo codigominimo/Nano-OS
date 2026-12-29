@@ -2,6 +2,8 @@
 
 [English](PHASE-8.md) · **Castellano**
 
+> Informe de cuando se cerró la fase. El estado actual está en la [hoja de ruta](../ROADMAP.es.md) y en [hardware](../HARDWARE.es.md).
+
 ## Entregado
 
 - Pantalla lineal que deja el firmware (GOP), mapeada solo en el proceso que la pide.

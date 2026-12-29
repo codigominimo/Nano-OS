@@ -190,4 +190,4 @@ nano run
 
 Cada aplicación es un proceso en modo usuario con su propio espacio de
 direcciones, y solo puede hacer las llamadas permitidas. Falta: firma de
-paquetes, usuarios, límites de disco y ASLR. Ver [aplicaciones](APPS.es.md).
+paquetes, límites de disco y ASLR. Ver [aplicaciones](APPS.es.md).

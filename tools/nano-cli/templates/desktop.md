@@ -1,5 +1,16 @@
 # {name}
 
+**Nano OS does not offer windows to applications yet.** This project builds, packages and runs in the terminal; it draws nothing.
+
+```powershell
+nano package
+nano run
+```
+
+In Nano OS: `nano install /0/{name}_0.1.0.nano` and `nano run {name}`.
+
+---
+
 **Nano OS aún no ofrece ventanas a las aplicaciones.** Este proyecto compila, se
 empaqueta y se ejecuta en la terminal; no dibuja nada ni finge hacerlo.
 

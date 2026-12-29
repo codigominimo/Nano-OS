@@ -2,6 +2,8 @@
 
 **English** · [Castellano](PHASE-1.es.md)
 
+> Report written when the phase closed. For the current state see the [roadmap](../ROADMAP.md) and [hardware](../HARDWARE.md).
+
 ## Environment
 
 Windows 11, AMD Ryzen 7 3750H, Rust 1.100.1, QEMU 11.1.0 (TCG emulation, `q35` machine, 256 MiB, no network).

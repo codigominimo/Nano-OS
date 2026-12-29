@@ -117,7 +117,7 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
             b"FACP" => fadt = acpi::fadt(table.data),
             b"SSDT" => {
                 off = off.or_else(|| acpi::s5(table.data));
-                report_serial_buses(table.data);
+                report_serial_buses(table.data, read);
             }
             _ => {}
         }
@@ -125,7 +125,7 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
     // La DSDT no está en el índice: la señala la FADT.
     let dsdt = acpi::load(fadt.dsdt, read);
     if let Some(table) = dsdt {
-        report_serial_buses(table.data);
+        report_serial_buses(table.data, read);
     }
     let off = dsdt.and_then(|t| acpi::s5(t.data)).or(off);
     let _ = writeln!(Serial, "NANO acpi.poweroff={}", off.is_some());
@@ -142,10 +142,19 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
 }
 
 /// Lo que cuelga de I2C y SPI aún no tiene controlador: se anota.
-fn report_serial_buses(table: &[u8]) {
+fn report_serial_buses(table: &[u8], read: impl Fn(u64, usize) -> Option<&'static [u8]>) {
     aml::scan(table, |found| {
         let _ = match found {
-            aml::Found::Controller { id, name, base } => {
+            aml::Found::Controller {
+                id,
+                name,
+                base,
+                stored,
+            } => {
+                let base = stored
+                    .and_then(|at| read(at, 4))
+                    .and_then(|b| b.first_chunk())
+                    .map_or(base, |&b| u32::from_le_bytes(b));
                 crate::i2c::controller(base);
                 writeln!(
                     Serial,

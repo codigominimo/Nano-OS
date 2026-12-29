@@ -2,6 +2,8 @@
 
 [English](PHASE-10.md) · **Castellano**
 
+> Informe de cuando se cerró la fase. El estado actual está en la [hoja de ruta](../ROADMAP.es.md) y en [hardware](../HARDWARE.es.md).
+
 ## Entregado
 
 - `nano-virt`: arranque en las máquinas `virt` de QEMU para AArch64 (EL1) y RISC-V (modo S sobre OpenSBI), cargado con `-kernel`.

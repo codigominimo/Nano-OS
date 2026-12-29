@@ -2,6 +2,8 @@
 
 [English](PHASE-6.md) · **Castellano**
 
+> Informe de cuando se cerró la fase. El estado actual está en la [hoja de ruta](../ROADMAP.es.md) y en [hardware](../HARDWARE.es.md).
+
 ## Entregado
 
 - Controlador `virtio-blk` como módulo (solo se activa si hay disco).
