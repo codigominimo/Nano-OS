@@ -186,7 +186,7 @@ fn remove_tree(files: &mut Files, path: &str) -> Result<(), Failure> {
 }
 
 /// Copia por trozos: el archivo no tiene que caber en memoria.
-fn copy_file(files: &mut Files, from: &str, to: &str) -> Result<(), Failure> {
+pub(crate) fn copy_file(files: &mut Files, from: &str, to: &str) -> Result<(), Failure> {
     const PIECE: usize = 1 << 20;
     let mut piece = files.part(from, 0, PIECE)?;
     files.save(to, &piece)?;

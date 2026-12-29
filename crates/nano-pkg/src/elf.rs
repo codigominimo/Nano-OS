@@ -18,8 +18,8 @@ pub struct Segment {
     pub address: u64,
     /// Bytes que ocupa en memoria.
     pub size: u64,
-    file_offset: u64,
-    file_size: u64,
+    pub file_offset: u64,
+    pub file_size: u64,
     pub write: bool,
     pub execute: bool,
 }
@@ -42,6 +42,14 @@ fn word(data: &[u8], at: usize) -> Option<u32> {
 
 fn long(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(*data.get(at..)?.first_chunk()?))
+}
+
+/// El valor de la nota de ese nombre y tipo en el contenido de un segmento.
+pub fn note_in<'a>(data: &'a [u8], name: &[u8], kind: u32) -> Option<&'a [u8]> {
+    let value = 12 + name.len().next_multiple_of(4);
+    (word(data, 0)? as usize == name.len() && word(data, 8)? == kind).then_some(())?;
+    (data.get(12..12 + name.len())? == name).then_some(())?;
+    data.get(value..value.checked_add(word(data, 4)? as usize)?)
 }
 
 /// Un ejecutable de dirección fija (`ET_EXEC`) como imagen de memoria, desde su
@@ -117,18 +125,10 @@ impl<'a> Image<'a> {
         self.of_type(LOAD)
     }
 
-    /// El valor de la nota de ese nombre y tipo.
-    pub fn note(&self, name: &[u8], kind: u32) -> Option<&[u8]> {
+    /// Los segmentos que guardan notas.
+    pub fn notes(&self) -> impl Iterator<Item = Segment> + '_ {
         const NOTE: u32 = 4;
-        self.of_type(NOTE).find_map(|segment| {
-            let from = usize::try_from(segment.file_offset).ok()?;
-            let length = usize::try_from(segment.file_size).ok()?;
-            let data = self.file.get(from..from.checked_add(length)?)?;
-            let value = 12 + name.len().next_multiple_of(4);
-            (word(data, 0)? as usize == name.len() && word(data, 8)? == kind).then_some(())?;
-            (data.get(12..12 + name.len())? == name).then_some(())?;
-            data.get(value..value.checked_add(word(data, 4)? as usize)?)
-        })
+        self.of_type(NOTE)
     }
 
     /// Bytes que ocupa la imagen desde su base.

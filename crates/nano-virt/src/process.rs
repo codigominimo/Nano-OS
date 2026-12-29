@@ -19,6 +19,7 @@ use nano_kernel::elf;
 use nano_kernel::input::key;
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
+use nano_kernel::pager::{Program, Space};
 use nano_kernel::paging39::{self, Kind, Tables};
 use nano_kernel::process::{Scheduler, SendError, State};
 use nano_kernel::shell::{self, Command, Output, Shell};
@@ -74,6 +75,72 @@ struct Process {
     root: u64,
     frames: Vec<u64>,
     context: Box<Context>,
+    /// El programa que se carga según se usa: solo las aplicaciones de disco.
+    pager: Option<Program>,
+}
+
+/// Las páginas de una aplicación, para el paginador.
+struct UserSpace<'a, 'b> {
+    memory: Owned<'a, 'b>,
+    root: u64,
+    spare: u64,
+}
+
+impl Space for UserSpace<'_, '_> {
+    fn mapped(&mut self, page: u64) -> bool {
+        paging39::lookup_user(&mut self.memory, arch::PAGING, self.root, page).is_some()
+    }
+
+    fn fresh(&mut self) -> Option<u64> {
+        if self.memory.frames.free_bytes() <= self.spare {
+            return None;
+        }
+        self.memory.frame()
+    }
+
+    fn unmap(&mut self, page: u64) {
+        // La TLB se invalida al volver a la raíz del proceso.
+        paging39::unmap_user(&mut self.memory, arch::PAGING, self.root, page);
+    }
+
+    fn bytes(&mut self, frame: u64) -> &mut [u8] {
+        // SAFETY: marco del proceso, mapeado en identidad y sin más usos.
+        unsafe { core::slice::from_raw_parts_mut(frame as *mut u8, PAGE_SIZE as usize) }
+    }
+
+    fn map(&mut self, page: u64, frame: u64, write: bool, execute: bool) -> bool {
+        let kind = match (write, execute) {
+            (true, _) => Kind::Data,
+            (false, true) => Kind::Code,
+            (false, false) => Kind::ReadOnly,
+        };
+        if execute {
+            arch::sync_code(frame, PAGE_SIZE);
+        }
+        paging39::map_user(&mut self.memory, arch::PAGING, self.root, page, frame, kind).is_ok()
+    }
+}
+
+/// El espacio de una aplicación: lo del kernel y la pila; lo demás se carga al
+/// usarlo.
+fn empty_space(
+    frames: &mut FrameAllocator,
+    owned: &mut Vec<u64>,
+    kernel_root: u64,
+) -> Result<u64, &'static str> {
+    let mut memory = Owned { frames, owned };
+    let root = memory.frame().ok_or("out of memory")?;
+    for index in 0..512 {
+        let entry = memory.read(kernel_root, index);
+        memory.write(root, index, entry);
+    }
+    for page in 1..=STACK_PAGES {
+        let frame = memory.frame().ok_or("out of memory")?;
+        let address = USER_END - page * PAGE_SIZE;
+        paging39::map_user(&mut memory, arch::PAGING, root, address, frame, Kind::Data)
+            .map_err(|_| "could not map")?;
+    }
+    Ok(root)
 }
 
 /// Espacio de direcciones con la imagen y la pila.
@@ -271,11 +338,14 @@ impl Runtime<'_, '_> {
 
     fn call(&mut self, pid: usize, number: u64, [first, second, third]: [u64; 3]) -> Next {
         let root = self.processes[pid - 1].root;
-        let frames = &mut *self.frames;
         let application = self.job.as_ref().is_some_and(|job| job.pid == pid);
         if application && !app::allowed(number) {
             return Next::Return(error::DENIED);
         }
+        if application {
+            self.prepare(pid, number, [first, second, third]);
+        }
+        let frames = &mut *self.frames;
         let result = match number {
             call::VERSION => nano_abi::VERSION,
             call::WRITE if application => {
@@ -592,11 +662,61 @@ impl Runtime<'_, '_> {
                     self.kill(pid, format_args!("reason=budget"));
                 }
             }
-            Trap::Fault { address, .. } if self.grow_stack(pid, address) => {}
+            Trap::Fault { address, .. }
+                if self.page_in(pid, address) || self.grow_stack(pid, address) => {}
             Trap::Fault { address, cause } => {
                 self.kill(pid, format_args!("cause={cause:#x} address={address:#x}"))
             }
         }
+    }
+
+    /// Hace algo con el paginador de `pid`, si es una aplicación de disco.
+    fn paged<R>(
+        &mut self,
+        pid: usize,
+        action: impl FnOnce(&mut Program, &mut Files, &mut UserSpace) -> R,
+    ) -> Option<R> {
+        let process = &mut self.processes[pid - 1];
+        let pager = process.pager.as_mut()?;
+        let mut space = UserSpace {
+            memory: Owned {
+                frames: &mut *self.frames,
+                owned: &mut process.frames,
+            },
+            root: process.root,
+            spare: self.spare,
+        };
+        Some(action(pager, &mut self.files, &mut space))
+    }
+
+    /// Carga la página del programa que se ha tocado por primera vez.
+    fn page_in(&mut self, pid: usize, address: u64) -> bool {
+        let done = self.paged(pid, |pager, files, space| {
+            pager.fault(files, space, address)
+        });
+        // Se lee del disco: no cuenta como bucle.
+        if done == Some(true) {
+            self.scheduler.refill(pid);
+        }
+        done == Some(true)
+    }
+
+    /// Carga lo que la llamada de una aplicación va a copiar.
+    fn prepare(&mut self, pid: usize, number: u64, arguments: [u64; 3]) {
+        let root = self.processes[pid - 1].root;
+        self.paged(pid, |pager, files, space| {
+            for (address, length) in app::buffers(number, arguments) {
+                pager.touch(files, space, address, length);
+            }
+            let mut request = [0; 24];
+            if (call::READ_FILE..=call::MKDIR).contains(&number)
+                && !matches!(number, call::STAT | call::LIST)
+                && user_copy(space.memory.frames, root, arguments[2], &mut request, false)
+            {
+                let (address, length) = app::data(&request);
+                pager.touch(files, space, address, length);
+            }
+        });
     }
 
     /// Amplía la pila de `pid` hasta `address`, mientras quede memoria para el
@@ -605,12 +725,26 @@ impl Runtime<'_, '_> {
         if !(USER_END - STACK_ROOM..USER_END).contains(&address) {
             return false;
         }
+        let page = address - address % PAGE_SIZE;
+        // Una aplicación puede ceder sus páginas de solo lectura.
+        let paged = self.paged(pid, |pager, _, space| {
+            if space.mapped(page) {
+                return false;
+            }
+            let Some(frame) = pager.frame(space) else {
+                return false;
+            };
+            space.bytes(frame).fill(0);
+            space.map(page, frame, true, false)
+        });
+        if let Some(done) = paged {
+            return done;
+        }
         let process = &mut self.processes[pid - 1];
         let mut memory = Owned {
             frames: &mut *self.frames,
             owned: &mut process.frames,
         };
-        let page = address - address % PAGE_SIZE;
         if memory.frames.free_bytes() <= self.spare
             || paging39::lookup_user(&mut memory, arch::PAGING, process.root, page).is_some()
         {
@@ -664,12 +798,11 @@ impl Runtime<'_, '_> {
         let Some(launch) = app::fetch(&mut self.files, line, arch::ELF_MACHINE, out) else {
             return false;
         };
-        let (name, file) = (launch.name, launch.program);
+        let (name, program) = (launch.name, launch.program);
         let pid = self.slot.unwrap_or(self.processes.len() + 1);
         let mut owned = Vec::new();
-        let loaded = load(self.frames, &mut owned, self.kernel_root, pid as u64, &file);
-        let (root, context) = match loaded {
-            Ok(loaded) => loaded,
+        let root = match empty_space(self.frames, &mut owned, self.kernel_root) {
+            Ok(root) => root,
             Err(reason) => {
                 for frame in owned {
                     let _ = self.frames.free(frame);
@@ -678,11 +811,13 @@ impl Runtime<'_, '_> {
                 return false;
             }
         };
+        let source = program.path.clone();
         let process = Process {
             name: name.clone(),
             root,
             frames: owned,
-            context,
+            context: Box::new(Context::new(program.entry, USER_END - 16, pid as u64)),
+            pager: Some(program),
         };
         if self.slot.replace(pid).is_some() {
             self.processes[pid - 1] = process;
@@ -701,6 +836,7 @@ impl Runtime<'_, '_> {
             status: None,
             reads_files: launch.reads_files,
             writes_files: launch.writes_files,
+            program: source,
             input: Input::default(),
         });
         true
@@ -789,6 +925,7 @@ pub fn run(
                     root,
                     frames: owned,
                     context,
+                    pager: None,
                 });
                 println!("NANO process.spawn pid={pid} name={name}");
             }

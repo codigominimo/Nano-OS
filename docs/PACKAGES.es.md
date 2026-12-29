@@ -65,7 +65,7 @@ Una aplicación Java declarará `runtime=java…`. Todavía no hay JVM, así que
 | `/N/nano/apps/<id>_<versión>.nano` | La aplicación. Es su propio registro: el instalador no escribe ni borra nada más de ella |
 | `/N/home/<usuario>/.local/share/<id>/` | Datos personales de quien la instaló. `nano remove` los conserva |
 
-La entrada de directorio del archivo nuevo se escribe la última, así que una instalación o actualización que falla deja entera la versión anterior o la nueva. Si se va la luz entre el archivo nuevo y el borrado del antiguo, quedan los dos y se usa el más nuevo. Tras un corte puede quedar algo de espacio ocupado.
+Los paquetes se leen, comprueban y copian en trozos de 1 MiB; nada del paquete tiene que quedarse en memoria, y el programa se [carga según se ejecuta](APPS.es.md). Una copia interrumpida no aparece en la lista y el siguiente `nano install` la sustituye, así que una instalación o actualización que falla deja entera la versión anterior o la nueva. Si se va la luz entre el archivo nuevo y el borrado del antiguo, quedan los dos y se usa el más nuevo. Tras un corte puede quedar algo de espacio ocupado.
 
 No se instala una versión anterior sobre una más nueva: quítala antes. Nunca se sobrescribe un archivo con el mismo nombre que no sea de la aplicación.
 

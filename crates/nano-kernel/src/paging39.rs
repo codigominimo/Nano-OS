@@ -174,6 +174,13 @@ pub fn map_user(
     Ok(())
 }
 
+/// Quita la página de `address`; quien llama invalida la TLB.
+pub fn unmap_user(tables: &mut impl Tables, arch: Arch, root: u64, address: u64) {
+    if let Some((table, index, _)) = walk(tables, arch, root, address) {
+        tables.write(table, index, 0);
+    }
+}
+
 /// La entrada de página de `address`: tabla, índice y valor.
 fn walk(
     tables: &mut impl Tables,

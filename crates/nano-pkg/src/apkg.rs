@@ -139,26 +139,38 @@ fn inside(path: &str) -> bool {
 
 /// El SHA-256 en hexadecimal.
 pub fn hash(data: &[u8]) -> String {
+    hexadecimal(&Sha256::digest(data))
+}
+
+fn hexadecimal(sum: &[u8]) -> String {
     let mut text = String::new();
-    for byte in Sha256::digest(data) {
+    for byte in sum {
         let _ = write!(text, "{byte:02x}");
     }
     text
 }
 
-/// Lee el paquete entero y comprueba su forma y sus resúmenes.
-pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
-    let rest = data.strip_prefix(MAGIC).ok_or(Bad::Format)?;
-    let (length, rest) = rest.split_first_chunk().ok_or(Bad::Format)?;
-    let length = u32::from_le_bytes(*length) as usize;
-    let (manifest, mut payload) = rest.split_at_checked(length).ok_or(Bad::Format)?;
-    let manifest = core::str::from_utf8(manifest).map_err(|_| Bad::Manifest)?;
+/// El manifiesto, sin los ficheros que declara.
+struct Manifest<'a> {
+    id: &'a str,
+    version: Version,
+    abi: u32,
+    runtime: &'a str,
+    requires: Vec<&'a str>,
+    permissions: Vec<&'a str>,
+    extra: Vec<(&'a str, &'a str)>,
+    /// En el orden en que van detrás: si es ejecutable, nombre, bytes y resumen.
+    files: Vec<(bool, &'a str, u64, &'a str)>,
+}
+
+fn manifest(data: &[u8]) -> Result<Manifest<'_>, Bad> {
+    let text = core::str::from_utf8(data).map_err(|_| Bad::Manifest)?;
     let (mut id, mut version, mut abi, mut runtime) = (None, None, None, None);
     let mut requires = Vec::new();
     let mut permissions = Vec::new();
     let mut extra: Vec<(&str, &str)> = Vec::new();
-    let (mut programs, mut resources) = (Vec::new(), Vec::new());
-    for line in manifest.lines() {
+    let mut files: Vec<(bool, &str, u64, &str)> = Vec::new();
+    for line in text.lines() {
         let (key, value) = line.split_once('=').ok_or(Bad::Manifest)?;
         match key {
             "id" if id.is_none() && valid_id(value) => id = Some(value),
@@ -182,28 +194,17 @@ pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
                 if !inside(name) {
                     return Err(Bad::Path);
                 }
-                let size: usize = size.parse().map_err(|_| Bad::Manifest)?;
-                let (file, after) = payload.split_at_checked(size).ok_or(Bad::Format)?;
-                payload = after;
-                if hash(file) != sum {
-                    return Err(Bad::Damaged);
-                }
-                let list: &mut Vec<(&str, &[u8])> = match key {
-                    "exec" => &mut programs,
-                    _ => &mut resources,
-                };
-                if list.iter().any(|(other, _)| *other == name) {
+                let size = size.parse().map_err(|_| Bad::Manifest)?;
+                let exec = key == "exec";
+                if files.iter().any(|f| f.0 == exec && f.1 == name) {
                     return Err(Bad::Manifest);
                 }
-                list.push((name, file));
+                files.push((exec, name, size, sum));
             }
             _ => return Err(Bad::Manifest),
         }
     }
-    if !payload.is_empty() {
-        return Err(Bad::Format);
-    }
-    Ok(Package {
+    Ok(Manifest {
         id: id.ok_or(Bad::Manifest)?,
         version: version.ok_or(Bad::Manifest)?,
         abi: abi.ok_or(Bad::Manifest)?,
@@ -211,9 +212,158 @@ pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
         requires,
         permissions,
         extra,
+        files,
+    })
+}
+
+/// Lee el paquete entero y comprueba su forma y sus resúmenes.
+pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
+    let rest = data.strip_prefix(MAGIC).ok_or(Bad::Format)?;
+    let (length, rest) = rest.split_first_chunk().ok_or(Bad::Format)?;
+    let length = u32::from_le_bytes(*length) as usize;
+    let (text, mut payload) = rest.split_at_checked(length).ok_or(Bad::Format)?;
+    let found = manifest(text)?;
+    let (mut programs, mut resources) = (Vec::new(), Vec::new());
+    for (exec, name, size, sum) in found.files {
+        let size = usize::try_from(size).map_err(|_| Bad::Format)?;
+        let (file, after) = payload.split_at_checked(size).ok_or(Bad::Format)?;
+        payload = after;
+        if hash(file) != sum {
+            return Err(Bad::Damaged);
+        }
+        match exec {
+            true => programs.push((name, file)),
+            false => resources.push((name, file)),
+        }
+    }
+    if !payload.is_empty() {
+        return Err(Bad::Format);
+    }
+    Ok(Package {
+        id: found.id,
+        version: found.version,
+        abi: found.abi,
+        runtime: found.runtime,
+        requires: found.requires,
+        permissions: found.permissions,
+        extra: found.extra,
         programs,
         resources,
     })
+}
+
+/// Lo que se sabe de un paquete leído por trozos.
+pub struct Scanned {
+    pub id: String,
+    pub version: Version,
+    pub permissions: Vec<String>,
+    /// Dónde está el ejecutable pedido dentro del paquete y cuánto mide;
+    /// ceros si solo se miró el manifiesto.
+    pub program: (u64, u64),
+}
+
+/// Lo que se lee de cada vez y lo más que puede medir un manifiesto.
+const PIECE: usize = 1 << 20;
+
+/// Lo que se mira del ejecutable para comprobar sus cabeceras.
+const HEAD: u64 = 64 * 1024;
+
+/// Como [`parse`], sin tener el paquete en memoria: `read(desde, cuántos)` da
+/// los trozos de un archivo de `size` bytes. Con `wanted` comprueba todos los
+/// resúmenes y el ejecutable de esa arquitectura; sin él, solo la forma.
+pub fn scan<E: From<Bad>>(
+    size: u64,
+    wanted: Option<(&str, u16)>,
+    read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, E>,
+) -> Result<Scanned, E> {
+    let start = read(0, 12)?;
+    let rest = start.strip_prefix(MAGIC).ok_or(Bad::Format)?;
+    let length = u32::from_le_bytes(*rest.first_chunk().ok_or(Bad::Format)?) as usize;
+    if length > PIECE {
+        return Err(Bad::Manifest.into());
+    }
+    let text = read(12, length)?;
+    if text.len() != length {
+        return Err(Bad::Format.into());
+    }
+    let found = manifest(&text)?;
+    let mut at = 12 + length as u64;
+    let total = found
+        .files
+        .iter()
+        .try_fold(at, |sum, f| sum.checked_add(f.2));
+    if total != Some(size) {
+        return Err(Bad::Format.into());
+    }
+    let mut program = None;
+    if let Some((arch, machine)) = wanted {
+        supported(
+            found.abi,
+            found.runtime,
+            &found.requires,
+            &found.permissions,
+            found.extra.iter().find(|e| e.0 == "min_os").map(|e| e.1),
+        )?;
+        for &(exec, name, size, sum) in &found.files {
+            if exec && name == arch {
+                program = Some((at, size));
+            }
+            let mut digest = Sha256::new();
+            let end = at + size;
+            while at < end {
+                let part = read(at, (end - at).min(PIECE as u64) as usize)?;
+                if part.is_empty() {
+                    return Err(Bad::Format.into());
+                }
+                digest.update(&part);
+                at += part.len() as u64;
+            }
+            if hexadecimal(&digest.finalize()) != sum {
+                return Err(Bad::Damaged.into());
+            }
+        }
+        let (from, length) = program.ok_or(Bad::NoArch)?;
+        let head = read(from, length.min(HEAD) as usize)?;
+        exec::check_head(&head, length, machine, &mut |at, size| {
+            read(from + at, size).ok()
+        })
+        .map_err(Bad::Program)?;
+    }
+    Ok(Scanned {
+        id: found.id.into(),
+        version: found.version,
+        permissions: found.permissions.iter().map(|&p| p.into()).collect(),
+        program: program.unwrap_or_default(),
+    })
+}
+
+/// Si este sistema puede con lo que pide el paquete.
+fn supported(
+    abi: u32,
+    runtime: &str,
+    requires: &[&str],
+    permissions: &[&str],
+    min_os: Option<&str>,
+) -> Result<(), Bad> {
+    if !(APP_ABI_MIN..=APP_ABI).contains(&abi) {
+        return Err(Bad::Abi(abi));
+    }
+    if runtime != "native" {
+        return Err(Bad::Runtime(runtime.into()));
+    }
+    if let Some(missing) = requires.iter().find(|r| !PROVIDED.contains(r)) {
+        return Err(Bad::Missing((*missing).into()));
+    }
+    let unknown = |p: &&&str| !PERMISSIONS.contains(p);
+    if let Some(permission) = permissions.iter().find(unknown) {
+        return Err(Bad::Permission((*permission).into()));
+    }
+    if let Some(wanted) = min_os
+        && parse_version(wanted) > parse_version(OS_VERSION)
+    {
+        return Err(Bad::System(wanted.into()));
+    }
+    Ok(())
 }
 
 impl<'a> Package<'a> {
@@ -224,31 +374,19 @@ impl<'a> Package<'a> {
 
     /// El ejecutable para `arch`, si el paquete puede funcionar en ella.
     pub fn program(&self, (arch, machine): (&str, u16)) -> Result<&'a [u8], Bad> {
-        if !(APP_ABI_MIN..=APP_ABI).contains(&self.abi) {
-            return Err(Bad::Abi(self.abi));
-        }
-        if self.runtime != "native" {
-            return Err(Bad::Runtime(self.runtime.into()));
-        }
-        if let Some(missing) = self.requires.iter().find(|r| !PROVIDED.contains(r)) {
-            return Err(Bad::Missing((*missing).into()));
-        }
-        let unknown = |p: &&&str| !PERMISSIONS.contains(p);
-        if let Some(permission) = self.permissions.iter().find(unknown) {
-            return Err(Bad::Permission((*permission).into()));
-        }
-        if let Some(wanted) = self.get("min_os")
-            && parse_version(wanted) > parse_version(OS_VERSION)
-        {
-            return Err(Bad::System(wanted.into()));
-        }
+        supported(
+            self.abi,
+            self.runtime,
+            &self.requires,
+            &self.permissions,
+            self.get("min_os"),
+        )?;
         let found = self.programs.iter().find(|(name, _)| *name == arch);
         let (_, program) = found.ok_or(Bad::NoArch)?;
         exec::check(program, machine).map_err(Bad::Program)?;
         Ok(program)
     }
 }
-
 /// Compone un paquete. `requires` va separado por espacios; `programs` es
 /// (arquitectura, ELF) y `resources`, (ruta, contenido).
 pub fn build(

@@ -26,6 +26,7 @@ use nano_kernel::elf;
 use nano_kernel::input::{Decoder, Queue, key};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
+use nano_kernel::pager::{Program, Space};
 use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
 use nano_kernel::pe;
 use nano_kernel::process::{Scheduler, SendError, State};
@@ -61,6 +62,56 @@ struct Process {
     /// Todos sus marcos: tablas, código, datos y pila.
     frames: Vec<u64>,
     context: Box<Frame>,
+    /// El programa que se carga según se usa: solo las aplicaciones de disco.
+    pager: Option<Program>,
+}
+
+/// Las páginas de una aplicación, para el paginador.
+struct UserSpace<'a, 'r> {
+    frames: &'a mut FrameAllocator<'r>,
+    owned: &'a mut Vec<u64>,
+    root: u64,
+    spare: u64,
+}
+
+impl Space for UserSpace<'_, '_> {
+    fn mapped(&mut self, page: u64) -> bool {
+        Mapper::from_root(self.root)
+            .lookup(&mut Walk, page)
+            .is_some()
+    }
+
+    fn fresh(&mut self) -> Option<u64> {
+        if self.frames.free_bytes() <= self.spare {
+            return None;
+        }
+        let frame = self.frames.alloc()?;
+        self.owned.push(frame);
+        Some(frame)
+    }
+
+    fn unmap(&mut self, page: u64) {
+        Mapper::from_root(self.root).unmap(&mut Walk, page);
+        // SAFETY: invalidar una traducción no tiene otros efectos.
+        unsafe { asm!("invlpg [{}]", in(reg) page, options(nostack)) };
+    }
+
+    fn bytes(&mut self, frame: u64) -> &mut [u8] {
+        // SAFETY: marco del proceso, mapeado en identidad y sin más usos.
+        unsafe { core::slice::from_raw_parts_mut(frame as *mut u8, PAGE_SIZE as usize) }
+    }
+
+    fn map(&mut self, page: u64, frame: u64, write: bool, execute: bool) -> bool {
+        let flags = match (write, execute) {
+            (true, _) => WRITE | NO_EXECUTE,
+            (false, true) => 0,
+            (false, false) => NO_EXECUTE,
+        };
+        let mut tables = Physical::owning(self.frames, self.owned);
+        Mapper::from_root(self.root)
+            .map_page(&mut tables, page, frame, flags | USER)
+            .is_ok()
+    }
 }
 
 struct Runtime {
@@ -163,6 +214,7 @@ pub unsafe fn run(
                         root,
                         frames: owned,
                         context: Box::new(Frame::user(entry, stack, pid as u64)),
+                        pager: None,
                     });
                     let _ = writeln!(Serial, "NANO process.spawn pid={pid} name={program}");
                 }
@@ -267,39 +319,27 @@ fn load(
     owned: &mut Vec<u64>,
     file: &[u8],
 ) -> Result<(u64, u64, u64), &'static str> {
-    // Los programas del sistema son PE; las aplicaciones de disco, ELF.
-    let (entry, sections) = if file.starts_with(b"\x7FELF") {
-        let image = app::check(file, elf::X86_64).map_err(|_| "invalid executable")?;
-        let sections = image.segments().filter(|s| s.size > 0).map(|s| {
-            let data = image.content(s).ok_or("section outside the file")?;
-            let address = s.address - USER_BASE;
-            Ok((address, s.size, data, s.write, s.execute))
-        });
-        let sections: Result<Vec<_>, &'static str> = sections.collect();
-        (image.entry - USER_BASE, sections?)
-    } else {
-        let image = pe::parse(file).ok_or("not a 64-bit PE image")?;
-        if image.base != USER_BASE || image.entry >= IMAGE_ROOM {
-            return Err("invalid base or entry point");
+    let image = pe::parse(file).ok_or("not a 64-bit PE image")?;
+    if image.base != USER_BASE || image.entry >= IMAGE_ROOM {
+        return Err("invalid base or entry point");
+    }
+    let mut sections = Vec::new();
+    for s in image.sections() {
+        let end = s.address.saturating_add(s.size);
+        if !s.address.is_multiple_of(PAGE_SIZE)
+            || s.address == 0
+            || end > IMAGE_ROOM
+            || (s.write && s.execute)
+        {
+            return Err("invalid section");
         }
-        let mut sections = Vec::new();
-        for s in image.sections() {
-            let end = s.address.saturating_add(s.size);
-            if !s.address.is_multiple_of(PAGE_SIZE)
-                || s.address == 0
-                || end > IMAGE_ROOM
-                || (s.write && s.execute)
-            {
-                return Err("invalid section");
-            }
-            let data = file
-                .get(s.file_offset as usize..)
-                .and_then(|rest| rest.get(..s.file_size.min(s.size) as usize))
-                .ok_or("section outside the file")?;
-            sections.push((s.address, s.size, data, s.write, s.execute));
-        }
-        (image.entry, sections)
-    };
+        let data = file
+            .get(s.file_offset as usize..)
+            .and_then(|rest| rest.get(..s.file_size.min(s.size) as usize))
+            .ok_or("section outside the file")?;
+        sections.push((s.address, s.size, data, s.write, s.execute));
+    }
+    let entry = image.entry;
     let mut mapper = paging
         .fork(&mut Physical::owning(frames, owned))
         .map_err(|_| "out of memory")?;
@@ -328,6 +368,22 @@ fn load(
     }
     // Como tras un `call` en la ABI Windows: hueco de sombra y retorno.
     Ok((mapper.root(), USER_BASE + entry, USER_END - 40))
+}
+
+/// El espacio de una aplicación: la pila; lo demás se carga al usarlo.
+fn empty_space(
+    frames: &mut FrameAllocator,
+    paging: &Paging,
+    owned: &mut Vec<u64>,
+) -> Result<(u64, u64), &'static str> {
+    let mut mapper = paging
+        .fork(&mut Physical::owning(frames, owned))
+        .map_err(|_| "out of memory")?;
+    for page in 1..=STACK_PAGES {
+        let address = USER_END - page * PAGE_SIZE;
+        map_user(&mut mapper, frames, owned, address, WRITE | NO_EXECUTE)?;
+    }
+    Ok((mapper.root(), USER_END - 40))
 }
 
 /// Copia entre el kernel y el proceso, página a página, comprobando que cada una
@@ -546,12 +602,12 @@ impl Runtime {
         let Some(launch) = app::fetch(&mut self.files, line, elf::X86_64, out) else {
             return false;
         };
-        let (name, file) = (launch.name, launch.program);
+        let (name, program) = (launch.name, launch.program);
         let pid = self.slot.unwrap_or(self.processes.len() + 1);
         let mut owned = Vec::new();
         // SAFETY: como en `reap`; las tablas del kernel no se mueven.
         let (frames, paging) = unsafe { (&mut *self.frame_allocator, &*self.paging) };
-        let (root, entry, stack) = match load(frames, paging, &mut owned, &file) {
+        let (root, stack) = match empty_space(frames, paging, &mut owned) {
             Ok(loaded) => loaded,
             Err(reason) => {
                 release(frames, &owned);
@@ -563,7 +619,13 @@ impl Runtime {
             name: name.clone(),
             root,
             frames: owned,
-            context: Box::new(Frame::user(entry, stack, pid as u64)),
+            context: Box::new(Frame::user(program.entry, stack, pid as u64)),
+            pager: None,
+        };
+        let source = program.path.clone();
+        let process = Process {
+            pager: Some(program),
+            ..process
         };
         if self.slot.replace(pid).is_some() {
             self.processes[pid - 1] = process;
@@ -582,9 +644,58 @@ impl Runtime {
             status: None,
             reads_files: launch.reads_files,
             writes_files: launch.writes_files,
+            program: source,
             input: Input::default(),
         });
         true
+    }
+
+    /// Hace algo con el paginador de `pid`, si es una aplicación de disco.
+    fn paged<R>(
+        &mut self,
+        pid: usize,
+        action: impl FnOnce(&mut Program, &mut Files, &mut UserSpace) -> R,
+    ) -> Option<R> {
+        let process = &mut self.processes[pid - 1];
+        let pager = process.pager.as_mut()?;
+        let mut space = UserSpace {
+            // SAFETY: `run` no usa el asignador mientras hay procesos en marcha.
+            frames: unsafe { &mut *self.frame_allocator },
+            owned: &mut process.frames,
+            root: process.root,
+            spare: self.spare,
+        };
+        Some(action(pager, &mut self.files, &mut space))
+    }
+
+    /// Carga la página del programa que se ha tocado por primera vez.
+    fn page_in(&mut self, address: u64) -> bool {
+        let pid = self.scheduler.current();
+        let done = self.paged(pid, |pager, files, space| {
+            pager.fault(files, space, address)
+        });
+        // Se lee del disco: no cuenta como bucle.
+        if done == Some(true) {
+            self.scheduler.refill(pid);
+        }
+        done == Some(true)
+    }
+
+    /// Carga lo que la llamada de una aplicación va a copiar.
+    fn prepare(&mut self, pid: usize, root: u64, number: u64, arguments: [u64; 3]) {
+        self.paged(pid, |pager, files, space| {
+            for (address, length) in app::buffers(number, arguments) {
+                pager.touch(files, space, address, length);
+            }
+            let mut request = [0; 24];
+            if (call::READ_FILE..=call::MKDIR).contains(&number)
+                && !matches!(number, call::STAT | call::LIST)
+                && user_copy(root, arguments[2], &mut request, false)
+            {
+                let (address, length) = app::data(&request);
+                pager.touch(files, space, address, length);
+            }
+        });
     }
 
     /// Amplía la pila del proceso en ejecución hasta `address`, mientras quede
@@ -596,9 +707,23 @@ impl Runtime {
         // SAFETY: `run` no usa el asignador mientras hay procesos en marcha.
         let frames = unsafe { &mut *self.frame_allocator };
         let pid = self.scheduler.current();
+        let page = address - address % PAGE_SIZE;
+        // Una aplicación puede ceder sus páginas de solo lectura.
+        let paged = self.paged(pid, |pager, _, space| {
+            if space.mapped(page) {
+                return false;
+            }
+            let Some(frame) = pager.frame(space) else {
+                return false;
+            };
+            space.bytes(frame).fill(0);
+            space.map(page, frame, true, false)
+        });
+        if let Some(done) = paged {
+            return done;
+        }
         let process = &mut self.processes[pid - 1];
         let mut mapper = Mapper::from_root(process.root);
-        let page = address - address % PAGE_SIZE;
         frames.free_bytes() > self.spare
             && mapper.lookup(&mut Walk, page).is_none()
             && map_user(
@@ -741,8 +866,8 @@ pub fn preempt(frame: &mut Frame) {
 
 pub fn fault(frame: &mut Frame, cr2: u64) {
     let (vector, error) = (frame.vector, frame.error);
-    // Una página de pila sin estrenar: se le da y se repite la instrucción.
-    if vector == 14 && runtime().grow_stack(cr2) {
+    // Una página del programa o de la pila sin estrenar: se le da y se repite la instrucción.
+    if vector == 14 && (runtime().page_in(cr2) || runtime().grow_stack(cr2)) {
         return;
     }
     // CR2 solo tiene sentido en un fallo de página.
@@ -766,6 +891,9 @@ pub fn syscall(frame: &mut Frame) {
     if application && !app::allowed(frame.rax) {
         frame.rax = error::DENIED;
         return;
+    }
+    if application {
+        runtime.prepare(pid, root, frame.rax, [first, second, third]);
     }
     frame.rax = match frame.rax {
         call::VERSION => nano_abi::VERSION,

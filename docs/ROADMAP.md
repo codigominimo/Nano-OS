@@ -33,6 +33,8 @@ Run-time loadable modules are decided after phase 5, with cost data.
 | No fixed limits on program image, display and stack | done; verified in QEMU on all three |
 | Reading files piece by piece from applications (FAT32, exFAT, NTFS, ext4) | done; verified on host and QEMU |
 | Appending and copying files piece by piece, on all four formats | done; verified on host and QEMU |
+| Installing and running packages without loading them whole | done; verified on host and QEMU |
+| Programs loaded page by page; they need not fit in memory | done; eviction verified on host, loading in QEMU |
 
 Pending, with no order decided: login in the desktop terminal, signed remote catalog, more testing on real hardware.
 
