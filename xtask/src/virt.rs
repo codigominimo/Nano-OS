@@ -324,7 +324,12 @@ fn installs(machine: &Machine) -> Result<(), String> {
     let empty = vec![0; 16 << 20];
     // Elegir el disco con datos o no confirmar no escribe en ninguno.
     for steps in [
-        &[(WHAT, "server"), (DISK, "1")][..],
+        // Un disco con datos solo se borra escribiendo ERASE: un SI no basta.
+        &[
+            (WHAT, "server"),
+            (DISK, "1"),
+            ("Type ERASE to continue:", "YES"),
+        ][..],
         &[(WHAT, "server"), (DISK, "2"), (CONFIRM, "no")],
     ] {
         let run = uefi_run(machine, &source, &blank, steps)?;
@@ -337,6 +342,9 @@ fn installs(machine: &Machine) -> Result<(), String> {
         if fs::read(&target).map_err(|e| e.to_string())? != empty {
             return Err(format!("{}: se escribió sin confirmar", machine.name));
         }
+    }
+    if fs::read(&used).map_err(|e| e.to_string())? != data {
+        return Err(format!("{}: se borró sin escribir ERASE", machine.name));
     }
     println!("ok {}::writes-nothing-without-confirmation", machine.name);
 
@@ -666,9 +674,17 @@ pub fn console(name: &str) -> Result<(), String> {
     let drive = format!("file={},format=raw,if=none,id=d0", big.display());
     let installed = ["-drive", &drive, "-device", "virtio-blk-pci,drive=d0"];
     let blank = [&installed[..], &network].concat();
+    let mut steps = steps.to_vec();
+    // Cada arquitectura prueba un formato: NTFS en ARM64 y ext4 en RISC-V.
+    let format = if name == "arm64" { "3" } else { "4" };
+    steps.insert(2, ("Data partition format", format));
     let run = uefi_run(machine, &source, &blank, &steps)?;
     expect(&run, QEMU_SUCCESS, &["NANO install=ok"]).map_err(|e| format!("{name} datos: {e}"))?;
-    let wanted = [("echo kept > /0/note", "nano> "), ("cat /0/note", "\nkept")];
+    let wanted = [
+        ("mkdir /0/docs", "nano> "),
+        ("echo kept > /0/docs/note", "nano> "),
+        ("cat /0/docs/note", "\nkept"),
+    ];
     for (order, wanted) in wanted {
         let typed = [("nano> ", order), ("nano> ", "exit")];
         let run = uefi_run(machine, &big, &network, &typed)?;

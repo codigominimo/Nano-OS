@@ -50,7 +50,7 @@ TLS necesita aleatoriedad de verdad: RDRAND del procesador o un dispositivo `vir
 
 ## ARM64 y RISC-V
 
-Genera un disco que arranca por UEFI y abre un instalador **por el puerto serie**: enseña los discos vacíos, pide el número y después `YES`. Los discos con datos no se tocan, y sin respuesta el arranque se queda esperando. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
+Genera un disco que arranca por UEFI y abre un instalador **por el puerto serie**: enseña los discos, pide el número, el [formato de la partición de datos](#partición-de-datos) y después `YES`. Un disco con datos solo se borra si escribes `ERASE` (`BORRAR` en castellano), y sin respuesta el arranque se queda esperando. La dirección es la del repositorio vista desde la máquina (`10.0.2.2` desde QEMU), y ha de ser IPv4:
 
 ```powershell
 cargo xtask virt arm64 media 10.0.2.2:8000
@@ -83,7 +83,7 @@ La instalación aún no se ha probado en ninguno; solo la imagen live, en un por
 
 **Primera prueba, sin escribir nada:** llega hasta la lista de discos y apaga antes de confirmar. Anota qué red, teclado y discos aparecen.
 
-**Instalar:** el instalador solo escribe en un disco vacío (principio y final a cero). Usa otra memoria USB como destino. Vaciarla con `diskpart` (`list disk`, `select disk N`, `clean all`) **borra todo lo que contenga**; comprueba bien el número.
+**Instalar:** usa otra memoria USB como destino. Un disco vacío (principio y final a cero) solo pide `YES`; uno con datos lo avisa y pide escribir `ERASE` (`BORRAR` en castellano), y **se pierde todo lo que contenga**; comprueba bien el número.
 
 El sistema no escribe registro en el disco: si algo falla, haz una foto de la pantalla. Los mensajes del arranque (también pánicos y excepciones) salen en ella, y el instalador lista los identificadores PCI de discos, red y USB. Lo que ocurra antes de saltar al kernel, o entre activar sus páginas y mapear la pantalla, no se ve. En los sistemas instalados, los programas toman después la pantalla.
 
@@ -149,7 +149,7 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. Con IOMMU,
 | `i6300esb` | watchdog Intel 6300ESB: reinicia el equipo si el kernel deja de responder unos 20 s con programas en marcha (solo x86-64) | QEMU: `i6300esb` |
 | `hda` | Intel HD Audio: hace sonar un tono corto al arrancar; los programas todavía no pueden reproducir sonido (solo x86-64) | QEMU: `intel-hda` |
 
-Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el primero que esté vacío.
+Ninguno se ha probado en hardware real. En un equipo con disco, el instalador escribe en el que elijas.
 
 ## Qué incluye la ISO base
 
@@ -247,17 +247,19 @@ escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.
 ## Partición de datos
 
 Si el disco tiene sitio (unos 50 MiB o más en total), el instalador formatea lo que queda tras el
-sistema como FAT32 y ahí se guardan usuarios, aplicaciones y archivos: es `/0` en la consola si no hay
+sistema y ahí se guardan usuarios, aplicaciones y archivos: es `/0` en la consola si no hay
 otro volumen antes. Las actualizaciones y los cambios de perfil no la tocan. No hay tamaño máximo de sistema: cada
 partición de sistema recibe 1/64 del disco, o el doble de lo que ocupa si es más, y el resto es para datos. Los
-discos pequeños y los ya instalados quedan como antes: para tenerla hay que reinstalar en un disco vacío.
+discos pequeños y los ya instalados quedan como antes: para tenerla hay que reinstalar.
+
+El instalador pregunta el formato: **exFAT** (por defecto: Windows, Linux y macOS lo leen y escriben, y no tiene un límite práctico de tamaño) **FAT32** (hasta 2 TiB, archivos de menos de 4 GiB), **NTFS** (se crea como versión 1.2, que Windows actualiza al montarlo; comprobado con las herramientas NTFS de Linux, todavía no con Windows) o **ext4** (hasta 16 TiB, sin diario ni sumas). En discos de menos de 100 MiB no pregunta y usa exFAT.
 
 ## Archivos
 
 Las órdenes, los usuarios y los permisos están en la [consola](CONSOLE.es.md). El sistema lee y escribe FAT32, exFAT, ext2, ext3, ext4 y NTFS; los volúmenes aparecen como `/0`, `/1`… dentro de `/`.
 
 - En FAT32 los nombres largos se limitan a ASCII.
-- Crear y borrar carpetas solo funciona en FAT32, así que usuarios, permisos y `nano install` necesitan un volumen FAT32.
+- Se pueden crear y borrar carpetas en todos los formatos. En ext, no dentro de un directorio indexado grande.
 - En exFAT no escribe en un volumen marcado como sucio. En NTFS no escribe en un volumen sucio o hibernado, ni en archivos comprimidos o cifrados.
 - En ext se niega a escribir en un volumen que no se desmontó bien o que usa características que no puede mantener coherentes, y no puede añadir archivos a directorios indexados grandes; no usa el diario, así que un corte de luz al escribir puede dejar errores para `e2fsck`.
 - El volumen 0 puede ser la partición de arranque de otro sistema.

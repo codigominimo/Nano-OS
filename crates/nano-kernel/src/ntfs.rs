@@ -38,6 +38,8 @@ pub enum Error {
     NotFound,
     Full,
     IsDirectory,
+    Exists,
+    NotEmpty,
     ReadOnly,
     Unsupported,
 }
@@ -133,6 +135,320 @@ fn record_bytes(value: u8, cluster: u64) -> Option<usize> {
         n => 1_u64.checked_shl(u32::from(n.unsigned_abs()))?,
     };
     (bytes.is_power_of_two() && (SECTOR as u64..=65536).contains(&bytes)).then_some(bytes as usize)
+}
+
+fn wide(name: &str) -> Vec<u8> {
+    name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Un registro con sus atributos, ya en orden de tipo.
+fn assemble(number: u64, flags: u16, sequence: u16, parts: &[Vec<u8>]) -> Result<Vec<u8>> {
+    const BYTES: usize = 1024;
+    let mut record = vec![0; BYTES];
+    record[..4].copy_from_slice(b"FILE");
+    put16(&mut record, 4, 48);
+    put16(&mut record, 6, (BYTES / SECTOR + 1) as u16);
+    put16(&mut record, 16, sequence);
+    put16(&mut record, 18, 1);
+    put16(&mut record, 20, 56);
+    put16(&mut record, 22, flags);
+    put32(&mut record, 28, BYTES as u32);
+    put32(&mut record, 44, number as u32);
+    let mut at = 56;
+    for (id, part) in parts.iter().enumerate() {
+        if at + part.len() + 8 > BYTES {
+            return Err(Error::Full);
+        }
+        record[at..at + part.len()].copy_from_slice(part);
+        put16(&mut record, at + 14, id as u16);
+        at += part.len();
+    }
+    put32(&mut record, at, END);
+    put32(&mut record, 24, at as u32 + 8);
+    put16(&mut record, 40, parts.len() as u16);
+    Ok(record)
+}
+
+/// Todos pueden con todo; los permisos de Nano OS van aparte.
+fn open_security() -> Vec<u8> {
+    let administrators = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+    let mut value = vec![1, 0, 0x04, 0x80];
+    for offset in [48_u32, 64, 0, 20] {
+        value.extend(offset.to_le_bytes());
+    }
+    // Una lista con una entrada: «Everyone», control total y heredable.
+    value.extend([2, 0, 28, 0, 1, 0, 0, 0]);
+    value.extend([0, 3, 20, 0]);
+    value.extend(0x001F_01FF_u32.to_le_bytes());
+    value.extend([1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    value.extend(administrators);
+    value.extend(administrators);
+    value
+}
+
+/// La tabla `$AttrDef`: tipo, nombre, marcas y tamaños de cada atributo.
+fn definitions() -> Vec<u8> {
+    const ANY: u64 = u64::MAX;
+    let known: [(u32, &str, u32, u64, u64); 14] = [
+        (0x10, "$STANDARD_INFORMATION", 0x40, 48, 72),
+        (0x20, "$ATTRIBUTE_LIST", 0x80, 0, ANY),
+        (0x30, "$FILE_NAME", 0x42, 68, 578),
+        (0x40, "$OBJECT_ID", 0x40, 0, 256),
+        (0x50, "$SECURITY_DESCRIPTOR", 0x80, 0, ANY),
+        (0x60, "$VOLUME_NAME", 0x40, 2, 256),
+        (0x70, "$VOLUME_INFORMATION", 0x40, 12, 12),
+        (0x80, "$DATA", 0, 0, ANY),
+        (0x90, "$INDEX_ROOT", 0x40, 0, ANY),
+        (0xA0, "$INDEX_ALLOCATION", 0x80, 0, ANY),
+        (0xB0, "$BITMAP", 0x80, 0, ANY),
+        (0xC0, "$SYMBOLIC_LINK", 0x80, 0, ANY),
+        (0xD0, "$EA_INFORMATION", 0x40, 8, 8),
+        (0xE0, "$EA", 0, 0, 65536),
+    ];
+    let mut table = vec![0; 16 * 160];
+    for (entry, (kind, name, flags, least, most)) in table.chunks_mut(160).zip(known) {
+        let name = wide(name);
+        entry[..name.len()].copy_from_slice(&name);
+        put32(entry, 128, kind);
+        put32(entry, 140, flags);
+        put64(entry, 144, least);
+        put64(entry, 152, most);
+    }
+    table
+}
+
+/// La mayúscula de una unidad UTF-16, si es otra sola.
+fn upper(unit: u16) -> u16 {
+    let Some(c) = char::from_u32(u32::from(unit)) else {
+        return unit;
+    };
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(one), None) => u16::try_from(u32::from(one)).unwrap_or(unit),
+        _ => unit,
+    }
+}
+
+/// Escribe `data` desde el grupo `cluster`, rellenando el último sector.
+fn put_clusters(disk: &mut dyn Disk, start: u64, cluster: u64, data: &[u8]) -> Result<()> {
+    let mut at = start + cluster * 8;
+    for part in data.chunks(64 * 1024) {
+        let mut whole = part.to_vec();
+        whole.resize(part.len().next_multiple_of(SECTOR), 0);
+        disk.write(at, &whole).map_err(|_| Error::Disk)?;
+        at += (whole.len() / SECTOR) as u64;
+    }
+    Ok(())
+}
+
+/// Formatea como NTFS 1.2 los `sectors` desde `start`, con grupos de 4 KiB.
+/// Windows lo pone al día solo al montarlo.
+pub fn create(disk: &mut dyn Disk, start: u64, sectors: u64) -> Result<()> {
+    const CLUSTER: u64 = 4096;
+    const MIRROR: u64 = 2;
+    const ATTRDEF: u64 = 3;
+    const MFT: u64 = 4;
+    const RECORDS: u64 = 64;
+    const LOG: u64 = 20;
+    const LOG_CLUSTERS: u64 = 512;
+    const CASE: u64 = LOG + LOG_CLUSTERS;
+    const MAP: u64 = CASE + 32;
+    // Una fecha fija (2026): no hay reloj.
+    const WHEN: u64 = 134_116_992_000_000_000;
+    // El último sector guarda la copia del arranque.
+    let clusters = sectors.saturating_sub(1) / 8;
+    if clusters < 1024 {
+        return Err(Error::Full);
+    }
+    let map_bytes = clusters.div_ceil(8).next_multiple_of(8);
+    let used = MAP + map_bytes.div_ceil(CLUSTER);
+    if used >= clusters {
+        return Err(Error::Full);
+    }
+
+    // El mapa: ocupado lo del sistema y lo que sobra tras el último grupo.
+    let mut chunk = vec![0_u8; 64 * 1024];
+    let mut done = 0;
+    while done < map_bytes {
+        let part = (map_bytes - done).min(chunk.len() as u64) as usize;
+        chunk.fill(0);
+        let first = done * 8;
+        for bit in first..first + part as u64 * 8 {
+            if bit < used || bit >= clusters {
+                chunk[((bit - first) / 8) as usize] |= 1 << (bit % 8);
+            }
+        }
+        put_clusters(disk, start, MAP + done / CLUSTER, &chunk[..part])?;
+        done += part as u64;
+    }
+    for first in 0..2_u32 {
+        let table: Vec<u8> = (first * 0x8000..(first + 1) * 0x8000)
+            .flat_map(|c| upper(c as u16).to_le_bytes())
+            .collect();
+        put_clusters(disk, start, CASE + u64::from(first) * 16, &table)?;
+    }
+    // El diario vacío es todo unos.
+    let ones = vec![0xFF; 64 * 1024];
+    for part in 0..LOG_CLUSTERS / 16 {
+        put_clusters(disk, start, LOG + part * 16, &ones)?;
+    }
+    put_clusters(disk, start, ATTRDEF, &definitions())?;
+
+    let run = |first: u64, length: u64| Run {
+        first: Some(first),
+        length,
+    };
+    let data = |first: u64, length: u64, size: u64| {
+        outside(DATA, &[], &[run(first, length)], length * CLUSTER, size)
+    };
+    let empty = || inside(DATA, &[], &[], false);
+    let security = open_security();
+    let sequence = |number: u64| number.max(1) as u16;
+    let information = |folder: bool| {
+        let mut value = vec![0; 48];
+        for at in [0, 8, 16, 24] {
+            put64(&mut value, at, WHEN);
+        }
+        put32(&mut value, 32, if folder { 0 } else { 0x06 });
+        inside(STANDARD_INFORMATION, &[], &value, false)
+    };
+    let key = |name: &str, folder: bool, size: u64| {
+        let units = wide(name);
+        let mut key = vec![0; 66 + units.len()];
+        put64(&mut key, 0, ROOT | ROOT << 48);
+        for at in [8, 16, 24, 32] {
+            put64(&mut key, at, WHEN);
+        }
+        put64(&mut key, 40, size.next_multiple_of(CLUSTER));
+        put64(&mut key, 48, size);
+        put32(&mut key, 56, if folder { 0x1000_0006 } else { 0x06 });
+        key[64] = (units.len() / 2) as u8;
+        key[65] = 3;
+        key[66..].copy_from_slice(&units);
+        key
+    };
+
+    let table_bytes = RECORDS * 1024;
+    let mut bad = outside(
+        DATA,
+        &wide("$Bad"),
+        &[Run {
+            first: None,
+            length: clusters,
+        }],
+        clusters * CLUSTER,
+        clusters * CLUSTER,
+    );
+    put64(&mut bad, 56, 0);
+    let system: [(&str, u64, Vec<Vec<u8>>); 11] = [
+        (
+            "$MFT",
+            table_bytes,
+            vec![
+                data(MFT, table_bytes / CLUSTER, table_bytes),
+                inside(BITMAP, &[], &[0xFF, 0xFF, 0, 0, 0, 0, 0, 0], false),
+            ],
+        ),
+        ("$MFTMirr", 4096, vec![data(MIRROR, 1, 4096)]),
+        (
+            "$LogFile",
+            LOG_CLUSTERS * CLUSTER,
+            vec![data(LOG, LOG_CLUSTERS, LOG_CLUSTERS * CLUSTER)],
+        ),
+        (
+            "$Volume",
+            0,
+            vec![
+                inside(0x60, &[], &wide("NANO DATA"), false),
+                inside(
+                    VOLUME_INFORMATION,
+                    &[],
+                    &[0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0],
+                    false,
+                ),
+                empty(),
+            ],
+        ),
+        ("$AttrDef", 2560, vec![data(ATTRDEF, 1, 2560)]),
+        (".", 0, Vec::new()),
+        ("$Bitmap", map_bytes, vec![data(MAP, used - MAP, map_bytes)]),
+        ("$Boot", 8192, vec![data(0, 2, 8192)]),
+        ("$BadClus", 0, vec![empty(), bad]),
+        ("$Quota", 0, vec![empty()]),
+        ("$UpCase", 32 * CLUSTER, vec![data(CASE, 32, 32 * CLUSTER)]),
+    ];
+
+    let mut table = Vec::new();
+    let mut names = Vec::new();
+    for (number, (name, size, content)) in (0..).zip(system) {
+        let folder = number == ROOT;
+        let key = key(name, folder, size);
+        let mut parts = vec![information(folder), inside(FILE_NAME, &[], &key, true)];
+        parts.push(inside(SECURITY_DESCRIPTOR, &[], &security, false));
+        if folder {
+            let mut head = [0; 16];
+            put32(&mut head, 0, FILE_NAME);
+            put32(&mut head, 4, 1);
+            put32(&mut head, 8, CLUSTER as u32);
+            head[12] = 1;
+            let root = root_value(&head, &[], None);
+            parts.push(inside(INDEX_ROOT, &wide("$I30"), &root, false));
+        }
+        parts.extend(content);
+        let flags = if folder { 3 } else { 1 };
+        table.push(assemble(number, flags, sequence(number), &parts)?);
+
+        let mut entry = vec![0; (16 + key.len()).next_multiple_of(8)];
+        put64(&mut entry, 0, number | u64::from(sequence(number)) << 48);
+        let length = entry.len() as u16;
+        put16(&mut entry, 8, length);
+        put16(&mut entry, 10, key.len() as u16);
+        entry[16..16 + key.len()].copy_from_slice(&key);
+        let folded: Vec<u16> = name.encode_utf16().map(upper).collect();
+        names.push((folded, entry));
+    }
+    // Del 11 al 15, reservados; hasta el final, libres.
+    for number in 11..RECORDS {
+        let reserved = number < 16;
+        let parts = match reserved {
+            true => vec![information(false), empty()],
+            false => Vec::new(),
+        };
+        let flags = u16::from(reserved);
+        table.push(assemble(number, flags, sequence(number), &parts)?);
+    }
+    let mut bytes = Vec::new();
+    for record in &mut table {
+        protect(record);
+        bytes.extend_from_slice(record);
+    }
+    put_clusters(disk, start, MFT, &bytes)?;
+    put_clusters(disk, start, MIRROR, &bytes[..4096])?;
+
+    let mut boot = vec![0; 2 * CLUSTER as usize];
+    boot[..11].copy_from_slice(b"\xEB\x52\x90NTFS    ");
+    put16(&mut boot, 11, SECTOR as u16);
+    boot[13] = 8;
+    boot[21] = 0xF8;
+    put16(&mut boot, 24, 63);
+    put16(&mut boot, 26, 255);
+    put32(&mut boot, 28, u32::try_from(start).unwrap_or(0));
+    put32(&mut boot, 36, 0x0080_0080);
+    put64(&mut boot, 40, sectors - 1);
+    put64(&mut boot, 48, MFT);
+    put64(&mut boot, 56, MIRROR);
+    boot[64] = 0xF6; // registros de 2^10 bytes
+    boot[68] = 1;
+    put64(&mut boot, 72, start ^ 0x4E61_6E6F_4F53_0000);
+    boot[510..512].copy_from_slice(&[0x55, 0xAA]);
+    put_clusters(disk, start, 0, &boot)?;
+    disk.write(start + sectors - 1, &boot[..SECTOR])
+        .map_err(|_| Error::Disk)?;
+
+    // El índice de la raíz, con el propio controlador.
+    names.sort();
+    let volume = open(disk, start).ok_or(Error::Corrupt)?;
+    volume.rebuild(disk, ROOT, names.into_iter().map(|n| n.1).collect())
 }
 
 /// El volumen que empieza en `start`, si es NTFS con sectores de 512 bytes.
@@ -1078,7 +1394,7 @@ impl Volume {
     }
 
     /// Crea un archivo vacío y devuelve su carpeta y su registro.
-    fn create(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<(u64, u64)> {
+    fn create(&self, disk: &mut dyn Disk, path: &[u8], is_folder: bool) -> Result<(u64, u64)> {
         self.writable(disk)?;
         let cut = path.iter().rposition(|&b| b == b'/');
         let (folder, name) = cut.map_or((&path[..0], path), |at| (&path[..at], &path[at + 1..]));
@@ -1103,7 +1419,7 @@ impl Volume {
         for at in [0, 8, 16, 24] {
             standard[at..at + 8].copy_from_slice(&information[8..16]);
         }
-        put32(&mut standard, 32, 0x20);
+        put32(&mut standard, 32, if is_folder { 0 } else { 0x20 });
         if information.len() >= 72 {
             standard[52..56].copy_from_slice(&information[52..56]);
         }
@@ -1112,12 +1428,12 @@ impl Volume {
         for at in [8, 16, 24, 32] {
             key[at..at + 8].copy_from_slice(&information[8..16]);
         }
-        put32(&mut key, 56, 0x20);
+        put32(&mut key, 56, if is_folder { 0x1000_0000 } else { 0x20 });
         key[64] = units.len() as u8;
         for (i, unit) in units.iter().enumerate() {
             put16(&mut key, 66 + i * 2, *unit);
         }
-        let mut record = self.blank(number, 1, sequence);
+        let mut record = self.blank(number, if is_folder { 3 } else { 1 }, sequence);
         put16(&mut record, 18, 1);
         record = set_attribute(
             &record,
@@ -1127,7 +1443,10 @@ impl Volume {
         if let Some(security) = attribute(&above, SECURITY_DESCRIPTOR)? {
             record = set_attribute(&record, security)?;
         }
-        record = set_attribute(&record, &inside(DATA, &[], &[], false))?;
+        record = match is_folder {
+            false => set_attribute(&record, &inside(DATA, &[], &[], false))?,
+            true => set_attribute(&record, &self.empty_index())?,
+        };
         self.put_record(disk, number, &mut record)?;
 
         let mut entry = vec![0; (16 + key.len()).next_multiple_of(8)];
@@ -1200,6 +1519,47 @@ impl Volume {
         if u16_at(&record, 22) & 2 != 0 {
             return Err(Error::IsDirectory);
         }
+        self.unlink(disk, parent, number)
+    }
+
+    /// El índice de una carpeta sin nada: nombres por orden alfabético.
+    fn empty_index(&self) -> Vec<u8> {
+        let mut head = [0; 16];
+        put32(&mut head, 0, FILE_NAME);
+        put32(&mut head, 4, 1);
+        put32(&mut head, 8, self.index as u32);
+        head[12] = (self.index as u64 / self.cluster_bytes()).max(1) as u8;
+        let name: Vec<u8> = "$I30".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        inside(INDEX_ROOT, &name, &root_value(&head, &[], None), false)
+    }
+
+    pub fn mkdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
+        match self.lookup(disk, path) {
+            Ok(_) => Err(Error::Exists),
+            Err(Error::NotFound) => self.create(disk, path, true).map(|_| ()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn rmdir(&self, disk: &mut dyn Disk, path: &[u8]) -> Result<()> {
+        let (parent, number) = self.lookup(disk, path)?;
+        if number < FIRST_USER {
+            return Err(Error::ReadOnly);
+        }
+        self.writable(disk)?;
+        let record = self.record(disk, number)?;
+        if u16_at(&record, 22) & 2 == 0 {
+            return Err(Error::NotFound);
+        }
+        if !self.raw_entries(disk, &record)?.is_empty() {
+            return Err(Error::NotEmpty);
+        }
+        self.unlink(disk, parent, number)
+    }
+
+    /// Quita un archivo o una carpeta vacía de su carpeta y libera lo suyo.
+    fn unlink(&self, disk: &mut dyn Disk, parent: u64, number: u64) -> Result<()> {
+        let record = self.record(disk, number)?;
         // Un enlace en otra carpeta: aún no se sabe quitar solo uno.
         for (at, kind) in attributes(&record)? {
             if kind == FILE_NAME {
@@ -1218,7 +1578,7 @@ impl Volume {
     /// Cambia el contenido de un archivo, que crea si no existe.
     pub fn write(&self, disk: &mut dyn Disk, path: &[u8], content: &[u8]) -> Result<()> {
         let (parent, number) = match self.lookup(disk, path) {
-            Err(Error::NotFound) => self.create(disk, path)?,
+            Err(Error::NotFound) => self.create(disk, path, false)?,
             other => other?,
         };
         if number < FIRST_USER {
@@ -1282,6 +1642,34 @@ impl Volume {
 mod tests {
     use super::*;
     use crate::install::DiskError;
+
+    #[test]
+    fn formats_and_keeps_folders() {
+        let sectors = 64 << 11;
+        let mut disk = Image(vec![0xAA; (sectors + 2048) * 512]);
+        create(&mut disk, 2048, sectors as u64).unwrap();
+        let v = open(&mut disk, 2048).unwrap();
+        assert!(v.list(&mut disk, b"").unwrap().is_empty());
+        v.mkdir(&mut disk, b"N").unwrap();
+        v.mkdir(&mut disk, b"N/etc").unwrap();
+        assert_eq!(v.mkdir(&mut disk, b"n/ETC"), Err(Error::Exists));
+        v.write(&mut disk, b"N/etc/note", b"kept").unwrap();
+        assert_eq!(v.rmdir(&mut disk, b"N/etc"), Err(Error::NotEmpty));
+        assert_eq!(v.read(&mut disk, b"N/etc/note", 10).unwrap().0, b"kept");
+        v.mkdir(&mut disk, b"gone").unwrap();
+        v.rmdir(&mut disk, b"gone").unwrap();
+        let big = vec![7; 100_000];
+        for i in 0..80 {
+            let name = alloc::format!("N/file-number-{i:03}");
+            v.write(&mut disk, name.as_bytes(), b"x").unwrap();
+        }
+        v.write(&mut disk, b"big.bin", &big).unwrap();
+        assert_eq!(v.read(&mut disk, b"big.bin", 200_000).unwrap().0, big);
+        assert_eq!(v.list(&mut disk, b"N").unwrap().len(), 81);
+        if let Ok(path) = std::env::var("NANO_NTFS_MADE") {
+            std::fs::write(path, &disk.0[2048 * 512..]).unwrap();
+        }
+    }
 
     #[test]
     fn run_lists_round_trip() {

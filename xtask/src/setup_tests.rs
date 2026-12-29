@@ -126,10 +126,17 @@ fn data_partition(iso: &Path) -> Result<(), String> {
             )
         })
         .map_err(|e| e.to_string())?;
-    converse(iso, &disk, true, &answers("core"), true)?;
+    let mut steps = answers("core").to_vec();
+    // En un disco grande pregunta el formato: Enter deja exFAT.
+    steps.insert(2, ("Data partition format", ""));
+    converse(iso, &disk, true, &steps, true)?;
     let args = disk_args(&disk, "");
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    for (order, wanted) in [("echo kept > /0/note", "nano> "), ("cat /0/note", "\nkept")] {
+    for (order, wanted) in [
+        ("mkdir /0/docs", "nano> "),
+        ("echo kept > /0/docs/note", "nano> "),
+        ("cat /0/docs/note", "\nkept"),
+    ] {
         let typed = [(PROMPT, order), (PROMPT, "exit")];
         let run = qemu::answer(&extra, &typed, TIMEOUT)?;
         contains(&run.serial, &[wanted])?;

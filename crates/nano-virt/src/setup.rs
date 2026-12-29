@@ -10,7 +10,7 @@ use nano_abi::tr;
 use nano_driver::Block;
 use nano_kernel::catalog::Catalog;
 use nano_kernel::fat;
-use nano_kernel::install::{self, Disk, DiskError};
+use nano_kernel::install::{self, Disk, DiskError, Format, InstallError};
 use nano_kernel::module::Kind;
 use nano_kernel::package;
 use nano_kernel::paging39::PAGE;
@@ -230,6 +230,23 @@ fn change_profiles(
     platform.disks = core::mem::take(&mut disks);
 }
 
+/// El formato de la partición de datos; Enter, exFAT.
+fn data_format() -> Format {
+    let mut buffer = [0; 32];
+    loop {
+        let question = tr!(
+            "Data partition format: 1 exFAT (default), 2 FAT32, 3 NTFS, 4 ext4:",
+            "Formato de la partición de datos: 1 exFAT (por defecto), 2 FAT32, 3 NTFS, 4 ext4:"
+        );
+        match ask(format_args!("{question}"), &mut buffer) {
+            "" | "1" => return Format::Exfat,
+            "2" => return Format::Fat32,
+            "3" => return Format::Ntfs,
+            "4" => return Format::Ext4,
+            _ => {}
+        }
+    }
+}
 /// Enseña los discos, pregunta y escribe. Sin un «SI» no se toca nada.
 pub fn install(platform: &mut Platform, source: &[u8], catalog: &Catalog, online: bool) {
     if fat::read(source, b"INSTALL    ").is_none() {
@@ -278,7 +295,11 @@ pub fn install(platform: &mut Platform, source: &[u8], catalog: &Catalog, online
                 );
                 usable = true;
             }
-            Err(error) => println!("NANO install.skipped disk={index} {error:?}"),
+            Err(error) => {
+                println!("NANO install.skipped disk={index} {error:?}");
+                // Con datos también vale, si se pide borrarlo.
+                usable |= error == InstallError::NotEmpty;
+            }
         }
     }
     if !usable {
@@ -302,25 +323,48 @@ pub fn install(platform: &mut Platform, source: &[u8], catalog: &Catalog, online
         );
         return;
     };
-    if let Err(error) = install::check(&mut External(block), volume.len()) {
-        println!(
-            "{} ({error:?}). {}",
-            tr!("That disk cannot be used", "Ese disco no sirve"),
-            tr!("Nothing has been written.", "No se ha escrito nada.")
+    let erase = match install::check(&mut External(block), volume.len()) {
+        Ok(()) => false,
+        Err(InstallError::NotEmpty) => true,
+        Err(error) => {
+            println!(
+                "{} ({error:?}). {}",
+                tr!("That disk cannot be used", "Ese disco no sirve"),
+                tr!("Nothing has been written.", "No se ha escrito nada.")
+            );
+            return;
+        }
+    };
+    let format = match block.sectors >= install::ASK_FORMAT {
+        true => data_format(),
+        false => Format::default(),
+    };
+    let answer = if erase {
+        let what = tr!("Disk", "El disco");
+        let how = tr!(
+            "has data and ALL of it will be lost. Type ERASE to continue:",
+            "tiene datos y se perderán TODOS. Escribe BORRAR para continuar:"
         );
-        return;
-    }
-    let writing = tr!("Writing to disk", "Se escribirá en el disco");
-    let how = tr!("Type YES to continue:", "Escribe SI para continuar:");
-    let answer = ask(format_args!("{writing} {index}. {how}"), &mut buffer);
-    if !answer.eq_ignore_ascii_case(tr!("yes", "si")) {
+        ask(format_args!("{what} {index} {how}"), &mut buffer)
+            .eq_ignore_ascii_case(tr!("erase", "borrar"))
+    } else {
+        let writing = tr!("Writing to disk", "Se escribirá en el disco");
+        let how = tr!("Type YES to continue:", "Escribe SI para continuar:");
+        ask(format_args!("{writing} {index}. {how}"), &mut buffer)
+            .eq_ignore_ascii_case(tr!("yes", "si"))
+    };
+    if !answer {
         println!(
             "{}",
             tr!("Nothing has been written.", "No se ha escrito nada.")
         );
         return;
     }
-    match install::install(&mut External(block), volume) {
+    if erase && let Err(error) = install::wipe(&mut External(block)) {
+        println!("NANO install=failed {error:?}");
+        return;
+    }
+    match install::install(&mut External(block), volume, format) {
         Ok(()) => println!("NANO install=ok disk={index}"),
         Err(error) => println!("NANO install=failed {error:?}"),
     }

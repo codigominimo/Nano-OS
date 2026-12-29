@@ -132,7 +132,7 @@ fn install(files: &mut Files, source: &str) -> Result<(String, Version), Problem
         .last()
         .map(|a| a.volume)
         .or_else(|| (0..count).find(|n| files.names(&format!("/{n}/nano/apps")).is_ok()))
-        .or_else(|| (0..count).find(|&n| files.is_fat(n)))
+        .or_else(|| (0..count).find(|&n| files.holds_system(n)))
         .ok_or(Problem::NoVolume)?;
     folders(files, volume, "nano/apps")?;
     let kept = format!("home/{}/.local/share/{id}", files.user);

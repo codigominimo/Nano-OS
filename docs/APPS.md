@@ -94,7 +94,7 @@ application signatures (anything on the disk runs), disk limits and ASLR. Applic
 - It is killed after about a second of continuous CPU use.
 - In the desktop window the output appears when it ends, cut at 1 KiB.
 - Line input only comes from the console, not from the desktop.
-- No `alloc`, processes or IPC. Creating folders only works on FAT32, and appending
+- No `alloc`, processes or IPC. Appending
   rewrites the whole file.
 
 ## Next phases

@@ -110,5 +110,4 @@ Until then, installing a local file trusts whoever copied it.
 ## Not yet
 
 - Signatures, remote catalog and dependencies between applications.
-- Creating folders on ext4, exFAT and NTFS, so `nano install` needs a FAT32 volume.
 - Applications read, write and delete files, but cannot read the resources of their package.

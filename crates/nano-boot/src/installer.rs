@@ -15,7 +15,7 @@ use core::fmt::Write;
 use nano_abi::tr;
 use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::fat;
-use nano_kernel::install::{Disk, SECTOR};
+use nano_kernel::install::{ASK_FORMAT, Disk, Format, InstallError, SECTOR};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion};
 use nano_kernel::module::Kind;
 use nano_kernel::net::Nic;
@@ -229,6 +229,23 @@ impl Installer<'_> {
                         "Red: no hay ningún adaptador compatible."
                     )
                 );
+            }
+        }
+    }
+
+    /// El formato de la partición de datos; Enter, exFAT.
+    fn format(&mut self) -> Format {
+        loop {
+            let answer = self.ask(tr!(
+                "Data partition format: 1 exFAT (default), 2 FAT32, 3 NTFS, 4 ext4:",
+                "Formato de la partición de datos: 1 exFAT (por defecto), 2 FAT32, 3 NTFS, 4 ext4:"
+            ));
+            match answer.as_str() {
+                "" | "1" => return Format::Exfat,
+                "2" => return Format::Fat32,
+                "3" => return Format::Ntfs,
+                "4" => return Format::Ext4,
+                _ => {}
             }
         }
     }
@@ -515,6 +532,7 @@ impl Installer<'_> {
         catalog: &[u8],
         (selection, session): (&[&str], &'static str),
         disk: usize,
+        (format, erase): (Format, bool),
     ) -> Result<(), Failure> {
         let wanted: Vec<&Item> = plan
             .iter()
@@ -541,7 +559,18 @@ impl Installer<'_> {
                     kernel: packages::own_version(),
                 };
                 let disk = self.disks.get_mut(disk).ok_or(Failure::NoDisk)?;
-                packages::write_disk(frames, disk.as_mut(), self.efi, self.boot, &contents)?;
+                // Se borra con todo ya descargado, justo antes de escribir.
+                if erase {
+                    nano_kernel::install::wipe(disk.as_mut()).map_err(Failure::Disk)?;
+                }
+                packages::write_disk(
+                    frames,
+                    disk.as_mut(),
+                    self.efi,
+                    self.boot,
+                    &contents,
+                    format,
+                )?;
                 Ok(0)
             });
         self.frames = Some(frames);
@@ -610,12 +639,39 @@ impl Installer<'_> {
             .ok()
             .filter(|&d| d < self.disks.len())
             .ok_or(Failure::NoDisk)?;
-        let question = format!(
-            "{} {disk}. {}",
-            tr!("Writing to disk", "Se escribirá en el disco"),
-            tr!("Type YES to continue:", "Escribe SI para continuar:")
-        );
-        if !self.ask(&question).eq_ignore_ascii_case(tr!("yes", "si")) {
+        let target: &mut Box<dyn Disk> = &mut self.disks[disk];
+        let sectors = target.sectors();
+        let erase = nano_kernel::install::check(target.as_mut(), 0) == Err(InstallError::NotEmpty);
+        let format = match sectors >= ASK_FORMAT {
+            true => self.format(),
+            false => Format::default(),
+        };
+        let (question, expected) = if erase {
+            (
+                format!(
+                    "{} {disk} {}",
+                    tr!("Disk", "El disco"),
+                    tr!(
+                        "has data and ALL of it will be lost. Type ERASE to continue:",
+                        "tiene datos y se perderán TODOS. Escribe BORRAR para continuar:"
+                    )
+                ),
+                tr!("erase", "borrar"),
+            )
+        } else {
+            (
+                format!(
+                    "{} {disk}. {}",
+                    tr!("Writing to disk", "Se escribirá en el disco"),
+                    tr!("Type YES to continue:", "Escribe SI para continuar:")
+                ),
+                tr!("yes", "si"),
+            )
+        };
+        if !self.ask(&question).eq_ignore_ascii_case(expected) {
+            if erase {
+                return Err(Failure::Disk(InstallError::NotEmpty));
+            }
             say!(
                 self.console,
                 "{}",
@@ -624,7 +680,8 @@ impl Installer<'_> {
             return Ok(false);
         }
         let session = catalog.session(&selection).unwrap_or_default();
-        self.install(&plan, &data, (&selection, session), disk)?;
+        let how = (format, erase);
+        self.install(&plan, &data, (&selection, session), disk, how)?;
         say!(self.console, "NANO install=ok disk={disk}");
         Ok(true)
     }

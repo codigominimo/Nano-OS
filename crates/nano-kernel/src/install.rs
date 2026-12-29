@@ -22,6 +22,10 @@ const SYSTEM_TYPE: [u8; 16] = *b"NanoOS-system-01";
 const DATA_TYPE: [u8; 16] = [
     0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
 ];
+/// «Sistema de archivos de Linux», para ext4.
+const LINUX_TYPE: [u8; 16] = [
+    0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4,
+];
 const DATA_GUID: [u8; 16] = *b"NanoOS-data-0001";
 /// Con menos no hay partición de datos: FAT32 pide unos 34 MiB.
 const DATA_MIN: u64 = 34 * 2048;
@@ -40,6 +44,22 @@ const PARTITION_GUID: [u8; 16] = *b"NanoOS-part-0001";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DiskError;
+
+/// Con qué se formatea la partición de datos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    /// Lo leen y escriben Windows, macOS y Linux, sin el límite de 4 GiB.
+    #[default]
+    Exfat,
+    Fat32,
+    /// Hasta 16 TiB.
+    Ext4,
+    Ntfs,
+}
+
+/// A partir de este tamaño de disco hay partición de datos seguro, y se
+/// pregunta el formato.
+pub const ASK_FORMAT: u64 = 100 * 2048;
 
 /// Disco por sectores de 512 bytes; los búferes miden un múltiplo.
 pub trait Disk {
@@ -174,16 +194,54 @@ fn room(total: u64, first: u64, count: u64, sectors: u64) -> (u64, bool) {
 }
 
 /// Formatea como FAT32 lo que queda desde `after`.
-fn data_partition(disk: &mut dyn Disk, after: u64) -> Result<Partition, InstallError> {
+fn data_partition(
+    disk: &mut dyn Disk,
+    after: u64,
+    format: Format,
+) -> Result<Partition, InstallError> {
     let start = after.next_multiple_of(2048);
-    let sectors = u32::try_from(disk.sectors() - GUARD - start).unwrap_or(u32::MAX);
-    crate::fat32::create(disk, start, sectors)?;
-    Ok((DATA_TYPE, DATA_GUID, start, u64::from(sectors)))
+    let mut sectors = disk.sectors() - GUARD - start;
+    match format {
+        Format::Exfat => {
+            crate::exfat::create(disk, start, sectors).map_err(|_| InstallError::Disk)?;
+        }
+        Format::Fat32 => {
+            sectors = sectors.min(u64::from(u32::MAX));
+            crate::fat32::create(disk, start, sectors as u32)?;
+        }
+        Format::Ext4 => {
+            crate::ext4::create(disk, start, sectors).map_err(|_| InstallError::Disk)?;
+        }
+        Format::Ntfs => {
+            crate::ntfs::create(disk, start, sectors).map_err(|_| InstallError::Disk)?;
+        }
+    }
+    let kind = match format {
+        Format::Ext4 => LINUX_TYPE,
+        _ => DATA_TYPE,
+    };
+    Ok((kind, DATA_GUID, start, sectors))
+}
+
+/// Borra las tablas y el principio de cada extremo: el disco queda «vacío».
+/// Todo lo que tuviera se pierde.
+pub fn wipe(disk: &mut dyn Disk) -> Result<(), InstallError> {
+    let total = disk.sectors();
+    if total < 2 * GUARD {
+        return Err(InstallError::TooSmall);
+    }
+    let zeros = [0; 8 * SECTOR];
+    for first in [0, total - GUARD] {
+        for at in (0..GUARD).step_by(8) {
+            disk.write(first + at, &zeros)?;
+        }
+    }
+    Ok(())
 }
 
 /// Crea la tabla de particiones y copia `volume` (FAT) en la partición EFI. El
 /// resto del disco, si basta, queda para datos.
-pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
+pub fn install(disk: &mut dyn Disk, volume: &[u8], format: Format) -> Result<(), InstallError> {
     check(disk, volume.len())?;
     let total = disk.sectors();
     let sectors = volume.len().div_ceil(SECTOR) as u64;
@@ -194,7 +252,7 @@ pub fn install(disk: &mut dyn Disk, volume: &[u8]) -> Result<(), InstallError> {
     write_checked(disk, PARTITION_START, volume)?;
     let mut partitions = vec![(ESP_TYPE, PARTITION_GUID, PARTITION_START, room)];
     if data {
-        partitions.push(data_partition(disk, PARTITION_START + room)?);
+        partitions.push(data_partition(disk, PARTITION_START + room, format)?);
     }
     write_tables(disk, &partitions)
 }
@@ -220,6 +278,7 @@ pub fn install_slots(
     disk: &mut dyn Disk,
     loader: &[u8],
     system: &[u8],
+    format: Format,
 ) -> Result<(), InstallError> {
     let total = disk.sectors();
     let sectors = system.len().div_ceil(SECTOR) as u64;
@@ -244,7 +303,7 @@ pub fn install_slots(
         (SYSTEM_TYPE, SYSTEM_B, SYSTEM_START + room, room),
     ];
     if data {
-        partitions.push(data_partition(disk, SYSTEM_START + 2 * room)?);
+        partitions.push(data_partition(disk, SYSTEM_START + 2 * room, format)?);
     }
     write_tables(disk, &partitions)
 }
@@ -466,7 +525,7 @@ mod tests {
     fn writes_a_consistent_gpt() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         let mut disk = Memory::new(8192);
-        install(&mut disk, &VOLUME).unwrap();
+        install(&mut disk, &VOLUME, Format::Fat32).unwrap();
         let sector = |n: usize| &disk.data[n * SECTOR..(n + 1) * SECTOR];
         assert_eq!(sector(0)[450], 0xEE);
         for (lba, entries_at) in [(1, 2), (8191, 8159)] {
@@ -486,7 +545,7 @@ mod tests {
         let mut disk = Memory::new(8192);
         assert_eq!(installed(&mut disk), Err(InstallError::NotInstalled));
         assert_eq!(rewrite(&mut disk, &VOLUME), Err(InstallError::NotInstalled));
-        install(&mut disk, &VOLUME).unwrap();
+        install(&mut disk, &VOLUME, Format::Fat32).unwrap();
         // El doble de lo que ocupa el volumen.
         assert_eq!(installed(&mut disk), Ok((2048, 8)));
         rewrite(&mut disk, &[9; SECTOR]).unwrap();
@@ -502,7 +561,7 @@ mod tests {
         let mut disk = Memory::new(16384);
         // Restos en el segundo hueco.
         disk.data[(4096 + 8) * SECTOR] = 7;
-        install_slots(&mut disk, &[5; SECTOR], &VOLUME).unwrap();
+        install_slots(&mut disk, &[5; SECTOR], &VOLUME, Format::Fat32).unwrap();
         assert_eq!(installed(&mut disk), Ok((4096, 8)));
         assert_eq!(disk.data[2048 * SECTOR], 5);
         assert_eq!(disk.data[(4096 + 8) * SECTOR], 0);
@@ -514,7 +573,7 @@ mod tests {
     #[test]
     fn stages_an_update_and_confirms_it() {
         let mut disk = Memory::new(16384);
-        install_slots(&mut disk, &[5; SECTOR], &VOLUME).unwrap();
+        install_slots(&mut disk, &[5; SECTOR], &VOLUME, Format::Fat32).unwrap();
         assert_eq!(confirm(&mut disk), Ok(false));
         assert_eq!(stage(&mut disk, &[9; SECTOR]), Ok(true));
         // Hasta confirmar, el fijo sigue siendo A.
@@ -531,41 +590,67 @@ mod tests {
 
     #[test]
     fn leaves_the_rest_for_data_when_it_fits() {
-        for loader in [false, true] {
+        let formats = [Format::Exfat, Format::Fat32, Format::Ext4, Format::Ntfs];
+        for (loader, format) in [false, true]
+            .into_iter()
+            .flat_map(|loader| formats.map(|format| (loader, format)))
+        {
             let mut disk = Memory::new(120_000);
             let mut volume = VOLUME;
             volume[19..21].copy_from_slice(&4_u16.to_le_bytes());
             match loader {
-                true => install_slots(&mut disk, &[5; SECTOR], &volume).unwrap(),
-                false => install(&mut disk, &volume).unwrap(),
+                true => install_slots(&mut disk, &[5; SECTOR], &volume, format).unwrap(),
+                false => install(&mut disk, &volume, format).unwrap(),
             }
-            // La última partición es un FAT32 que se monta y se escribe.
-            let start = *crate::files::partitions(&mut disk).last().unwrap();
-            let data = crate::fat32::open(&mut disk, start).unwrap();
-            data.write(&mut disk, b"note", b"kept").unwrap();
-            data.mkdir(&mut disk, b"N").unwrap();
             // La partición crece con el disco; el volumen, no.
             assert_eq!(installed(&mut disk).unwrap().1, 4);
-            // Actualizar el sistema no la toca.
-            rewrite(&mut disk, &[9; SECTOR]).unwrap();
-            assert_eq!(data.read(&mut disk, b"note", 16).unwrap().0, b"kept");
+            // La última partición se monta, se escribe y admite carpetas.
+            let start = *crate::files::partitions(&mut disk).last().unwrap();
+            macro_rules! keeps {
+                ($module:ident) => {{
+                    let data = crate::$module::open(&mut disk, start).unwrap();
+                    data.write(&mut disk, b"note", b"kept").unwrap();
+                    data.mkdir(&mut disk, b"N").unwrap();
+                    // Actualizar el sistema no la toca.
+                    rewrite(&mut disk, &[9; SECTOR]).unwrap();
+                    assert_eq!(data.read(&mut disk, b"note", 16).unwrap().0, b"kept");
+                }};
+            }
+            match format {
+                Format::Exfat => keeps!(exfat),
+                Format::Fat32 => keeps!(fat32),
+                Format::Ext4 => keeps!(ext4),
+                Format::Ntfs => keeps!(ntfs),
+            }
+            // Borrado, vuelve a servir; sin borrar, no.
+            assert_eq!(check(&mut disk, SECTOR), Err(InstallError::NotEmpty));
+            wipe(&mut disk).unwrap();
+            assert_eq!(check(&mut disk, SECTOR), Ok(()));
         }
     }
-
     #[test]
     fn refuses_used_or_small_disks_and_detects_bad_writes() {
         for used in [0, 2047, 8191] {
             let mut disk = Memory::new(8192);
             disk.data[used * SECTOR + 9] = 1;
             let before = disk.data.clone();
-            assert_eq!(install(&mut disk, &VOLUME), Err(InstallError::NotEmpty));
+            assert_eq!(
+                install(&mut disk, &VOLUME, Format::Fat32),
+                Err(InstallError::NotEmpty)
+            );
             assert_eq!(disk.data, before, "no debe escribir nada");
         }
         let mut small = Memory::new(4096);
-        assert_eq!(install(&mut small, &VOLUME), Err(InstallError::TooSmall));
+        assert_eq!(
+            install(&mut small, &VOLUME, Format::Fat32),
+            Err(InstallError::TooSmall)
+        );
         let mut bad = Memory::new(8192);
         bad.broken = Some(PARTITION_START);
-        assert_eq!(install(&mut bad, &VOLUME), Err(InstallError::Verify));
+        assert_eq!(
+            install(&mut bad, &VOLUME, Format::Fat32),
+            Err(InstallError::Verify)
+        );
         assert_eq!(bad.data[0], 0, "sin tabla si la copia falla");
     }
 }

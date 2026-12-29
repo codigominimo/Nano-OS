@@ -387,6 +387,7 @@ pub fn write_disk(
     efi: &[u8],
     loader: Option<&[u8]>,
     contents: &Contents,
+    format: install::Format,
 ) -> Result<(), Failure> {
     let loader = loader.ok_or(Failure::NoLoader)?;
     let bytes = fat::volume_bytes(loader, &[]).ok_or(Failure::TooBig)?;
@@ -394,7 +395,7 @@ pub fn write_disk(
         // El cargador, en su propio volumen.
         let mut boot = alloc::vec![0; bytes];
         fat::write_volume(&mut boot, loader, &[]).ok_or(Failure::TooBig)?;
-        install::install_slots(disk, &boot, system).map_err(Failure::Disk)?;
+        install::install_slots(disk, &boot, system, format).map_err(Failure::Disk)?;
         Ok(0)
     })
     .map(drop)
@@ -450,7 +451,14 @@ fn try_install(
     // El primer disco vacío.
     let mut last = Failure::NoDisk;
     for (index, disk) in disks.iter_mut().enumerate() {
-        match write_disk(frames, disk.as_mut(), efi, loader, &contents) {
+        match write_disk(
+            frames,
+            disk.as_mut(),
+            efi,
+            loader,
+            &contents,
+            install::Format::default(),
+        ) {
             Ok(()) => return Ok(index),
             Err(Failure::Disk(error)) => {
                 let _ = writeln!(Serial, "NANO install.skipped disk={index} {error:?}");
