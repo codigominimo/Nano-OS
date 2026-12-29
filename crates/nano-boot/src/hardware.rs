@@ -104,6 +104,7 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
                 let _ = writeln!(Serial, "NANO hw.cpus={}", found.cpus);
                 let _ = writeln!(Serial, "NANO hw.io_apics={}", found.io_apics);
             }
+            b"DMAR" => crate::iommu::found(table.data),
             b"MCFG" => {
                 for window in acpi::mcfg(table.data) {
                     let _ = writeln!(

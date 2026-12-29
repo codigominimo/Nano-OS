@@ -27,11 +27,11 @@ fn drive(disk: &Path, devices: &str) -> Vec<String> {
 
 /// El identificador PCI del controlador de `module` que avisa por interrupción;
 /// `None` si sigue sondeando o no se puede observar: la tarjeta SD de QEMU
-/// contesta al instante y su controlador nunca llega a dormirse.
+/// contesta al instante y su controlador nunca llega a dormirse, y la NVMe casi
+/// siempre igual (la comprueba `cargo xtask irqs`).
 pub fn interrupting(module: &str) -> Option<&'static str> {
     Some(match module {
         "ahci" => "device=8086:2922",
-        "nvme" => "device=1b36:0010",
         "virtio-scsi" => "device=1af4:10",
         "pvscsi" => "device=15ad:07c0",
         "mptsas" => "device=1000:00",
@@ -75,6 +75,47 @@ fn controllers(installer: &Path) -> Result<(), String> {
             "usb-storage",
             "qemu-xhci,id=x usb-hub,bus=x.0,port=1 usb-storage,bus=x.0,port=1.1,drive=d0",
         ),
+        // Los mismos, confinados por la IOMMU.
+        (
+            "ahci-iommu",
+            "ahci",
+            "intel-iommu ide-hd,drive=d0,bus=ide.0",
+        ),
+        (
+            "nvme-iommu",
+            "nvme",
+            "intel-iommu nvme,drive=d0,serial=nano",
+        ),
+        (
+            "ide-iommu",
+            "ide",
+            "intel-iommu piix3-ide,id=p ide-hd,drive=d0,bus=p.0",
+        ),
+        (
+            "pvscsi-iommu",
+            "pvscsi",
+            "intel-iommu pvscsi,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        (
+            "megaraid-iommu",
+            "megaraid",
+            "intel-iommu megasas,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        (
+            "mptsas-iommu",
+            "mptsas",
+            "intel-iommu mptsas1068,id=s scsi-hd,drive=d0,bus=s.0",
+        ),
+        (
+            "sd-iommu",
+            "sdhci",
+            "intel-iommu sdhci-pci sd-card,drive=d0",
+        ),
+        (
+            "usb-iommu",
+            "usb-storage",
+            "intel-iommu qemu-xhci usb-storage,drive=d0",
+        ),
     ] {
         let disk = blank_disk(&format!("disk-{name}.img"))?;
         let args = drive(&disk, device);
@@ -87,6 +128,11 @@ fn controllers(installer: &Path) -> Result<(), String> {
             && !run.serial.contains(wanted)
         {
             return Err(format!("{name}: sin interrupción:\n{}", run.serial));
+        }
+        if name.ends_with("-iommu")
+            && (!run.serial.contains("NANO iommu=vt-d") || run.serial.contains("iommu.fault"))
+        {
+            return Err(format!("{name}: la IOMMU no está bien:\n{}", run.serial));
         }
         println!("ok install::installs-on-{name}");
         // El firmware de QEMU no arranca de estos discos: ahí se comprueba que el

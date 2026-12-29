@@ -134,6 +134,10 @@ extern "C" fn page(context: *mut c_void) -> u64 {
     // SAFETY: marco libre recién reservado y mapeado en identidad.
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize) };
     if let Some(grant) = platform.grant.as_mut() {
+        // Sin permiso en la IOMMU la página no le serviría.
+        if !crate::iommu::allow(platform.frames, grant.device, frame) {
+            return 0;
+        }
         grant.pages += 1;
     }
     frame
@@ -278,13 +282,14 @@ impl Loader {
             if let Some(grant) = platform.grant.take() {
                 nano_kernel::device::dma(device, grant.pages);
             }
+            crate::iommu::report_faults(platform.frames);
             match result {
                 OK => {
                     self.claimed.push(device);
                     nano_kernel::device::claimed(device, package.name);
                     active += 1;
                 }
-                NOT_MINE => {}
+                NOT_MINE => crate::iommu::release(platform.frames, device),
                 _ => return Err("the driver could not start the device"),
             }
         }

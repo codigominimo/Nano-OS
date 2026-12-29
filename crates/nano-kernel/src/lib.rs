@@ -56,6 +56,7 @@ pub mod usb;
 mod users;
 pub use users::is_admin;
 pub mod virtio;
+pub mod vtd;
 
 use core::fmt::{self, Write};
 use memory::{FrameAllocator, MemoryRegion, MemoryStats};

@@ -12,6 +12,7 @@ mod heap;
 mod i2c;
 mod installer;
 mod intrinsics;
+mod iommu;
 mod irq;
 mod loader;
 mod modules;
@@ -257,6 +258,9 @@ extern "efiapi" fn run() -> ! {
     check_heap();
     let mut devices = hardware::report(handoff.rsdp, regions);
     power::report_time();
+    iommu::start(&mut frames, |frames, base| {
+        paging.map_mmio(frames, regions, base, 0x2000).is_ok()
+    });
     let (mut disks, mut nics) = (Vec::new(), Vec::new());
     let mut platform = modules::Platform {
         disks: &mut disks,
