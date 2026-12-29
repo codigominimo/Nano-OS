@@ -110,6 +110,5 @@ Hasta entonces, instalar un archivo local es confiar en quien lo copió.
 ## Todavía no
 
 - Firmas, catálogo remoto y dependencias entre aplicaciones.
-- Partición de datos en los sistemas instalados: hoy las aplicaciones viven en un disco o USB FAT32 aparte.
 - Crear carpetas en ext4, exFAT y NTFS, así que `nano install` necesita un volumen FAT32.
 - Las aplicaciones leen, escriben y borran archivos, pero no leen los recursos de su paquete.

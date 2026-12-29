@@ -6,7 +6,7 @@ mod rollback;
 use crate::app_tests;
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, compile, expect};
-use crate::{net_tests, qemu, repo, tls};
+use crate::{net_tests, qemu, repo, root, tls};
 use nano_kernel::module::Version;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -109,7 +109,26 @@ pub fn console() -> Result<(), String> {
         let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
         extra.extend(NETWORK);
         qemu::answer(&extra, typed, TIMEOUT)
-    })
+    })?;
+    data_partition(&iso)
+}
+
+/// En un disco con sitio, lo instalado guarda archivos sin otro disco.
+fn data_partition(iso: &Path) -> Result<(), String> {
+    let disk = root().join("build/disk-data.img");
+    std::fs::File::create(&disk)
+        .and_then(|f| f.set_len(512 << 20))
+        .map_err(|e| e.to_string())?;
+    converse(iso, &disk, true, &answers("core"), true)?;
+    let args = disk_args(&disk, "");
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    for (order, wanted) in [("echo kept > /0/note", "nano> "), ("cat /0/note", "\nkept")] {
+        let typed = [(PROMPT, order), (PROMPT, "exit")];
+        let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+        contains(&run.serial, &[wanted])?;
+    }
+    println!("ok x86_64::keeps-files-on-the-installed-disk");
+    Ok(())
 }
 
 /// Las tarjetas cableadas que sabe emular QEMU, y la de USB.

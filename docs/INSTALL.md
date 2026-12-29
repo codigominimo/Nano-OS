@@ -244,6 +244,14 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 run no installer and write to no disk. On ARM64 and RISC-V the desktop needs a
 virtio-gpu screen; without one you get the serial console.
 
+## Data partition
+
+If the disk has room (about 50 MiB or more in all), the installer formats what is left after the
+system as FAT32, and users, applications and files are kept there: it is `/0` in the console if no
+other volume comes first. Updates and profile changes do not touch it. There is no maximum system size: each
+system partition gets 1/64 of the disk, or twice what it takes if more, and the rest is for data. Small disks and already installed
+ones stay as before: to get it, reinstall on an empty disk.
+
 ## Files
 
 The [console](CONSOLE.md) has the commands, users and permissions. The system reads and writes FAT32, exFAT, ext2, ext3, ext4 and NTFS; volumes appear as `/0`, `/1`… under `/`.

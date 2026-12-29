@@ -58,7 +58,7 @@ Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con 
 
 Al principio solo está `user`, administrador y sin contraseña. `adduser ana` crea un usuario normal con su carpeta `/N/home/ana` y pide una contraseña, que puede quedar vacía. Solo los administradores añaden, borran o cambian a otros. `su` cambia de usuario (a un administrador no le pide contraseña) y `exit` vuelve. En cuanto alguien tiene contraseña, el sistema pregunta `login:` al arrancar.
 
-Se guardan en `/N/etc/passwd` del primer volumen FAT32, así que hace falta un disco; de las contraseñas se guarda un resumen con sal.
+Se guardan en `/N/etc/passwd` del primer volumen FAT32, que en un sistema instalado es la partición de datos (ver [instalación](INSTALL.es.md#partición-de-datos)); de las contraseñas se guarda un resumen con sal.
 
 ## Permisos
 

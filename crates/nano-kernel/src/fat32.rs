@@ -113,6 +113,68 @@ pub fn open(disk: &mut dyn Disk, start: u64) -> Option<Volume> {
     })
 }
 
+/// Formatea como FAT32 vacío los `sectors` sectores que empiezan en `start`.
+pub fn create(disk: &mut dyn Disk, start: u64, sectors: u32) -> Result<(), DiskError> {
+    const RESERVED: u32 = 32;
+    // Sectores por grupo según el tamaño, como hacen los formateadores.
+    let per_cluster: u32 = match sectors {
+        0..532_480 => 1,
+        532_480..16_777_216 => 8,
+        16_777_216..33_554_432 => 16,
+        33_554_432..67_108_864 => 32,
+        _ => 64,
+    };
+    // Cada sector de FAT describe 128 grupos; hay dos copias.
+    let fat = (sectors - RESERVED).div_ceil(128 * per_cluster + 2);
+    let mut boot = [0; SECTOR];
+    let mut put = |at: usize, bytes: &[u8]| boot[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, &[0xEB, 0x58, 0x90]);
+    put(3, b"NANO    ");
+    put(11, &512_u16.to_le_bytes());
+    put(13, &[per_cluster as u8]);
+    put(14, &(RESERVED as u16).to_le_bytes());
+    put(16, &[2]);
+    put(21, &[0xF8]);
+    put(28, &u32::try_from(start).unwrap_or(0).to_le_bytes());
+    put(32, &sectors.to_le_bytes());
+    put(36, &fat.to_le_bytes());
+    // Raíz en el grupo 2, información en el sector 1 y copia en el 6.
+    put(44, &2_u32.to_le_bytes());
+    put(48, &1_u16.to_le_bytes());
+    put(50, &6_u16.to_le_bytes());
+    put(64, &[0x80, 0, 0x29]);
+    put(67, b"NANO");
+    put(71, b"NANO DATA  ");
+    put(82, b"FAT32   ");
+    put(510, &[0x55, 0xAA]);
+    let mut info = [0; SECTOR];
+    info[..4].copy_from_slice(b"RRaA");
+    info[484..488].copy_from_slice(b"rrAa");
+    // Espacio libre desconocido.
+    info[488..496].fill(0xFF);
+    info[510..].copy_from_slice(&[0x55, 0xAA]);
+    // Reservados, las dos FAT y la raíz, a cero.
+    let used = u64::from(RESERVED + 2 * fat + per_cluster);
+    let zeros = [0; 8 * SECTOR];
+    for at in (0..used).step_by(8) {
+        let length = (used - at).min(8) as usize * SECTOR;
+        disk.write(start + at, &zeros[..length])?;
+    }
+    for copy in [0, 6] {
+        disk.write(start + copy, &boot)?;
+        disk.write(start + copy + 1, &info)?;
+    }
+    let mut first = [0; SECTOR];
+    for (entry, value) in [0x0FFF_FFF8_u32, 0x0FFF_FFFF, 0x0FFF_FFFF]
+        .iter()
+        .enumerate()
+    {
+        first[entry * 4..][..4].copy_from_slice(&value.to_le_bytes());
+    }
+    disk.write(start + u64::from(RESERVED), &first)?;
+    disk.write(start + u64::from(RESERVED + fat), &first)
+}
+
 /// Los volúmenes FAT32 del disco.
 #[cfg(test)]
 fn volumes(disk: &mut dyn Disk) -> Vec<Volume> {

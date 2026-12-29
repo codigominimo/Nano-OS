@@ -58,7 +58,7 @@ They work between file and text commands, not with `ps`, `free` or applications.
 
 At first there is only `user`, an administrator with no password. `adduser ana` creates a normal user with a home folder `/N/home/ana` and asks for a password, which may be empty. Only administrators add, delete or change other users. `su` switches user (an administrator needs no password) and `exit` comes back. Once somebody has a password, the system asks `login:` at boot.
 
-They are kept in `/N/etc/passwd` on the first FAT32 volume, so a disk is needed; passwords are stored as a salted hash.
+They are kept in `/N/etc/passwd` on the first FAT32 volume, which on an installed system is the data partition (see [installation](INSTALL.md#data-partition)); passwords are stored as a salted hash.
 
 ## Permissions
 

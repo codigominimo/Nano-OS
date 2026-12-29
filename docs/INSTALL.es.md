@@ -244,6 +244,14 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 no abren el instalador ni escriben en ningún disco. En ARM64 y RISC-V el
 escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.
 
+## Partición de datos
+
+Si el disco tiene sitio (unos 50 MiB o más en total), el instalador formatea lo que queda tras el
+sistema como FAT32 y ahí se guardan usuarios, aplicaciones y archivos: es `/0` en la consola si no hay
+otro volumen antes. Las actualizaciones y los cambios de perfil no la tocan. No hay tamaño máximo de sistema: cada
+partición de sistema recibe 1/64 del disco, o el doble de lo que ocupa si es más, y el resto es para datos. Los
+discos pequeños y los ya instalados quedan como antes: para tenerla hay que reinstalar en un disco vacío.
+
 ## Archivos
 
 Las órdenes, los usuarios y los permisos están en la [consola](CONSOLE.es.md). El sistema lee y escribe FAT32, exFAT, ext2, ext3, ext4 y NTFS; los volúmenes aparecen como `/0`, `/1`… dentro de `/`.
