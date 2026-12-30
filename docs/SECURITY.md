@@ -1,0 +1,154 @@
+# Nano Security — proposal
+
+[Castellano](SECURITY.es.md)
+
+**Status: phase 0 is done on x86-64; the rest is a proposal.** A protection counts as "done" only when a repeatable test proves it.
+
+The analysis comes from reading the x86-64 and `nano-kernel` code. ARM64 and RISC-V were not reviewed in depth, and no gap was exploited to confirm it.
+
+## What already exists (not to be rewritten)
+
+| Mechanism | Scope |
+|---|---|
+| User-mode processes with their own address space | a fault ends the process, not the system |
+| Read-only code, non-executable data, stack guards | kernel and programs |
+| `files.read`, `files.write`, `display` permissions | applications only |
+| Applications have no network or commands; they cannot write `EFI`, `/N/etc` or `/N/nano` | applications only |
+| Ed25519 signatures on drivers, modules and catalog; older versions rejected | download, install and load |
+| SHA-256 of each part of a `.nano` package | detects damage, not authorship |
+| TLS 1.3 with a pinned server key | downloads |
+| IOMMU | loadable drivers, where the machine has one |
+| Users, salted passwords with 100,000 rounds, file permissions | console |
+| Kernel log in memory (`dmesg`) | lost at power-off |
+
+## Gaps and contradictions
+
+By severity, as they were before phase 0 (1 is fixed on x86-64 and 2 where there is a random source):
+
+1. **Services have no permission checks.** Restrictions apply to applications only. A service can open the display and then run any console command (`DISPLAY_OPEN` and `COMMAND`), message any process or take the network. `httpd` handles network data.
+2. **Predictable TCP sequence numbers** (`0x4E410000 + n << 16`): connections can be spoofed.
+3. **There is no capability model for processes.** The `Capability` in `module.rs` is a module dependency, not access control.
+4. **Unlimited password guessing:** `login` and `su` have no limit or delay. With no users created, `user` is an administrator without a password.
+5. **The network serves one connection at a time:** a slow client holds it for up to 5 s, and can repeat.
+6. **Applications are unsigned:** anything on the disk runs.
+7. **No root of trust:** without Secure Boot nothing verifies the loader or kernel; whoever can write the disk can change `passwd`, permissions, `PROFILES` or the system. No software check prevents this.
+8. **No SMEP, SMAP or ASLR** (absent from the x86-64 code).
+9. **Drivers run with full privilege.** Least privilege does not hold for them; the IOMMU only limits DMA.
+10. **Contradicting documentation:** `users.rs` says there are no file permissions; `perms.rs` implements them.
+11. **CPU and memory:** console applications have no CPU limit (on purpose) and can ask for all the memory.
+12. **The Gaming profile is not defined.**
+
+Today inbound traffic is nearly closed (ARP and TCP 80 only) and applications have no network: a per-process firewall will have little to control until sockets exist.
+
+## Architecture
+
+Three layers, one direction:
+
+```text
+response    security-ips
+                |
+analysis    security-ids   security-monitor
+                |                |
+detection   security-core: events, policy, capabilities  (kernel)
+            audit, firewall, dos, bruteforce, integrity
+```
+
+- The **mechanism** lives next to what it protects: the network stack and login are in the kernel, so their filter and limits are too.
+- A **module** is either a switchable policy (firewall, dos, bruteforce) or a user-mode service (monitor, ids, ips).
+- The kernel emits events and never depends on upper layers: no cycles.
+
+| Component | Where | Depends on | Does |
+|---|---|---|---|
+| security-core | kernel | — | events, policy, capability checks |
+| security-audit | kernel | core | in-memory queue and chained log on disk |
+| security-firewall | kernel | core, audit | inbound denied unless declared; outbound per process |
+| security-bruteforce | kernel | core, audit | growing delay and temporary lock |
+| security-dos | kernel | firewall | rates, concurrent connections, CPU and RAM quotas |
+| security-integrity | kernel | core, audit | signatures and hashes of files and modules |
+| security-monitor | service | audit | state and alerts |
+| security-ids | service | monitor | anomalous patterns; read only |
+| security-ips | service | ids | temporary responses |
+| security-web | service | firewall, ids | HTTP rules; once there is a server to protect |
+| security-vault | service | core, integrity | encrypted secrets |
+
+## Interfaces
+
+```rust
+pub struct Event { pub at_ms: u64, pub kind: Kind, pub severity: Severity,
+                   pub pid: u32, pub source: [u8; 16], pub value: u64 }
+
+pub enum Verdict { Allow, Deny }
+
+// kernel: the single decision point
+pub fn check(subject: Pid, action: Action) -> Verdict;
+pub fn emit(event: Event);              // never blocks
+
+// responses the IPS may request; all of them expire
+pub enum Response { BlockSource { ip: [u8; 4], seconds: u32 },
+                    Throttle { pid: u32, percent: u8, seconds: u32 },
+                    Stop { pid: u32 } }
+```
+
+- **Phase 0:** service capabilities (network, display, commands, model and whom they may message) are a table in the kernel, `nano-kernel/src/security.rs`. What follows is the target.
+- **Capabilities:** `net.listen:<port>`, `net.connect`, `ipc:<service>`, `display`, `console.command`, `security.read`, `security.respond`. The **signed** manifest declares them; anything undeclared is denied.
+- **New calls:** `SEC_EVENT` (read, needs `security.read`) and `SEC_RESPOND` (needs `security.respond`).
+- **Policy:** `/N/etc/security`, `key = value` text, writable by administrators only.
+
+## Failing safely
+
+- Unreadable policy: the last valid one stays, or else the built-in one.
+- IDS or IPS down: the firewall stays and blocks expire on their own.
+- Log full or disk errors: lost events are counted; no service stops.
+- The local console, serial port and gateway are never blocked automatically.
+- No limits are imposed on applications by default: quotas are enabled by policy.
+
+**Logs:** each entry carries the hash of the previous one. This detects edits and gaps, but not someone with disk access rewriting the whole chain; that needs the last hash anchored elsewhere (remote server) or in a TPM.
+
+## Macro modules
+
+| Profile | Includes | Optional |
+|---|---|---|
+| Base | core, audit, integrity | — |
+| Core | Base, firewall, bruteforce | monitor |
+| Desktop | Core, monitor | vault |
+| Server | Core, dos, monitor | ids, ips, web, vault |
+| Gaming | Core (to be defined with the profile) | — |
+| AI | Core, dos (quotas) | vault |
+
+## Resource budget
+
+Targets to verify, not measurements:
+
+| Component | Maximum RAM | CPU |
+|---|---|---|
+| core + audit | 64 KiB | none when idle |
+| firewall + dos + bruteforce | 32 KiB | one pass over up to 32 rules per packet |
+| integrity | 16 KiB | only at load or on request |
+| monitor | 128 KiB | under 1% when idle |
+| ids + ips | 512 KiB | under 2% when idle |
+
+Source tables have a fixed size and drop the oldest entry. No new dependencies: `sha2` and `ed25519-dalek` are already there.
+
+## Phased plan
+
+x86-64 first; ARM64 and RISC-V must keep compiling and stay pending. Logic goes in `nano-kernel` so it can be shared.
+
+| Phase | Content | Acceptance |
+|---|---|---|
+| 0 ✅ x86-64 | Capabilities for services; random TCP sequence | in QEMU, a service without permission gets `Denied` and the network still answers; on the host, sequences follow no pattern |
+| 1 | security-core and audit; security `dmesg` | every denial leaves an event; a flood neither blocks nor exhausts memory |
+| 2 | firewall, bruteforce, dos | undeclared port: no answer; delay after 5 failures; another client is served despite a slow one; legitimate traffic passes |
+| 3 | integrity: application signing and log on disk | altered package or executable rejected; an edited or deleted log line detected |
+| 4 | monitor, quotas and Server profile | installing `server` brings the essentials and removing it takes them away; a process with a quota does not exceed it |
+| 5 | ids and ips | a simulated scan and brute force raise an alert and an expiring block; normal traffic causes no block |
+| 6 | vault and web | first need encryption with a protected key, several TCP connections and a real web server |
+
+Phase 3 changes how applications are installed and needs a decision on who signs. SMEP and SMAP can go into phase 0 or 1.
+
+Left from phase 0: ARM64 and RISC-V do not check capabilities. Without RDRAND or `virtio-rng` the TCP sequence only varies with the clock.
+
+**Tests:** each phase has host tests (policy, filter, counters, chain, with malformed input) and QEMU cases that attempt the attack and also check that legitimate use still works.
+
+## Out of scope
+
+Signature-based malware detection, disk encryption, own Secure Boot and protection against physical access.

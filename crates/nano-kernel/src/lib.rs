@@ -51,6 +51,7 @@ pub mod process;
 pub mod riscv_iommu;
 pub mod rndis;
 pub mod rtc;
+pub mod security;
 pub mod shell;
 pub mod smmu;
 pub mod system;

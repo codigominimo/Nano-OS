@@ -20,6 +20,11 @@ fn main(pid: u64) -> u64 {
         unsafe { syscall(call::RECEIVE, kernel, 0, 0) } == error::BAD_ADDRESS,
         unsafe { syscall(call::RECEIVE, read_only, 0, 0) } == error::BAD_ADDRESS,
         unsafe { syscall(999, 0, 0, 0) } == error::NO_SUCH_CALL,
+        // Como servicio no tiene pantalla, órdenes ni red (de momento, x86-64).
+        cfg!(not(target_arch = "x86_64"))
+            || [call::DISPLAY_OPEN, call::COMMAND, call::NET_RECEIVE]
+                .iter()
+                .all(|&number| unsafe { syscall(number, 0, 0, 0) } == error::DENIED),
         // Llena su propio buzón.
         (0..4).all(|_| send(pid, b"x").is_ok()) && send(pid, b"x") == Err(error::FULL),
     ];

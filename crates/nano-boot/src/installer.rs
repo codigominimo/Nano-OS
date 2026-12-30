@@ -32,7 +32,7 @@ fn rdrand() -> Option<u64> {
 }
 
 /// Mezcla RDRAND en la aleatoriedad, si el procesador lo tiene.
-fn seed_from_cpu() {
+pub(crate) fn seed_from_cpu() {
     if core::arch::x86_64::__cpuid(1).ecx & (1 << 30) == 0 {
         return;
     }

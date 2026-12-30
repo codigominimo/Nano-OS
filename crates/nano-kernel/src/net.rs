@@ -144,6 +144,13 @@ fn parse(frame: &[u8], ip: [u8; 4]) -> Option<Segment<'_>> {
     })
 }
 
+/// Número de secuencia inicial que no se pueda adivinar. Sin fuente física de
+/// azar solo varía con el reloj, y sí se puede.
+pub(crate) fn initial_sequence(now: u64) -> u32 {
+    let random = rand_core::RngCore::next_u32(&mut crate::entropy::Rng);
+    random.wrapping_add(now as u32)
+}
+
 pub struct Stack {
     mac: [u8; 6],
     ip: [u8; 4],
@@ -152,6 +159,8 @@ pub struct Stack {
     response: Vec<u8>,
     frame: Vec<u8>,
     connections: u32,
+    /// El último tic visto, para la secuencia sin fuente de azar.
+    now: u64,
 }
 
 impl Stack {
@@ -165,6 +174,7 @@ impl Stack {
             response: Vec::with_capacity(RESPONSE_MAX),
             frame: Vec::with_capacity(FRAME_MAX),
             connections: 0,
+            now: 0,
         }
     }
 
@@ -219,7 +229,7 @@ impl Stack {
                 return;
             }
             self.connections = self.connections.wrapping_add(1);
-            let initial = 0x4E41_0000_u32.wrapping_add(self.connections << 16);
+            let initial = initial_sequence(self.now);
             self.request.clear();
             self.response.clear();
             self.connection = Some(Connection {
@@ -418,6 +428,7 @@ impl Service {
             let frame = &self.buffer[..length.min(FRAME_MAX)];
             self.stack.receive(frame, &mut |out| nic.send(out));
         }
+        self.stack.now = now;
         if now != self.ticked {
             self.ticked = now;
             self.stack.tick(&mut |out| nic.send(out));
@@ -553,6 +564,15 @@ mod tests {
         let last = give(&mut stack, &client(5000, 105, end, ACK | FIN, b""));
         assert_eq!((last[0].1, last[0].2), (106, ACK));
         assert!(stack.connection.is_none());
+    }
+
+    #[test]
+    fn initial_sequences_do_not_follow_a_pattern() {
+        let first: Vec<u32> = (0..3).map(|_| initial_sequence(0)).collect();
+        assert_ne!(
+            first[1].wrapping_sub(first[0]),
+            first[2].wrapping_sub(first[1])
+        );
     }
 
     #[test]

@@ -180,7 +180,7 @@ pub fn connect<'a>(
     local_port: u16,
     clock: &'a mut dyn FnMut() -> u64,
 ) -> Result<Stream<'a>, FetchError> {
-    let initial = u32::from(local_port) << 16;
+    let initial = crate::net::initial_sequence(clock());
     let hop = to.network.next_hop(to.server);
     let mut stream = Stream {
         session: Session {
