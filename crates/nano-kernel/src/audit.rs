@@ -44,6 +44,8 @@ pub enum Kind {
     LogCut = 13,
     /// Alguien dio por bueno el registro actual.
     AnchorReset = 14,
+    /// Una aplicación quiso pasar de su cuota; `value` son bytes o segundos.
+    Quota = 15,
 }
 
 impl Kind {
@@ -63,6 +65,7 @@ impl Kind {
             Kind::Altered,
             Kind::LogCut,
             Kind::AnchorReset,
+            Kind::Quota,
         ]
         .into_iter()
         .find(|&kind| kind as u64 == code)
@@ -84,7 +87,23 @@ impl Kind {
             Kind::Altered => "altered",
             Kind::LogCut => "log-cut",
             Kind::AnchorReset => "anchor-reset",
+            Kind::Quota => "quota",
         }
+    }
+}
+
+impl Kind {
+    /// Si el monitor debe avisar: algo que no pasa en un uso normal.
+    pub fn alert(self) -> bool {
+        !matches!(
+            self,
+            Kind::LoginFailed
+                | Kind::SuFailed
+                | Kind::FileDenied
+                | Kind::PortBlocked
+                | Kind::SlowDropped
+                | Kind::AnchorReset
+        )
     }
 }
 
@@ -163,6 +182,15 @@ impl<const N: usize> Log<N> {
         let written = self.written.load(SeqCst);
         let from = self.saved.swap(written, SeqCst).max(self.lost());
         self.events().skip((from - self.lost()) as usize)
+    }
+
+    /// El primer aviso desde la entrada `from` y por dónde seguir.
+    pub fn next_alert(&self, from: u64) -> Option<(Event, u64)> {
+        let from = from.max(self.lost());
+        self.events()
+            .zip(self.lost() + 1..)
+            .skip((from - self.lost()) as usize)
+            .find(|(event, _)| event.kind.alert())
     }
 
     /// Entradas que ya no están.
@@ -456,6 +484,19 @@ mod tests {
         assert!(!holds(&write(&["one"]).0, anchor));
         assert!(!holds(&write(&["one", "six"]).0, anchor));
         assert!(!holds("", anchor));
+    }
+
+    #[test]
+    fn the_monitor_sees_each_alert_once() {
+        let log = Log::<4>::new();
+        log.emit(1, Kind::LoginFailed, 0, 0);
+        log.emit(2, Kind::Quota, 3, 1);
+        log.emit(3, Kind::Unsigned, 0, 0);
+        let (first, next) = log.next_alert(0).unwrap();
+        assert_eq!(first.kind, Kind::Quota);
+        let (second, next) = log.next_alert(next).unwrap();
+        assert_eq!(second.kind, Kind::Unsigned);
+        assert!(log.next_alert(next).is_none());
     }
 
     #[test]

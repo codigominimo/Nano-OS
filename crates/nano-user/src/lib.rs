@@ -99,6 +99,14 @@ pub fn receive(buffer: &mut [u8; MESSAGE_BYTES]) -> (u64, usize) {
     (result >> 32, result as u32 as usize)
 }
 
+/// Espera el siguiente aviso de seguridad. `None` si este sistema no los da.
+pub fn security_event(buffer: &mut [u8]) -> Option<usize> {
+    let (pointer, length) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);
+    // SAFETY: el kernel escribe como mucho `length` bytes en el búfer.
+    let result = unsafe { syscall(call::SEC_EVENT, pointer, length, 0) };
+    (result <= length).then_some(result as usize)
+}
+
 /// Espera una petición de red. `Err` si no hay red.
 pub fn net_receive(buffer: &mut [u8]) -> Result<usize, u64> {
     let (pointer, length) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);

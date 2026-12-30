@@ -287,6 +287,7 @@ pub fn run() -> Result<(), String> {
             "/virtio-blk.npk",
             "/logger.npk",
             "/httpd.npk",
+            "/secmon.npk",
         ]
     {
         return Err(format!("descargas inesperadas: {asked:?}"));
@@ -348,13 +349,35 @@ pub fn run() -> Result<(), String> {
     let serial = converse(&online, &disk, true, &change("add desktop"), true)?;
     contains(&serial, &["NANO change=ok disk=0"])?;
     let serial = net_tests::serve(&disk, &["desktop ready", "logger http 200"])?;
-    contains(&serial, &["name=desktop"])?;
+    contains(&serial, &["name=desktop", "name=secmon"])?;
     let serial = converse(&online, &disk, true, &change("remove desktop"), true)?;
     contains(&serial, &["NANO change=ok disk=0"])?;
     let serial = net_tests::serve(&disk, &["logger http 200", "NANO shell=ready"])?;
     if serial.contains("name=desktop") {
         return Err("el escritorio sigue instalado".into());
     }
+    // Quitar `server` retira lo suyo, monitor incluido; se vuelve a poner.
+    // Con `core` queda la consola para comprobarlo. Cada cambio queda a prueba
+    // hasta que el disco arranca con él.
+    let extra = extra_of(&disk);
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+    for command in ["add core", "remove server"] {
+        let serial = converse(&online, &disk, true, &change(command), true)?;
+        contains(&serial, &["NANO change=ok disk=0"])?;
+        let run = qemu::answer(&extra, &[(PROMPT, "services"), (PROMPT, "exit")], TIMEOUT)?;
+        let server = run.serial.contains("name=secmon") || run.serial.contains("name=httpd");
+        if server != (command == "add core") {
+            return Err(format!(
+                "`{command}` no cambió lo instalado:\n{}",
+                run.serial
+            ));
+        }
+    }
+    // `core` no trae módulos y se queda: no cambia lo que arranca.
+    let serial = converse(&online, &disk, true, &change("add server"), true)?;
+    contains(&serial, &["NANO change=ok disk=0"])?;
+    let serial = net_tests::serve(&disk, &["logger http 200", "NANO shell=ready"])?;
+    contains(&serial, &["name=secmon"])?;
     println!("ok setup::adds-and-removes-a-profile");
     repo::publish_newer(&directory, "httpd", Version(0, 1, 1))?;
     let newer = [
@@ -492,11 +515,29 @@ pub fn run() -> Result<(), String> {
     contains(&serial, &["NANO install=ok disk=0"])?;
     let args = disk_args(&alone, "");
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = qemu::answer(&extra, &[(PROMPT, "services"), (PROMPT, "exit")], TIMEOUT)?;
+    let steps = [
+        (PROMPT, "services"),
+        // Un programa sin firma: el monitor debe avisar.
+        (PROMPT, "echo x > /0/x"),
+        (PROMPT, "/0/x"),
+        (PROMPT, "services"),
+        (PROMPT, "exit"),
+    ];
+    // Un volumen donde dejar ese programa.
+    let data = root().join("build/disk-setup-alerts.img");
+    crate::apps::disk(&data, &[])?;
+    let drive = format!("file={},format=raw,if=none,id=a0", data.display());
+    let mut with_data = extra.clone();
+    with_data.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=a0"]);
+    let run = qemu::answer(&with_data, &steps, TIMEOUT)?;
     expect(
         &run,
         QEMU_SUCCESS,
         &["name=httpd no network", "  1 logger", "NANO READY"],
+    )?;
+    contains(
+        &run.serial,
+        &["security monitor ready", "alert time=", "type=unsigned"],
     )?;
     println!("ok setup::installs-a-profile-offline");
 

@@ -54,6 +54,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "secmon"
+test = false
+bench = false
+
+[[bin]]
 name = "desktop"
 test = false
 bench = false

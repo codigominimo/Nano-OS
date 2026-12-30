@@ -50,6 +50,7 @@ pub mod paging_x86_64;
 pub mod pci;
 pub mod pe;
 pub mod process;
+pub mod quota;
 pub mod riscv_iommu;
 pub mod rndis;
 pub mod rtc;

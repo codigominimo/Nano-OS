@@ -9,7 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Paquetes de todos los macromódulos.
-pub const REPOSITORY: [&str; 5] = ["logger", "httpd", "beacon", "storyteller", "desktop"];
+pub const REPOSITORY: [&str; 6] = [
+    "logger",
+    "httpd",
+    "beacon",
+    "secmon",
+    "storyteller",
+    "desktop",
+];
 
 pub fn free_port() -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
