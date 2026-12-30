@@ -230,7 +230,9 @@ pub unsafe fn run(
             files: {
                 let mut files = Files::new(disks);
                 files.trust(crate::packages::signed);
-                if let Some(anchor) = crate::nvram::anchor() {
+                if crate::cpu::LIVE.load(core::sync::atomic::Ordering::Relaxed) {
+                    files.live();
+                } else if let Some(anchor) = crate::nvram::anchor() {
                     files.anchor_in(Box::new(anchor));
                 }
                 files

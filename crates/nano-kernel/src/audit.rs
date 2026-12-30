@@ -291,6 +291,13 @@ fn anchor(files: &mut Files, text: &str) -> Option<bool> {
 }
 /// Da por bueno el registro actual, tras comprobar el administrador qué pasó.
 pub fn reset(files: &mut Files, out: &mut dyn Write) -> fmt::Result {
+    if files.live {
+        let text = tr!(
+            "live session: nothing is written",
+            "sesión live: no se escribe nada"
+        );
+        return writeln!(out, "{text}");
+    }
     record(Kind::AnchorReset);
     save(files);
     let done = files.as_root(|files| {
@@ -320,7 +327,7 @@ fn path(files: &mut Files) -> Option<String> {
 /// escrito queda sin anclar. Sin volumen o con errores se pierde en disco, pero
 /// sigue en memoria: nada se detiene.
 pub fn save(files: &mut Files) {
-    if LOG.written.load(SeqCst) == LOG.saved.load(SeqCst) {
+    if files.live || LOG.written.load(SeqCst) == LOG.saved.load(SeqCst) {
         return;
     }
     files.as_root(|files| {
@@ -422,6 +429,17 @@ mod tests {
             assert_eq!(lines, text.lines().count() as u64);
             assert_eq!(last_link(&text).as_bytes(), link);
         }
+    }
+
+    #[test]
+    fn a_live_session_leaves_the_disks_alone() {
+        let mut disk = crate::fat32::tests::Ram(vec![0; 4 << 20]);
+        crate::exfat::create(&mut disk, 0, 8 << 10).unwrap();
+        let mut files = Files::new(vec![Box::new(disk)]);
+        files.live();
+        record_value(Kind::PortBlocked, 3);
+        save(&mut files);
+        assert!(files.names("/0/nano").is_err());
     }
 
     #[test]

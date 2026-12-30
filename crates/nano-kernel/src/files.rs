@@ -22,6 +22,8 @@ pub struct Files {
     pub(crate) guard: crate::bruteforce::Guard,
     /// Cómo se comprueba una firma; sin ello no se exige ninguna.
     pub(crate) verify: Option<Verify>,
+    /// Sesión live: los discos son del equipo y el sistema no escribe en ellos.
+    pub(crate) live: bool,
     /// Donde se ancla el registro de seguridad.
     pub(crate) anchor: Option<Box<dyn crate::audit::Anchor>>,
 }
@@ -379,7 +381,13 @@ impl Files {
             guard: crate::bruteforce::Guard::new(),
             verify: None,
             anchor: None,
+            live: false,
         }
+    }
+
+    /// En una sesión live el registro de seguridad solo queda en memoria.
+    pub fn live(&mut self) {
+        self.live = true;
     }
 
     /// Recordar el registro de seguridad fuera del disco.

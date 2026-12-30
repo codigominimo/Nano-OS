@@ -183,6 +183,9 @@ pub unsafe extern "efiapi" fn efi_main(
         let display = uefi::display(services);
         let model = file("\\EFI\\NANO\\MODEL");
         let console = file("\\EFI\\NANO\\SESSION").is_some();
+        if file("\\EFI\\NANO\\LIVE").is_some() {
+            cpu::LIVE.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
 
         let map = &mut *MAP.0.get();
         let map = match uefi::exit_boot_services(services, image, map) {
@@ -506,6 +509,11 @@ fn init_memory(
     let _ = writeln!(Serial, "NANO paging=ok");
     // SAFETY: aún no hay procesos y las tablas ya mapean su código.
     unsafe { nvram::keep(handoff.runtime) };
+    // Leer no cambia nada y dice ya si el firmware admite la llamada.
+    if let Some(mut anchor) = nvram::anchor() {
+        let found = nano_kernel::audit::Anchor::load(&mut anchor).is_some();
+        let _ = writeln!(Serial, "NANO firmware.variables=ok anchor={found}");
+    }
 
     // Ya no se usa ni la pila ni las tablas del firmware.
     let reclaimed = frames.reclaim_boot_memory();

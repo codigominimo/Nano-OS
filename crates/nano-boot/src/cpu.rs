@@ -57,6 +57,8 @@ pub enum ExitCode {
 
 /// Con `isa-debug-exit` QEMU termina; sin él, la CPU queda detenida.
 /// Este sistema está a prueba: si falla, se reinicia para volver al anterior.
+/// Sesión live, sin instalar.
+pub static LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 pub static TRIAL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Reinicia por el controlador 8042 y, si no, por el puerto 0xCF9.
