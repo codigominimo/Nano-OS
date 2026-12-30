@@ -6,10 +6,11 @@ use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, expect, qemu, wit
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Paquetes de todos los macromódulos.
-pub const REPOSITORY: [&str; 6] = [
+pub const REPOSITORY: [&str; 7] = [
+    "secids",
     "logger",
     "httpd",
     "beacon",
@@ -84,6 +85,139 @@ fn boot(iso: Option<&Path>, disk: &Path, wanted: &[&str]) -> Result<String, Stri
     Ok(run.serial)
 }
 
+/// Trama TCP SYN de `source` al puerto `port` de Nano.
+fn syn(source: [u8; 4], port: u16) -> Vec<u8> {
+    let sum = |parts: &[&[u8]]| {
+        let mut total: u32 = parts
+            .iter()
+            .flat_map(|p| p.chunks(2))
+            .map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])))
+            .sum();
+        while total >> 16 != 0 {
+            total = (total & 0xFFFF) + (total >> 16);
+        }
+        (!(total as u16)).to_be_bytes()
+    };
+    let us = [10, 0, 2, 15];
+    let mut tcp = [0; 20];
+    tcp[..2].copy_from_slice(&4000_u16.to_be_bytes());
+    tcp[2..4].copy_from_slice(&port.to_be_bytes());
+    tcp[12] = 5 << 4;
+    tcp[13] = 2;
+    let pseudo = [&source[..], &us, &[0, 6, 0, 20]].concat();
+    let check = sum(&[&pseudo, &tcp]);
+    tcp[16..18].copy_from_slice(&check);
+    let mut ip = [
+        0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    ip[12..16].copy_from_slice(&source);
+    ip[16..].copy_from_slice(&us);
+    let check = sum(&[&ip]);
+    ip[10..12].copy_from_slice(&check);
+    // La MAC que QEMU da a la tarjeta, y una inventada para el atacante.
+    let ethernet = [
+        0x52, 0x54, 0, 0x12, 0x34, 0x56, 2, 0, 0, 0, 0, source[3], 8, 0,
+    ];
+    [&ethernet[..], &ip, &tcp].concat()
+}
+
+/// Si Nano contesta a un SYN al puerto 80 desde `source`.
+fn answered(wire: &mut TcpStream, source: [u8; 4]) -> std::io::Result<bool> {
+    send(wire, &syn(source, 80))?;
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        let mut length = [0; 4];
+        if wire.read_exact(&mut length).is_err() {
+            break;
+        }
+        let mut frame = vec![0; u32::from_be_bytes(length) as usize];
+        wire.read_exact(&mut frame)?;
+        if frame.len() >= 54 && frame[23] == 6 && frame[30..34] == source && frame[47] == 0x12 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn send(wire: &mut TcpStream, frame: &[u8]) -> std::io::Result<()> {
+    wire.write_all(&(frame.len() as u32).to_be_bytes())?;
+    wire.write_all(frame)
+}
+
+/// Un escaneo desde otra máquina de la red: se bloquea solo a ese origen, y el
+/// bloqueo caduca.
+pub fn scan() -> Result<(), String> {
+    let media = Media {
+        live: None,
+        initrd: None,
+        packages: Some(bundle(&["logger", "httpd", "secids", "secmon"])?),
+        install: None,
+        remove: None,
+        setup: None,
+        model: None,
+    };
+    let iso = build_media("nano-scan", None, media)?.iso;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    // La red de usuario da la dirección; por el otro cable llega el atacante.
+    let socket = format!("socket,id=s0,connect=127.0.0.1:{port}");
+    let extra = [
+        "-netdev",
+        "user,id=u0,restrict=on",
+        "-netdev",
+        &socket,
+        "-netdev",
+        "hubport,id=h0,hubid=0",
+        "-netdev",
+        "hubport,id=h1,hubid=0,netdev=u0",
+        "-netdev",
+        "hubport,id=h2,hubid=0,netdev=s0",
+        "-device",
+        "virtio-net-pci,netdev=h0",
+    ];
+    let attack = || {
+        let run = || -> std::io::Result<()> {
+            let (mut wire, _) = listener.accept()?;
+            wire.set_read_timeout(Some(Duration::from_secs(1)))?;
+            let attacker = [10, 0, 2, 77];
+            let other = [10, 0, 2, 88];
+            let expect = |ok: bool, what: &str| match ok {
+                true => Ok(()),
+                false => Err(std::io::Error::other(what.to_string())),
+            };
+            expect(
+                answered(&mut wire, attacker)?,
+                "sin respuesta antes del escaneo",
+            )?;
+            for port in 20..30 {
+                send(&mut wire, &syn(attacker, port))?;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            expect(!answered(&mut wire, attacker)?, "el escáner sigue atendido")?;
+            // La conexión de prueba anterior se corta por lenta.
+            std::thread::sleep(Duration::from_secs(2));
+            expect(
+                answered(&mut wire, other)?,
+                "se bloqueó a quien no escaneaba",
+            )?;
+            std::thread::sleep(Duration::from_secs(62));
+            expect(answered(&mut wire, attacker)?, "el bloqueo no caducó")
+        };
+        run().map_err(|e| e.to_string())
+    };
+    qemu::serve(
+        Some(&iso),
+        &extra,
+        "NANO net.listening",
+        &["port scan: source blocked", "type=source-blocked"],
+        TIMEOUT * 3,
+        attack,
+    )?;
+    println!("ok net::port-scan-is-blocked-for-a-while");
+    Ok(())
+}
+
 fn absent(serial: &str, unwanted: &str) -> Result<(), String> {
     match serial.contains(unwanted) {
         true => Err(format!("no debía aparecer `{unwanted}`:\n{serial}")),
@@ -109,6 +243,7 @@ fn medium(name: &str, install: Option<&str>, remove: Option<&str>) -> Result<Pat
 }
 
 pub fn run() -> Result<(), String> {
+    scan()?;
     let both = medium("nano-install-both", Some("server monitor"), None)?;
     let remove_monitor = medium("nano-remove-monitor", None, Some("monitor"))?;
     let remove_server = medium("nano-remove-server", None, Some("server"))?;

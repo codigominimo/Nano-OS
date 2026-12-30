@@ -17,6 +17,8 @@ pub enum Capability {
     Model,
     /// Leer los avisos de seguridad.
     Audit,
+    /// Bloquear un origen de la red.
+    Respond,
 }
 
 /// A quién puede mandar mensajes.
@@ -32,12 +34,13 @@ pub enum Peers {
 const LOGGER: Peers = Peers::Only("logger");
 
 fn service(name: &str) -> (&'static [Capability], Peers) {
-    use Capability::{Audit, Command, Display, Model, Network};
+    use Capability::{Audit, Command, Display, Model, Network, Respond};
     match name {
         "desktop" => (&[Display, Command], LOGGER),
         "httpd" => (&[Network], LOGGER),
         "beacon" => (&[], LOGGER),
         "secmon" => (&[Audit], LOGGER),
+        "secids" => (&[Audit, Respond], LOGGER),
         "storyteller" => (&[Model], LOGGER),
         // Programas de prueba del initrd.
         "echo" | "client" | "prober" => (&[], Peers::Any),
@@ -52,7 +55,8 @@ fn needed(number: u64) -> Option<Capability> {
         call::DISPLAY_OPEN | call::INPUT_WAIT | call::INPUT_POLL => Some(Capability::Display),
         call::COMMAND => Some(Capability::Command),
         call::MODEL_OPEN => Some(Capability::Model),
-        call::SEC_EVENT => Some(Capability::Audit),
+        call::SEC_EVENT | call::SEC_PROBE => Some(Capability::Audit),
+        call::SEC_BLOCK => Some(Capability::Respond),
         _ => None,
     }
 }
@@ -84,6 +88,7 @@ mod tests {
         assert!(allows("desktop", call::COMMAND) && !allows("desktop", call::NET_RECEIVE));
         assert!(allows("storyteller", call::MODEL_OPEN));
         assert!(allows("secmon", call::SEC_EVENT) && !allows("httpd", call::SEC_EVENT));
+        assert!(allows("secids", call::SEC_BLOCK) && !allows("secmon", call::SEC_BLOCK));
         for number in [
             call::NET_RECEIVE,
             call::NET_REPLY,

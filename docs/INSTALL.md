@@ -204,6 +204,7 @@ The watchdog is a repository driver (table above). Tested in QEMU, not on real h
 | `core` | only the kernel and the drivers | the console |
 | `server` | `httpd`, `secmon` | the console |
 | `desktop` | `desktop` | the desktop |
+| `ids` | `secids`, `secmon` | - |
 
 Several can be chosen at once; `desktop` wins over the console. The console (`nano> `) is part of the kernel, with [Linux-like commands](CONSOLE.md) (`help` lists them), over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
 

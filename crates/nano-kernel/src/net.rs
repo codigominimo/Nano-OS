@@ -147,6 +147,30 @@ fn parse(frame: &[u8], ip: [u8; 4]) -> Option<Segment<'_>> {
     })
 }
 
+/// El origen y el puerto de un intento de conexión a `ip`, sea cual sea.
+fn probe(frame: &[u8], ip: [u8; 4]) -> Option<([u8; 4], u16)> {
+    let packet = frame.get(ETHERNET..)?;
+    let header = usize::from(*packet.first()? & 0x0F) * 4;
+    if packet[0] >> 4 != 4 || header < 20 || packet.len() < header + 20 {
+        return None;
+    }
+    if checksum(&[&packet[..header]]) != 0
+        || be16(packet, 6) & 0x3FFF != 0
+        || packet[9] != TCP
+        || packet[16..20] != ip
+    {
+        return None;
+    }
+    let tcp = &packet[header..];
+    (tcp[13] & (SYN | ACK) == SYN).then_some((*packet[12..].first_chunk()?, be16(tcp, 2)))
+}
+
+/// Anota un intento contra un puerto cerrado: puerto arriba, origen abajo.
+fn probed(source: [u8; 4], port: u16) {
+    let value = u64::from(port) << 32 | u64::from(u32::from_be_bytes(source));
+    audit::record_value(Kind::PortBlocked, value);
+}
+
 /// Número de secuencia inicial que no se pueda adivinar. Sin fuente física de
 /// azar solo varía con el reloj, y sí se puede.
 pub(crate) fn initial_sequence(now: u64) -> u32 {
@@ -168,8 +192,12 @@ pub struct Stack {
     listening: bool,
     /// Origen, tic en que empezó su cuenta y conexiones pedidas.
     sources: [([u8; 4], u64, u32); SOURCES],
+    /// Orígenes que no se atienden y hasta qué tic.
+    blocked: [([u8; 4], u64); SOURCES],
 }
 
+/// Lo más que dura un bloqueo, en segundos.
+const MAX_BLOCK: u64 = 600;
 /// Orígenes que se vigilan a la vez.
 const SOURCES: usize = 16;
 /// Conexiones que un origen puede pedir en cada ventana (tics de 10 ms).
@@ -193,12 +221,32 @@ impl Stack {
             now: 0,
             listening: false,
             sources: [([0; 4], 0, 0); SOURCES],
+            blocked: [([0; 4], 0); SOURCES],
         }
     }
 
     /// Abre el puerto.
     pub fn listen(&mut self) {
         self.listening = true;
+    }
+
+    /// security-ips: no atiende a `ip` durante `ticks`. Sin huecos, sale el que
+    /// antes caducaba.
+    pub fn block(&mut self, ip: [u8; 4], ticks: u64) {
+        let until = self.now.saturating_add(ticks);
+        let at = self.blocked.iter().position(|b| b.0 == ip);
+        let soonest = || (0..SOURCES).min_by_key(|&i| self.blocked[i].1);
+        if let Some(at) = at.or_else(soonest) {
+            self.blocked[at] = (ip, until);
+        }
+        if self.connection.as_ref().is_some_and(|c| c.ip == ip) {
+            self.connection = None;
+        }
+        audit::record_value(Kind::SourceBlocked, u64::from(u32::from_be_bytes(ip)));
+    }
+
+    fn is_blocked(&self, ip: [u8; 4]) -> bool {
+        self.blocked.iter().any(|b| b.0 == ip && self.now < b.1)
     }
 
     /// Cuenta una conexión de `ip`; falso si ya pidió demasiadas.
@@ -238,7 +286,13 @@ impl Stack {
             ARP => self.arp(frame, out),
             IPV4 => {
                 if let Some(segment) = parse(frame, self.ip) {
-                    self.tcp(segment, out);
+                    if !self.is_blocked(segment.ip) {
+                        self.tcp(segment, out);
+                    }
+                } else if let Some((source, port)) = probe(frame, self.ip)
+                    && !self.is_blocked(source)
+                {
+                    probed(source, port);
                 }
             }
             _ => {}
@@ -270,7 +324,7 @@ impl Stack {
         if s.flags & (SYN | ACK) == SYN {
             let source = u64::from(u32::from_be_bytes(s.ip));
             if !self.listening {
-                audit::record_value(Kind::PortBlocked, source);
+                probed(s.ip, PORT);
                 return;
             }
             if !self.admit(s.ip) {
@@ -518,6 +572,16 @@ impl Service {
         self.stack.request()
     }
 
+    /// Bloquea `ip` un tiempo, salvo que sea la puerta de enlace o este equipo:
+    /// nadie se queda fuera de su propia red.
+    pub fn block(&mut self, ip: [u8; 4], seconds: u64) -> bool {
+        let spared = ip == self.config.ip || Some(ip) == self.config.gateway || ip == [0; 4];
+        if !spared {
+            self.stack.block(ip, seconds.min(MAX_BLOCK) * 100);
+        }
+        !spared
+    }
+
     pub fn reply(&mut self, data: &[u8]) -> bool {
         let nic = &mut self.nic;
         self.stack.reply(data, &mut |out| nic.send(out))
@@ -592,6 +656,24 @@ mod tests {
         let mut stack = Stack::new([9; 6], US);
         stack.listen();
         stack
+    }
+
+    #[test]
+    fn a_blocked_source_is_ignored_until_it_expires() {
+        let mut stack = open_stack();
+        stack.block(PEER, 100);
+        assert!(give(&mut stack, &client(1, 100, 0, SYN, b"")).is_empty());
+        stack.now = 100;
+        assert_eq!(give(&mut stack, &client(1, 100, 0, SYN, b"")).len(), 1);
+    }
+
+    #[test]
+    fn a_connection_attempt_on_any_port_is_seen() {
+        let mut frame = client(1, 100, 0, SYN, b"");
+        assert_eq!(probe(&frame, US), Some((PEER, PORT)));
+        frame[ETHERNET + 23] = 22;
+        assert_eq!(probe(&frame, US), Some((PEER, 22)));
+        assert!(probe(&client(1, 100, 0, ACK, b""), US).is_none());
     }
 
     #[test]
