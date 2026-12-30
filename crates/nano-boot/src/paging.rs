@@ -162,6 +162,8 @@ pub unsafe fn activate(
     regions: &[MemoryRegion],
     image: Image,
     guards: &[u64],
+    // Código del firmware que se llama en ejecución; ceros si no hay.
+    runtime: &[(u64, u64)],
 ) -> Result<Paging, Error> {
     let mut cr4: u64;
     // SAFETY: lectura de un registro de control en anillo 0.
@@ -173,11 +175,19 @@ pub unsafe fn activate(
     let mut tables = Physical::new(frames);
     let mut mapper = Mapper::new(&mut tables)?;
     let image_end = image.base + image.size.next_multiple_of(PAGE_SIZE);
-    let holes = if image.base < PAGE_SIZE {
+    if image.base < PAGE_SIZE {
         return Err(Error::Image);
-    } else {
-        [(0, PAGE_SIZE), (image.base, image_end)]
-    };
+    }
+    let mut holes = [(0, 0); 2 + crate::nvram::RANGES];
+    holes[..2].copy_from_slice(&[(0, PAGE_SIZE), (image.base, image_end)]);
+    let mut count = 2;
+    for &range in runtime.iter().filter(|r| r.0 >= PAGE_SIZE && r.1 > r.0) {
+        holes[count] = range;
+        count += 1;
+    }
+    let holes = &mut holes[..count];
+    holes.sort_unstable();
+    let holes = &*holes;
 
     // RAM y, por debajo de 4 GiB, también lo reservado (ACPI, firmware, MMIO).
     // Datos: escritura sin ejecución.
@@ -189,9 +199,13 @@ pub unsafe fn activate(
             &mut tables,
             region.start,
             region.end(),
-            &holes,
+            holes,
             WRITE | NO_EXECUTE,
         )?;
+    }
+    // Con escritura y ejecución: sus datos van en los mismos trozos.
+    for &(start, end) in runtime.iter().filter(|r| r.0 >= PAGE_SIZE && r.1 > r.0) {
+        mapper.map_except(&mut tables, start, end, &[], WRITE)?;
     }
 
     let mut guard_holes = [(0, 0); 4];

@@ -20,7 +20,14 @@ pub struct Files {
     pub(crate) admin: bool,
     /// El freno de las contraseñas.
     pub(crate) guard: crate::bruteforce::Guard,
+    /// Cómo se comprueba una firma; sin ello no se exige ninguna.
+    pub(crate) verify: Option<Verify>,
+    /// Donde se ancla el registro de seguridad.
+    pub(crate) anchor: Option<Box<dyn crate::audit::Anchor>>,
 }
+
+/// Si la firma Ed25519 es de la clave del sistema.
+pub type Verify = fn(&[u8], &[u8; 64]) -> bool;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -370,7 +377,19 @@ impl Files {
             user: crate::users::FIRST.into(),
             admin: true,
             guard: crate::bruteforce::Guard::new(),
+            verify: None,
+            anchor: None,
         }
+    }
+
+    /// Recordar el registro de seguridad fuera del disco.
+    pub fn anchor_in(&mut self, anchor: Box<dyn crate::audit::Anchor>) {
+        self.anchor = Some(anchor);
+    }
+
+    /// Desde ahora solo se instalan y ejecutan aplicaciones firmadas.
+    pub fn trust(&mut self, verify: Verify) {
+        self.verify = Some(verify);
     }
 
     /// La ruta y el tamaño de la aplicación `name`: con `/` es una ruta; si

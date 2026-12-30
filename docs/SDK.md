@@ -153,4 +153,4 @@ In `sdk/examples`; run `nano package` and `nano run` inside each.
 
 ## Isolation
 
-Each application is a user-mode process with its own address space and can only make the allowed calls. Missing: package signatures, disk limits and ASLR. See [applications](APPS.md).
+Each application is a user-mode process with its own address space and can only make the allowed calls. x86-64 requires a signature (`cargo xtask app sign <file>`). Missing: disk limits and ASLR. See [applications](APPS.md).

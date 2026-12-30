@@ -16,6 +16,7 @@ mod iommu;
 mod irq;
 mod loader;
 mod modules;
+mod nvram;
 mod packages;
 mod paging;
 mod power;
@@ -90,6 +91,8 @@ static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
     start_tsc: 0,
     tsc_khz: 0,
     rsdp: 0,
+    runtime: 0,
+    runtime_code: [(0, 0); nvram::RANGES],
     initrd: None,
     packages: None,
     installer: None,
@@ -112,6 +115,9 @@ struct Handoff {
     tsc_khz: u64,
     /// 0 si el firmware no publica ACPI.
     rsdp: u64,
+    /// La tabla de servicios de ejecución y dónde está su código.
+    runtime: u64,
+    runtime_code: [(u64, u64); nvram::RANGES],
     initrd: Option<&'static [u8]>,
     packages: Option<&'static [u8]>,
     /// El propio ejecutable, solo si el medio pide instalar.
@@ -193,6 +199,12 @@ pub unsafe extern "efiapi" fn efi_main(
         let Some(count) = uefi::convert_map(&map, regions) else {
             fail("memory map too large");
         };
+        let mut runtime_code = [(0, 0); nvram::RANGES];
+        // Si no se puede mapear su código, no se llama al firmware.
+        let runtime = match uefi::runtime_code(&map, &mut runtime_code) {
+            true => uefi::runtime_services(system_table),
+            false => 0,
+        };
 
         *HANDOFF.0.get() = Handoff {
             regions: count,
@@ -200,6 +212,8 @@ pub unsafe extern "efiapi" fn efi_main(
             start_tsc,
             tsc_khz,
             rsdp,
+            runtime,
+            runtime_code,
             initrd,
             packages,
             installer,
@@ -471,7 +485,15 @@ fn init_memory(
     let mut guards = [STACK.guard_address(), fault, trap];
     guards.sort_unstable();
     // SAFETY: mapa del firmware, esta imagen y guardas que nadie usa.
-    let paging = match unsafe { paging::activate(&mut frames, regions, handoff.image, &guards) } {
+    let paging = match unsafe {
+        paging::activate(
+            &mut frames,
+            regions,
+            handoff.image,
+            &guards,
+            &handoff.runtime_code,
+        )
+    } {
         Ok(paging) => {
             console::unmirror();
             paging
@@ -482,6 +504,8 @@ fn init_memory(
         }
     };
     let _ = writeln!(Serial, "NANO paging=ok");
+    // SAFETY: aún no hay procesos y las tablas ya mapean su código.
+    unsafe { nvram::keep(handoff.runtime) };
 
     // Ya no se usa ni la pila ni las tablas del firmware.
     let reclaimed = frames.reclaim_boot_memory();

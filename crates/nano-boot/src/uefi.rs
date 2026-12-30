@@ -428,6 +428,39 @@ pub unsafe fn exit_boot_services<'a>(
     Err(last_error)
 }
 
+/// # Safety
+/// `system_table` debe ser la del firmware.
+pub unsafe fn runtime_services(system_table: *const SystemTable) -> u64 {
+    // SAFETY: la garantiza quien llama.
+    unsafe { (*system_table).runtime_services as u64 }
+}
+
+/// Los trozos de código de los servicios de ejecución. Falso si no caben o hay
+/// algo suyo por encima de 4 GiB, que no se mapea.
+pub fn runtime_code(map: &MemoryMap, out: &mut [(u64, u64)]) -> bool {
+    let mut count = 0;
+    for descriptor in map.bytes.chunks_exact(map.stride) {
+        let word = |offset: usize| {
+            let mut bytes = [0; 8];
+            bytes.copy_from_slice(&descriptor[offset..offset + 8]);
+            u64::from_le_bytes(bytes)
+        };
+        let kind = word(0) as u32;
+        let (start, end) = (word(8), word(8) + word(24) * 4096);
+        if matches!(kind, 5 | 6) && end > 1 << 32 {
+            return false;
+        }
+        if kind == 5 {
+            let Some(slot) = out.get_mut(count) else {
+                return false;
+            };
+            *slot = (start, end);
+            count += 1;
+        }
+    }
+    count > 0
+}
+
 /// Traduce los descriptores UEFI al formato del kernel, uniendo contiguos.
 /// Devuelve `None` si no caben.
 pub fn convert_map(map: &MemoryMap, out: &mut [MemoryRegion]) -> Option<usize> {

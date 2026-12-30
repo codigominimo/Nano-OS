@@ -22,6 +22,8 @@ cargo xtask app put target\x86_64-unknown-none\release\hello
 cargo xtask app run x86_64
 ```
 
+On x86-64, sign it first: `cargo xtask app sign target\x86_64-unknown-none\release\hello`.
+
 In the Nano OS terminal (the desktop window, or the console after `Esc`):
 
 ```
@@ -86,7 +88,7 @@ endless loop ends the application, not the system.
 
 There are three permissions, `files.read`, `files.write` and `display`, declared in the manifest and accepted at installation.
 No application writes to `EFI`, `/N/etc` or `/N/nano`, even if its user can. Missing:
-application signatures (anything on the disk runs), disk limits and ASLR. Applications run as the logged-in user, so `STAT` and `LIST` obey [file permissions](CONSOLE.md#permissions).
+application signatures on ARM64 and RISC-V (x86-64 only installs and runs [signed](SECURITY.md) ones), disk limits and ASLR. Applications run as the logged-in user, so `STAT` and `LIST` obey [file permissions](CONSOLE.md#permissions).
 
 ## Limitations
 
@@ -99,5 +101,5 @@ application signatures (anything on the disk runs), disk limits and ASLR. Applic
 ## Next phases
 
 1. Processes and IPC (dynamic memory is done).
-2. Signed `.nano` packages.
+2. Signed `.nano` packages (done on x86-64).
 3. Windows, audio and network (the whole screen, keyboard and mouse are done on x86-64).

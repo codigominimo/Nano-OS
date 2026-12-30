@@ -1,12 +1,14 @@
 //! Carga de un programa página a página, según las toca: no hace falta que
 //! quepa en memoria. Lo que no se escribe se puede descartar y volver a leer.
 
+use crate::audit::{self, Kind};
 use crate::files::Files;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::{string::String, vec::Vec};
 use nano_abi::{HEAP_BASE, HEAP_END};
 use nano_pkg::elf::Segment;
 use nano_pkg::exec::{self, Reject};
+use sha2::{Digest, Sha256};
 
 const PAGE: u64 = 4096;
 /// Lo que se lee del disco de una vez, y lo que se mira para las cabeceras.
@@ -37,6 +39,8 @@ pub struct Program {
     segments: Vec<Segment>,
     /// Último trozo leído y dónde empieza.
     ahead: (u64, Vec<u8>),
+    /// El resumen de cada trozo de un programa firmado; vacío si no se exige.
+    sums: Vec<[u8; 32]>,
     /// Páginas sin escritura ya cargadas: (dirección, marco), la más vieja
     /// primero.
     resident: VecDeque<(u64, u64)>,
@@ -54,21 +58,53 @@ impl Program {
         offset: u64,
         length: u64,
         machine: u16,
+        // Cuántos bytes del principio se firmaron y su resumen.
+        signed: Option<(u64, [u8; 32])>,
     ) -> Result<Program, Reject> {
-        let mut read = |from: u64, size: usize| files.part(&path, offset + from, size).ok();
-        let head = read(0, length.min(AHEAD) as usize).ok_or(Reject::Format)?;
-        let (entry, segments) = exec::check_head(&head, length, machine, &mut read)?;
-        Ok(Program {
+        let mut program = Program {
             path,
             offset,
             length,
-            entry,
-            segments,
+            entry: 0,
+            segments: Vec::new(),
             ahead: (0, Vec::new()),
+            sums: Vec::new(),
             resident: VecDeque::new(),
             heap: 0,
             used: BTreeMap::new(),
-        })
+        };
+        if let Some((body, digest)) = signed {
+            program.seal(files, body, &digest).ok_or(Reject::Format)?;
+        }
+        let mut read = |from: u64, size: usize| {
+            let mut data = alloc::vec![0; size.min(length.saturating_sub(from) as usize)];
+            program.read(files, from, &mut data)?;
+            Some(data)
+        };
+        let head = read(0, length.min(AHEAD) as usize).ok_or(Reject::Format)?;
+        let (entry, segments) = exec::check_head(&head, length, machine, &mut read)?;
+        (program.entry, program.segments) = (entry, segments);
+        Ok(program)
+    }
+
+    /// Anota el resumen de cada trozo y comprueba que, juntos, sus primeros
+    /// `body` bytes son los firmados.
+    fn seal(&mut self, files: &mut Files, body: u64, expected: &[u8; 32]) -> Option<()> {
+        let mut whole = Sha256::new();
+        let mut sums = Vec::new();
+        let mut at = 0;
+        while at < self.length {
+            let size = (self.length - at).min(AHEAD) as usize;
+            let data = files.part(&self.path, self.offset + at, size).ok()?;
+            if data.len() != size {
+                return None;
+            }
+            whole.update(&data[..(body.saturating_sub(at) as usize).min(size)]);
+            sums.push(Sha256::digest(&data).into());
+            at += size as u64;
+        }
+        self.sums = sums;
+        (<[u8; 32]>::from(whole.finalize()) == *expected).then_some(())
     }
 
     fn segment(&self, page: u64) -> Option<Segment> {
@@ -96,6 +132,12 @@ impl Program {
                     let size = self.length.checked_sub(start)?.min(AHEAD) as usize;
                     let data = files.part(&self.path, self.offset + start, size).ok()?;
                     if start + data.len() as u64 <= at {
+                        return None;
+                    }
+                    // Cambiado en el disco desde que se comprobó la firma.
+                    let sum = self.sums.get((start / AHEAD) as usize);
+                    if sum.is_some_and(|s| *s != <[u8; 32]>::from(Sha256::digest(&data))) {
+                        audit::record(Kind::Altered);
                         return None;
                     }
                     self.ahead = (start, data);
@@ -249,6 +291,38 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_program_changed_on_disk_is_not_loaded() {
+        let data: Vec<u8> = (0..3 * AHEAD).map(|i| (i / PAGE) as u8).collect();
+        let mut disk = crate::fat32::tests::Ram(vec![0; 4 << 20]);
+        crate::exfat::create(&mut disk, 0, 8 << 10).unwrap();
+        let mut files = Files::new(vec![Box::new(disk)]);
+        files.save("/0/app", &data).unwrap();
+        let mut program = Program {
+            path: "/0/app".into(),
+            offset: 0,
+            length: data.len() as u64,
+            entry: 0,
+            segments: Vec::new(),
+            ahead: (0, Vec::new()),
+            sums: Vec::new(),
+            resident: VecDeque::new(),
+            heap: 0,
+            used: BTreeMap::new(),
+        };
+        let digest: [u8; 32] = Sha256::digest(&data).into();
+        let length = data.len() as u64;
+        assert!(program.seal(&mut files, length, &[0; 32]).is_none());
+        assert!(program.seal(&mut files, length, &digest).is_some());
+        let mut byte = [0];
+        assert!(program.read(&mut files, AHEAD, &mut byte).is_some());
+        let mut changed = data.clone();
+        changed[2 * AHEAD as usize] ^= 1;
+        files.save("/0/app", &changed).unwrap();
+        assert!(program.read(&mut files, 0, &mut byte).is_some());
+        assert!(program.read(&mut files, 2 * AHEAD, &mut byte).is_none());
+    }
+
+    #[test]
     fn runs_a_program_bigger_than_its_memory() {
         let data: Vec<u8> = (0..200 * PAGE).map(|i| (i / PAGE) as u8).collect();
         let mut disk = crate::fat32::tests::Ram(vec![0; 4 << 20]);
@@ -274,6 +348,7 @@ mod tests {
                 segment(0x100_0000, 2 * PAGE, 199 * PAGE, PAGE, true),
             ],
             ahead: (0, Vec::new()),
+            sums: Vec::new(),
             resident: VecDeque::new(),
             heap: 0,
             used: BTreeMap::new(),

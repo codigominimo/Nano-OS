@@ -42,7 +42,14 @@ pub fn fetch(files: &mut Files, line: &[u8], machine: u16, out: &mut dyn Write) 
         let _ = writeln!(out, "{name}: {text}");
         return None;
     };
-    match Program::open(files, path, 0, size, machine) {
+    let signed = match crate::manager::trusted(files, &path, size) {
+        Ok(signed) => signed,
+        Err(problem) => {
+            let _ = writeln!(out, "{name}: {problem}");
+            return None;
+        }
+    };
+    match Program::open(files, path, 0, size, machine, signed) {
         Ok(program) => Some(Launch {
             name: name.into(),
             args: args.to_vec(),
@@ -81,8 +88,9 @@ fn installed(files: &mut Files, rest: &[u8], out: &mut dyn Write) -> Option<Laun
         }
     };
     let (offset, length) = package.program;
+    let signed = files.verify.map(|_| (length, package.program_sum));
     let asks = |name| package.permissions.iter().any(|p| p == name);
-    match Program::open(files, found.path, offset, length, apkg::THIS.1) {
+    match Program::open(files, found.path, offset, length, apkg::THIS.1, signed) {
         Ok(program) => Some(Launch {
             name: id.into(),
             args: args.to_vec(),

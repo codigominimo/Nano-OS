@@ -4,9 +4,12 @@
 //! Lo repetido seguido se cuenta en una sola entrada; al llenarse se pierden
 //! las más antiguas y se dice cuántas.
 
+use crate::files::Files;
+use alloc::{format, string::String};
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use nano_abi::tr;
+use sha2::{Digest, Sha256};
 
 /// Entradas que caben (32 bytes cada una).
 pub const CAPACITY: usize = 256;
@@ -33,6 +36,14 @@ pub enum Kind {
     RateLimited = 9,
     /// Conexión lenta cortada para atender a otra.
     SlowDropped = 10,
+    /// Aplicación sin firma válida.
+    Unsigned = 11,
+    /// Una aplicación cambió en el disco mientras se ejecutaba.
+    Altered = 12,
+    /// El registro en disco no coincide con el ancla.
+    LogCut = 13,
+    /// Alguien dio por bueno el registro actual.
+    AnchorReset = 14,
 }
 
 impl Kind {
@@ -48,6 +59,10 @@ impl Kind {
             Kind::PortBlocked,
             Kind::RateLimited,
             Kind::SlowDropped,
+            Kind::Unsigned,
+            Kind::Altered,
+            Kind::LogCut,
+            Kind::AnchorReset,
         ]
         .into_iter()
         .find(|&kind| kind as u64 == code)
@@ -65,6 +80,10 @@ impl Kind {
             Kind::PortBlocked => "port-blocked",
             Kind::RateLimited => "rate-limited",
             Kind::SlowDropped => "slow-dropped",
+            Kind::Unsigned => "unsigned",
+            Kind::Altered => "altered",
+            Kind::LogCut => "log-cut",
+            Kind::AnchorReset => "anchor-reset",
         }
     }
 }
@@ -103,6 +122,8 @@ pub struct Log<const N: usize> {
     slots: [[AtomicU64; 4]; N],
     /// Entradas escritas desde el arranque.
     written: AtomicU64,
+    /// Las que ya están en disco: no admiten más repeticiones.
+    saved: AtomicU64,
 }
 
 impl<const N: usize> Default for Log<N> {
@@ -116,13 +137,14 @@ impl<const N: usize> Log<N> {
         Log {
             slots: [const { [const { AtomicU64::new(0) }; 4] }; N],
             written: AtomicU64::new(0),
+            saved: AtomicU64::new(0),
         }
     }
 
     pub fn emit(&self, at: u64, kind: Kind, pid: u32, value: u64) {
         let written = self.written.load(SeqCst);
         let who = kind as u64 | u64::from(pid) << 32;
-        if written > 0 {
+        if written > self.saved.load(SeqCst) {
             let last = &self.slots[(written - 1) as usize % N];
             if last[1].load(SeqCst) == who && last[2].load(SeqCst) == value {
                 last[3].fetch_add(1, SeqCst);
@@ -134,6 +156,13 @@ impl<const N: usize> Log<N> {
             word.store(new, SeqCst);
         }
         self.written.store(written + 1, SeqCst);
+    }
+
+    /// Las entradas que aún no se han guardado; desde ahora lo están.
+    pub fn take_unsaved(&self) -> impl Iterator<Item = Event> + '_ {
+        let written = self.written.load(SeqCst);
+        let from = self.saved.swap(written, SeqCst).max(self.lost());
+        self.events().skip((from - self.lost()) as usize)
     }
 
     /// Entradas que ya no están.
@@ -188,10 +217,238 @@ pub fn record_value(kind: Kind, value: u64) {
     LOG.emit(crate::system::uptime_seconds(), kind, 0, value);
 }
 
+/// El resumen que encadena `line` con la anterior.
+fn link(previous: &str, line: &str) -> String {
+    let digest = Sha256::new().chain_update(previous).chain_update(line);
+    digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `line` tal como se guarda detrás de una con el resumen `previous`, que
+/// pasa a ser el suyo.
+fn chained(previous: &mut String, line: &str) -> String {
+    *previous = link(previous, line);
+    format!("{line} chain={previous}\n")
+}
+
+/// El resumen de la última línea del registro.
+fn last_link(text: &str) -> &str {
+    let last = text.lines().next_back().unwrap_or_default();
+    last.rsplit_once(" chain=").map_or("", |p| p.1)
+}
+
+/// La primera línea (desde 1) que no encaja con las anteriores.
+pub fn chain_break(text: &str) -> Option<usize> {
+    let mut previous = String::new();
+    text.lines().enumerate().find_map(|(number, line)| {
+        let Some((body, found)) = line.rsplit_once(" chain=") else {
+            return Some(number + 1);
+        };
+        previous = link(&previous, body);
+        (previous != found).then_some(number + 1)
+    })
+}
+
+/// Dónde se recuerda el registro fuera del disco: cuántas líneas tenía y el
+/// resumen de la última. Con eso se nota que lo cortaron o lo rehicieron.
+pub trait Anchor {
+    fn load(&mut self) -> Option<(u64, [u8; 64])>;
+    fn store(&mut self, lines: u64, link: &[u8; 64]) -> bool;
+}
+
+/// Si `text` aún contiene, en su sitio, la línea que se ancló.
+fn holds(text: &str, (lines, link): (u64, [u8; 64])) -> bool {
+    let line = (lines as usize)
+        .checked_sub(1)
+        .and_then(|at| text.lines().nth(at));
+    let found = line.and_then(|line| line.rsplit_once(" chain="));
+    lines == 0 || found.is_some_and(|(_, found)| found.as_bytes() == link)
+}
+
+fn contents(files: &mut Files) -> Option<String> {
+    let path = path(files)?;
+    let data = files.whole(&path).unwrap_or_default();
+    Some(String::from_utf8_lossy(&data).into_owned())
+}
+
+/// Lleva el ancla hasta el final del registro, si no lo han cortado: así la
+/// prueba de un recorte no se borra sola. `None` sin ancla o si no se pudo
+/// anotar.
+fn anchor(files: &mut Files, text: &str) -> Option<bool> {
+    let store = files.anchor.as_mut()?;
+    let found = store.load();
+    if found.is_some_and(|found| !holds(text, found)) {
+        record(Kind::LogCut);
+        return Some(false);
+    }
+    let link: [u8; 64] = last_link(text).as_bytes().try_into().ok()?;
+    let end = (text.lines().count() as u64, link);
+    // La memoria del firmware se gasta: solo se escribe lo que cambia.
+    (found == Some(end) || store.store(end.0, &end.1)).then_some(true)
+}
+/// Da por bueno el registro actual, tras comprobar el administrador qué pasó.
+pub fn reset(files: &mut Files, out: &mut dyn Write) -> fmt::Result {
+    record(Kind::AnchorReset);
+    save(files);
+    let done = files.as_root(|files| {
+        let text = contents(files)?;
+        let link: [u8; 64] = last_link(&text).as_bytes().try_into().ok()?;
+        let lines = text.lines().count() as u64;
+        files.anchor.as_mut()?.store(lines, &link).then_some(())
+    });
+    let text = match done {
+        Some(()) => tr!("anchor updated", "ancla actualizada"),
+        None => tr!("no anchor on this machine", "este equipo no tiene ancla"),
+    };
+    writeln!(out, "{text}")
+}
+
+/// El registro en disco, en el volumen del sistema.
+fn path(files: &mut Files) -> Option<String> {
+    let volume = (0..files.volume_count()).find(|&n| files.holds_system(n))?;
+    let folder = format!("/{volume}/nano");
+    if files.names(&folder).is_err() {
+        files.mkdir(&folder).ok()?;
+    }
+    Some(format!("{folder}/security.log"))
+}
+
+/// Añade al registro en disco lo que aún no está y lo ancla en el acto: nada
+/// escrito queda sin anclar. Sin volumen o con errores se pierde en disco, pero
+/// sigue en memoria: nada se detiene.
+pub fn save(files: &mut Files) {
+    if LOG.written.load(SeqCst) == LOG.saved.load(SeqCst) {
+        return;
+    }
+    files.as_root(|files| {
+        let Some(path) = path(files) else {
+            return;
+        };
+        let Some(old) = contents(files) else {
+            return;
+        };
+        // Antes de añadir: que lo nuevo no tape un recorte.
+        anchor(files, &old);
+        let mut previous = String::from(last_link(&old));
+        let new: String = LOG
+            .take_unsaved()
+            .map(|event| chained(&mut previous, &format!("{event}")))
+            .collect();
+        if !new.is_empty() && files.add(&path, new.as_bytes()).is_err() {
+            return;
+        }
+        if let Some(text) = contents(files) {
+            anchor(files, &text);
+        }
+    });
+}
+
+/// Si el registro en disco está entero.
+pub fn verify(files: &mut Files, out: &mut dyn Write) -> fmt::Result {
+    save(files);
+    let (text, anchored) = files.as_root(|files| {
+        let text = contents(files);
+        let anchored = text.as_ref().and_then(|text| anchor(files, text));
+        (text, anchored)
+    });
+    let Some(text) = text else {
+        return writeln!(out, "{}", tr!("no log on disk", "no hay registro en disco"));
+    };
+    if let Some(line) = chain_break(&text) {
+        let altered = tr!("log altered at line", "registro alterado en la línea");
+        return writeln!(out, "{altered} {line}");
+    }
+    let intact = tr!("log intact, lines", "registro íntegro, líneas");
+    let lines = text.lines().count();
+    match anchored {
+        Some(true) => writeln!(out, "{intact}: {lines}"),
+        Some(false) => writeln!(
+            out,
+            "{}",
+            tr!(
+                "log cut or rewritten: it does not match the firmware anchor",
+                "registro cortado o rehecho: no coincide con el ancla del firmware"
+            )
+        ),
+        None => writeln!(out, "{intact}: {lines} ({})", tr!("no anchor", "sin ancla")),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{string::String, vec::Vec};
+    use alloc::{boxed::Box, rc::Rc, string::String, vec, vec::Vec};
+    use core::cell::Cell;
+
+    #[test]
+    fn an_edited_or_deleted_line_breaks_the_chain() {
+        let mut previous = String::new();
+        let lines: Vec<String> = ["one", "two", "three"]
+            .iter()
+            .map(|line| chained(&mut previous, line))
+            .collect();
+        let text = lines.concat();
+        assert_eq!(chain_break(&text), None);
+        assert_eq!(last_link(&text), previous);
+        assert_eq!(chain_break(&text.replace("two", "six")), Some(2));
+        assert_eq!(chain_break(&[&lines[0][..], &lines[2]].concat()), Some(2));
+    }
+
+    #[test]
+    fn whatever_is_written_is_anchored_at_once() {
+        type Kept = Rc<Cell<Option<(u64, [u8; 64])>>>;
+        struct Shared(Kept);
+        impl Anchor for Shared {
+            fn load(&mut self) -> Option<(u64, [u8; 64])> {
+                self.0.get()
+            }
+            fn store(&mut self, lines: u64, link: &[u8; 64]) -> bool {
+                self.0.set(Some((lines, *link)));
+                true
+            }
+        }
+        let mut disk = crate::fat32::tests::Ram(vec![0; 4 << 20]);
+        crate::exfat::create(&mut disk, 0, 8 << 10).unwrap();
+        let mut files = Files::new(vec![Box::new(disk)]);
+        let kept = Rc::new(Cell::new(None));
+        files.anchor_in(Box::new(Shared(kept.clone())));
+        for value in [1, 2] {
+            record_value(Kind::PortBlocked, value);
+            save(&mut files);
+            let text = contents(&mut files).unwrap();
+            let (lines, link) = kept.get().unwrap();
+            assert_eq!(lines, text.lines().count() as u64);
+            assert_eq!(last_link(&text).as_bytes(), link);
+        }
+    }
+
+    #[test]
+    fn the_anchor_notices_a_cut_or_rewritten_log() {
+        let write = |lines: &[&str]| {
+            let mut previous = String::new();
+            let text: String = lines.iter().map(|l| chained(&mut previous, l)).collect();
+            (text, previous)
+        };
+        let (text, link) = write(&["one", "two"]);
+        let anchor = (2, link.as_bytes().try_into().unwrap());
+        assert!(holds(&text, anchor));
+        assert!(holds(&write(&["one", "two", "three"]).0, anchor));
+        assert!(!holds(&write(&["one"]).0, anchor));
+        assert!(!holds(&write(&["one", "six"]).0, anchor));
+        assert!(!holds("", anchor));
+    }
+
+    #[test]
+    fn saved_entries_take_no_more_repeats() {
+        let log = Log::<4>::new();
+        log.emit(1, Kind::LoginFailed, 0, 0);
+        assert_eq!(log.take_unsaved().count(), 1);
+        log.emit(2, Kind::LoginFailed, 0, 0);
+        assert_eq!(log.take_unsaved().count(), 1);
+        assert_eq!(log.take_unsaved().count(), 0);
+    }
 
     #[test]
     fn repeats_are_counted_in_one_entry() {

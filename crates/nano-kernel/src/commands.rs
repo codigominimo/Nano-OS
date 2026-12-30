@@ -469,6 +469,16 @@ fn one(
         "ls" => list(files, &options, out)?,
         "dmesg" => out.extend_from_slice(system::messages().as_bytes()),
         // Los eventos de seguridad, solo para quien administra.
+        "ausearch" if options.has('r') && crate::users::is_admin(files) => {
+            let mut text = String::new();
+            let _ = crate::audit::reset(files, &mut text);
+            out.extend_from_slice(text.as_bytes());
+        }
+        "ausearch" if options.has('v') && crate::users::is_admin(files) => {
+            let mut text = String::new();
+            let _ = crate::audit::verify(files, &mut text);
+            out.extend_from_slice(text.as_bytes());
+        }
         "ausearch" if crate::users::is_admin(files) => {
             let mut text = String::new();
             let _ = crate::audit::LOG.report(&mut text);

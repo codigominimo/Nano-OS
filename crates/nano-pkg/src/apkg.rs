@@ -24,6 +24,44 @@ use nano_abi::{APP_ABI, APP_ABI_MIN, tr};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"NANOAPP1";
+/// La firma va al final: esta marca y 64 bytes Ed25519 sobre [`signed_message`].
+const SEAL: &[u8; 8] = b"NANOSIG1";
+pub const SEAL_BYTES: usize = 72;
+
+/// La firma del final de `data`, si la lleva.
+pub fn seal_of(data: &[u8]) -> Option<&[u8; 64]> {
+    let tail = data.get(data.len().checked_sub(SEAL_BYTES)?..)?;
+    tail.strip_prefix(SEAL)?.try_into().ok()
+}
+
+/// Lo que se firma de un paquete: la cabecera y el manifiesto, que lleva el
+/// resumen de cada archivo.
+fn package_message(header: &[u8], manifest: &[u8]) -> Vec<u8> {
+    let digest = Sha256::new().chain_update(header).chain_update(manifest);
+    [&b"nano-app"[..], &digest.finalize()].concat()
+}
+
+/// Lo que se firma de un ejecutable suelto, dado el resumen de su contenido.
+pub fn binary_message(digest: &[u8]) -> Vec<u8> {
+    [&b"nano-bin"[..], digest].concat()
+}
+
+/// Lo que hay que firmar de `data`, sin firma: un paquete o un ejecutable.
+pub fn signed_message(data: &[u8]) -> Vec<u8> {
+    let package = data.strip_prefix(MAGIC).and_then(|rest| {
+        let length = u32::from_le_bytes(*rest.first_chunk()?) as usize;
+        let end = 12_usize.checked_add(length)?;
+        Some(package_message(data.get(..12)?, data.get(12..end)?))
+    });
+    package.unwrap_or_else(|| binary_message(&Sha256::digest(data)))
+}
+
+/// `data` con su firma al final.
+pub fn seal(mut data: Vec<u8>, signature: &[u8; 64]) -> Vec<u8> {
+    data.extend_from_slice(SEAL);
+    data.extend_from_slice(signature);
+    data
+}
 /// Lo que ofrece el sistema a una aplicación; `requires` no puede pedir más.
 pub const PROVIDED: &[&str] = &["console", "files", "display"];
 /// Lo que puede declarar `permissions`; el kernel niega lo que no se declare.
@@ -238,7 +276,8 @@ pub fn parse(data: &[u8]) -> Result<Package<'_>, Bad> {
             false => resources.push((name, file)),
         }
     }
-    if !payload.is_empty() {
+    let sealed = payload.len() == SEAL_BYTES && seal_of(payload).is_some();
+    if !payload.is_empty() && !sealed {
         return Err(Bad::Format);
     }
     Ok(Package {
@@ -262,6 +301,10 @@ pub struct Scanned {
     /// Dónde está el ejecutable pedido dentro del paquete y cuánto mide;
     /// ceros si solo se miró el manifiesto.
     pub program: (u64, u64),
+    /// Su resumen, ya comprobado.
+    pub program_sum: [u8; 32],
+    /// Lo firmado y su firma, si la lleva. Solo cuando se comprobó entero.
+    pub seal: Option<(Vec<u8>, [u8; 64])>,
 }
 
 /// Lo que se lee de cada vez y lo más que puede medir un manifiesto.
@@ -294,11 +337,19 @@ pub fn scan<E: From<Bad>>(
         .files
         .iter()
         .try_fold(at, |sum, f| sum.checked_add(f.2));
-    if total != Some(size) {
+    let sealed = total.and_then(|t| t.checked_add(SEAL_BYTES as u64)) == Some(size);
+    if total != Some(size) && !sealed {
         return Err(Bad::Format.into());
     }
     let mut program = None;
+    let mut seal = None;
+    let mut program_sum = [0; 32];
     if let Some((arch, machine)) = wanted {
+        if sealed {
+            let tail = read(size - SEAL_BYTES as u64, SEAL_BYTES)?;
+            let message = package_message(&start, &text);
+            seal = seal_of(&tail).map(|&signature| (message, signature));
+        }
         supported(
             found.abi,
             found.runtime,
@@ -320,7 +371,11 @@ pub fn scan<E: From<Bad>>(
                 digest.update(&part);
                 at += part.len() as u64;
             }
-            if hexadecimal(&digest.finalize()) != sum {
+            let digest: [u8; 32] = digest.finalize().into();
+            if exec && name == arch {
+                program_sum = digest;
+            }
+            if hexadecimal(&digest) != sum {
                 return Err(Bad::Damaged.into());
             }
         }
@@ -336,6 +391,8 @@ pub fn scan<E: From<Bad>>(
         version: found.version,
         permissions: found.permissions.iter().map(|&p| p.into()).collect(),
         program: program.unwrap_or_default(),
+        program_sum,
+        seal,
     })
 }
 
