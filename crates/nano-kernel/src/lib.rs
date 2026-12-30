@@ -9,6 +9,7 @@ pub mod acpi;
 pub mod aml;
 pub mod app;
 pub mod apple_spi;
+pub mod audit;
 mod bitmap;
 pub mod bluetooth;
 pub mod boot_state;

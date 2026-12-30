@@ -136,8 +136,12 @@ pub fn date() -> Option<String> {
     (epoch != 0).then(|| date_of(epoch))
 }
 
+pub fn uptime_seconds() -> u64 {
+    UPTIME.load(Ordering::Relaxed)
+}
+
 pub fn uptime() -> String {
-    let seconds = UPTIME.load(Ordering::Relaxed);
+    let seconds = uptime_seconds();
     let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
     format!("up {hours}:{minutes:02}:{:02}", seconds % 60)
 }

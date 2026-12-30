@@ -27,7 +27,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Archivos | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Texto | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspección | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
-| Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `date`, `uptime` |
+| Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `ausearch` (eventos de [seguridad](SECURITY.es.md), solo administradores), `date`, `uptime` |
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
 | Sistema | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |

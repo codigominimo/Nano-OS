@@ -468,6 +468,16 @@ fn one(
         }
         "ls" => list(files, &options, out)?,
         "dmesg" => out.extend_from_slice(system::messages().as_bytes()),
+        // Los eventos de seguridad, solo para quien administra.
+        "ausearch" if crate::users::is_admin(files) => {
+            let mut text = String::new();
+            let _ = crate::audit::LOG.report(&mut text);
+            out.extend_from_slice(text.as_bytes());
+        }
+        "ausearch" => {
+            let denied = tr!("permission denied", "permiso denegado");
+            out.extend_from_slice(format!("ausearch: {denied}\n").as_bytes());
+        }
         "lspci" => logged("NANO pci ", "", out),
         "lsusb" => logged("NANO usb.device=", "", out),
         "lshw" => out.extend_from_slice(crate::device::list(options.has('v')).as_bytes()),

@@ -124,10 +124,18 @@ pub(crate) fn rights(files: &mut Files, full: &str, directory: bool) -> Rights {
 /// contienen.
 pub(crate) fn check(
     files: &mut Files,
-    full: &str,
+    path: &str,
     directory: bool,
     want: u16,
 ) -> Result<(), Failure> {
+    let result = decide(files, path, directory, want);
+    if matches!(result, Err(Failure::Denied)) {
+        crate::audit::record(crate::audit::Kind::FileDenied);
+    }
+    result
+}
+
+fn decide(files: &mut Files, full: &str, directory: bool, want: u16) -> Result<(), Failure> {
     if files.admin {
         return Ok(());
     }

@@ -2,7 +2,7 @@
 
 [English](SECURITY.md)
 
-**Estado: la fase 0 está hecha en x86-64; el resto es propuesta.** Una protección solo pasa a "hecha" cuando tiene una prueba que se puede repetir.
+**Estado: las fases 0 y 1 están hechas en x86-64; el resto es propuesta.** Una protección solo pasa a "hecha" cuando tiene una prueba que se puede repetir.
 
 El análisis se hizo leyendo el código de x86-64 y `nano-kernel`. ARM64 y RISC-V no se han revisado a fondo, y las carencias no se han intentado explotar.
 
@@ -136,7 +136,7 @@ Primero x86-64; ARM64 y RISC-V deben seguir compilando y quedan pendientes. La l
 | Fase | Contenido | Criterio de aceptación |
 |---|---|---|
 | 0 ✅ x86-64 | Capacidades para servicios; secuencia TCP aleatoria | en QEMU, un servicio sin permiso recibe `Denied` y la red sigue respondiendo; en el host, las secuencias no siguen un patrón |
-| 1 | security-core y audit; `dmesg` de seguridad | cada denegación deja un evento; una avalancha no bloquea ni agota memoria |
+| 1 ✅ x86-64 | security-core y audit; orden `ausearch` | cada denegación y contraseña fallida deja un evento; una avalancha no agota memoria |
 | 2 | firewall, bruteforce, dos | puerto sin declarar: sin respuesta; tras 5 fallos hay espera; con un cliente lento otro es atendido; el tráfico legítimo pasa |
 | 3 | integrity: firma de aplicaciones y registro en disco | paquete o ejecutable alterado, rechazado; una línea del registro cambiada o borrada, detectada |
 | 4 | monitor, cuotas y perfil Server | instalar `server` trae lo esencial y quitarlo lo retira; un proceso con cuota no la supera |
@@ -146,6 +146,8 @@ Primero x86-64; ARM64 y RISC-V deben seguir compilando y quedan pendientes. La l
 La fase 3 cambia el formato de instalación de aplicaciones y necesita decidir quién firma. SMEP y SMAP pueden entrar en la fase 0 o 1.
 
 Pendiente de la fase 0: ARM64 y RISC-V no comprueban las capacidades. Sin RDRAND ni `virtio-rng` la secuencia TCP solo varía con el reloj.
+
+Fase 1: 256 eventos en memoria, que se pierden al apagar; lo repetido seguido se cuenta una vez. Solo un administrador los ve. En ARM64 y RISC-V solo se anotan las contraseñas y los permisos de archivos. La política configurable no está hecha.
 
 **Pruebas:** cada fase tiene pruebas en el host (política, filtro, contadores, cadena, con entradas malformadas) y casos en QEMU que intentan el ataque y comprueban también que lo legítimo sigue funcionando.
 

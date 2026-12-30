@@ -25,6 +25,7 @@ const CLEAR: &str = "\x1b[2J\x1b[H";
 /// Cada orden y cómo se usa.
 pub const COMMANDS: &[(&str, &str)] = &[
     ("adduser", "adduser [--admin] <name>"),
+    ("ausearch", "ausearch"),
     ("cat", "cat <file>..."),
     ("cd", "cd [dir]"),
     ("chmod", "chmod [-R] <mode> <path>..."),
@@ -85,6 +86,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
 
 /// Las que ejecuta [`Files::run`].
 const FILE: &[&[u8]] = &[
+    b"ausearch",
     b"cat",
     b"cd",
     b"cp",
