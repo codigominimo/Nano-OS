@@ -295,6 +295,27 @@ pub fn run(
         &["still running", "^C", "nano.deep: killed"],
     )?;
     println!("ok {name}::app-runs-until-ctrl-c");
+    // Las cuotas solo se aplican en x86-64, de momento.
+    if name == "x86_64" {
+        session(
+            &[
+                "mkdir -p /0/etc",
+                "echo quota.nano.deep.memory = 8192 > /0/etc/security",
+                "nano run nano.deep",
+                "echo quota.nano.deep.cpu = 1 > /0/etc/security",
+                "nano run nano.deep spin",
+                "ausearch",
+                "rm /0/etc/security",
+            ],
+            &[
+                "image end=7 heap pages=0 too much refused=true",
+                "nano.deep: exit code 0",
+                "nano.deep: killed",
+                "type=quota",
+            ],
+        )?;
+        println!("ok {name}::app-stays-within-its-quota");
+    }
     // Las aplicaciones solo tienen pantalla en x86-64, de momento.
     if name == "x86_64" {
         check(

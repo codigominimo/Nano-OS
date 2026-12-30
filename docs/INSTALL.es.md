@@ -202,7 +202,7 @@ El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU
 | Perfil | Qué instala | Abre |
 |---|---|---|
 | `core` | solo el kernel y los controladores | la consola |
-| `server` | `httpd` | la consola |
+| `server` | `httpd`, `secmon` | la consola |
 | `desktop` | `desktop` | el escritorio |
 
 Se pueden elegir varios; `desktop` gana a la consola. La consola (`nano> `) es parte del kernel, con [órdenes como las de Linux](CONSOLE.es.md) (`help` las enumera), por el puerto serie y, en x86-64, en pantalla con teclado PS/2, USB o virtio. Funciona junto a los servicios, y aparece cuando el escritorio se cierra, falla o no tiene pantalla. A un escritorio colgado sin fallar solo lo detiene su límite de CPU. Las selecciones sin ninguno de estos tres perfiles (módulos sueltos, `monitor`, `ai`) se comportan como antes: el sistema termina cuando sus programas.

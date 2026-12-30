@@ -1,4 +1,4 @@
 [macro]
 name = server
-modules = httpd
+modules = httpd secmon
 session = console

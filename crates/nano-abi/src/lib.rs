@@ -183,6 +183,9 @@ pub mod call {
     pub const INPUT_POLL: u64 = 24;
     /// `rdi`: milisegundos que dormir. Desde ABI 5.
     pub const SLEEP: u64 = 25;
+    /// El siguiente aviso de seguridad, como texto (búfer, tamaño); espera si
+    /// no hay. Solo el monitor.
+    pub const SEC_EVENT: u64 = 26;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.

@@ -33,6 +33,7 @@ use nano_kernel::pager::{Program, Space};
 use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
 use nano_kernel::pe;
 use nano_kernel::process::{Scheduler, SendError, State};
+use nano_kernel::quota::{self, Quota};
 use nano_kernel::security;
 use nano_kernel::shell::{self, Command, Output, Shell};
 use nano_kernel::{files::Files, install::Disk};
@@ -84,6 +85,8 @@ struct UserSpace<'a, 'r> {
     owned: &'a mut Vec<u64>,
     root: u64,
     spare: u64,
+    /// Marcos que puede tener la aplicación, por su cuota.
+    limit: u64,
 }
 
 impl Space for UserSpace<'_, '_> {
@@ -94,7 +97,7 @@ impl Space for UserSpace<'_, '_> {
     }
 
     fn fresh(&mut self) -> Option<u64> {
-        if self.frames.free_bytes() <= self.spare {
+        if self.frames.free_bytes() <= self.spare || self.owned.len() as u64 >= self.limit {
             return None;
         }
         let frame = self.frames.alloc()?;
@@ -109,7 +112,9 @@ impl Space for UserSpace<'_, '_> {
     }
 
     fn available(&mut self) -> u64 {
-        self.frames.free_bytes().saturating_sub(self.spare)
+        let left = self.limit.saturating_sub(self.owned.len() as u64);
+        let free = self.frames.free_bytes().saturating_sub(self.spare);
+        free.min(left.saturating_mul(PAGE_SIZE))
     }
 
     fn release(&mut self, frames: &BTreeSet<u64>) {
@@ -169,6 +174,12 @@ struct Runtime {
     sleep: Option<u64>,
     /// El tic desde el que toca guardar el registro de seguridad.
     log_due: u64,
+    /// La cuota de la aplicación en marcha y los tics de CPU que lleva.
+    quota: Quota,
+    cpu_used: u64,
+    /// El monitor y por dónde va en el registro.
+    watcher: Option<usize>,
+    watched: u64,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -243,6 +254,10 @@ pub unsafe fn run(
             spare: free_before / 16,
             sleep: None,
             log_due: 0,
+            quota: Quota::default(),
+            cpu_used: 0,
+            watcher: None,
+            watched: 0,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -486,6 +501,11 @@ impl Runtime {
                 self.scheduler.wake(pid);
             }
         }
+        if let Some(pid) = self.watcher
+            && audit::LOG.next_alert(self.watched).is_some()
+        {
+            self.scheduler.wake(pid);
+        }
         if self.sleep.is_some_and(|until| timer::ticks() >= until)
             && let Some(job) = &self.job
         {
@@ -727,6 +747,8 @@ impl Runtime {
             pager: None,
         };
         let source = program.path.clone();
+        self.quota = quota::of(&mut self.files, &name);
+        self.cpu_used = 0;
         let process = Process {
             pager: Some(program),
             ..process
@@ -755,12 +777,29 @@ impl Runtime {
         true
     }
 
+    fn application(&self, pid: usize) -> bool {
+        self.job.as_ref().is_some_and(|job| job.pid == pid)
+    }
+
+    fn frame_limit(&self, pid: usize) -> u64 {
+        let memory = self.quota.memory.filter(|_| self.application(pid));
+        memory.map_or(u64::MAX, |bytes| bytes / PAGE_SIZE)
+    }
+
+    /// Anota que `pid` quiso pasar de su cuota de memoria, si es que la tiene.
+    fn over_memory(&self, pid: usize) {
+        if let Some(bytes) = self.quota.memory.filter(|_| self.application(pid)) {
+            record(Kind::Quota, pid, bytes);
+        }
+    }
+
     /// Hace algo con el paginador de `pid`, si es una aplicación de disco.
     fn paged<R>(
         &mut self,
         pid: usize,
         action: impl FnOnce(&mut Program, &mut Files, &mut UserSpace) -> R,
     ) -> Option<R> {
+        let limit = self.frame_limit(pid);
         let process = &mut self.processes[pid - 1];
         let pager = process.pager.as_mut()?;
         let mut space = UserSpace {
@@ -769,6 +808,7 @@ impl Runtime {
             owned: &mut process.frames,
             root: process.root,
             spare: self.spare,
+            limit,
         };
         Some(action(pager, &mut self.files, &mut space))
     }
@@ -828,9 +868,11 @@ impl Runtime {
         if let Some(done) = paged {
             return done;
         }
+        let limit = self.frame_limit(pid);
         let process = &mut self.processes[pid - 1];
         let mut mapper = Mapper::from_root(process.root);
         frames.free_bytes() > self.spare
+            && (process.frames.len() as u64) < limit
             && mapper.lookup(&mut Walk, page).is_none()
             && map_user(
                 &mut mapper,
@@ -964,6 +1006,15 @@ pub fn preempt(frame: &mut Frame) {
     if runtime.scheduler.state(pid) == Some(State::Finished) {
         return runtime.resume(frame);
     }
+    if runtime.application(pid) {
+        runtime.cpu_used += 1;
+        if let Some(seconds) = runtime.quota.cpu_seconds
+            && runtime.cpu_used > seconds.saturating_mul(timer::HZ)
+        {
+            record(Kind::Quota, pid, seconds);
+            return runtime.kill(frame, format_args!("reason=cpu-quota"));
+        }
+    }
     let budget = match runtime.reader {
         Some((reader, _)) if reader == pid => MODEL_TICK_BUDGET,
         _ => TICK_BUDGET,
@@ -981,6 +1032,14 @@ pub fn fault(frame: &mut Frame, cr2: u64) {
     // Una página del programa o de la pila sin estrenar: se le da y se repite la instrucción.
     if vector == 14 && (runtime().page_in(cr2) || runtime().grow_stack(cr2)) {
         return;
+    }
+    if vector == 14 {
+        let runtime = runtime();
+        let pid = runtime.scheduler.current();
+        let full = runtime.processes[pid - 1].frames.len() as u64 >= runtime.frame_limit(pid);
+        if full {
+            runtime.over_memory(pid);
+        }
     }
     // CR2 solo tiene sentido en un fallo de página.
     let address = if vector == 14 { cr2 } else { frame.rip };
@@ -1038,7 +1097,10 @@ pub fn syscall(frame: &mut Frame) {
         call::MEMORY if application => {
             match runtime.paged(pid, |pager, _, space| pager.resize(space, first)) {
                 Some(true) => HEAP_BASE,
-                _ => error::FULL,
+                _ => {
+                    runtime.over_memory(pid);
+                    error::FULL
+                }
             }
         }
         call::WRITE if application => {
@@ -1224,6 +1286,25 @@ pub fn syscall(frame: &mut Frame) {
                 ((message.from as u64) << 32) | message.length as u64
             } else {
                 // Al despertar repetirá la instrucción `int 0x30` (2 bytes).
+                frame.rip -= 2;
+                runtime.save(frame);
+                return runtime.resume(frame);
+            }
+        }
+        call::SEC_EVENT => {
+            if let Some((event, next)) = audit::LOG.next_alert(runtime.watched) {
+                let text = alloc::format!("alert {event}");
+                let length = text.len().min(second.min(LOG_BYTES) as usize);
+                if user_copy(root, first, &mut text.into_bytes()[..length], true) {
+                    runtime.watched = next;
+                    runtime.scheduler.refill(pid);
+                    length as u64
+                } else {
+                    error::BAD_ADDRESS
+                }
+            } else {
+                runtime.watcher = Some(pid);
+                runtime.scheduler.block(pid);
                 frame.rip -= 2;
                 runtime.save(frame);
                 return runtime.resume(frame);
