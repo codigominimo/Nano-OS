@@ -1,0 +1,154 @@
+# Nano Security — propuesta
+
+[English](SECURITY.md)
+
+**Estado: la fase 0 está hecha en x86-64; el resto es propuesta.** Una protección solo pasa a "hecha" cuando tiene una prueba que se puede repetir.
+
+El análisis se hizo leyendo el código de x86-64 y `nano-kernel`. ARM64 y RISC-V no se han revisado a fondo, y las carencias no se han intentado explotar.
+
+## Lo que ya existe (no se reimplementa)
+
+| Mecanismo | Alcance |
+|---|---|
+| Procesos en modo usuario con espacio de direcciones propio | un fallo termina el proceso, no el sistema |
+| Código sin escritura y datos sin ejecución; guardas de pila | kernel y programas |
+| Permisos `files.read`, `files.write`, `display` | solo aplicaciones |
+| Aplicaciones sin red ni órdenes; no escriben en `EFI`, `/N/etc` ni `/N/nano` | solo aplicaciones |
+| Firma Ed25519 de controladores, módulos y catálogo; rechazo de versiones anteriores | al descargar, instalar y cargar |
+| SHA-256 de cada parte de un paquete `.nano` | detecta daños, no autoría |
+| TLS 1.3 con clave del servidor fijada | descargas |
+| IOMMU | controladores cargables, donde la máquina la tiene |
+| Usuarios, contraseñas con sal y 100 000 vueltas, permisos de archivos | consola |
+| Registro del kernel en memoria (`dmesg`) | se pierde al apagar |
+
+## Carencias y contradicciones
+
+Por gravedad, tal como estaban antes de la fase 0 (la 1 está resuelta en x86-64 y la 2 donde hay fuente de azar):
+
+1. **Los servicios no tienen control de permisos.** Las restricciones son solo para aplicaciones. Un servicio puede abrir la pantalla y entonces ejecutar cualquier orden de consola (`DISPLAY_OPEN` y `COMMAND`), mandar mensajes a cualquier proceso o quedarse la red. `httpd` procesa datos de la red.
+2. **Números de secuencia TCP predecibles** (`0x4E410000 + n << 16`): permite suplantar conexiones.
+3. **No hay modelo de capacidades para procesos.** Las `Capability` de `module.rs` son dependencias entre módulos, no control de acceso.
+4. **Fuerza bruta sin freno:** `login` y `su` admiten intentos sin límite ni espera. Sin usuarios creados, `user` es administrador sin contraseña.
+5. **La red atiende una conexión cada vez:** un cliente lento la ocupa hasta 5 s y puede repetirlo.
+6. **Aplicaciones sin firma:** se ejecuta cualquiera que esté en el disco.
+7. **No hay raíz de confianza:** sin Secure Boot nadie verifica el cargador ni el kernel; quien escriba en el disco puede cambiar `passwd`, permisos, `PROFILES` o el sistema. Ninguna comprobación hecha por software lo evita.
+8. **Sin SMEP, SMAP ni ASLR** (no aparecen en el código de x86-64).
+9. **Los controladores corren con todo el privilegio.** El principio de mínimo privilegio no se cumple para ellos; la IOMMU solo limita el DMA.
+10. **Documentación contradictoria:** `users.rs` dice que no hay permisos de archivos y `perms.rs` los implementa.
+11. **CPU y memoria:** las aplicaciones de consola no tienen límite de CPU (a propósito) y pueden pedir toda la memoria.
+12. **El perfil Gaming no está definido.**
+
+Hoy la entrada está prácticamente cerrada (solo ARP y TCP 80) y las aplicaciones no tienen red: un firewall por proceso tendrá poco que controlar hasta que existan sockets.
+
+## Arquitectura
+
+Tres capas, en un solo sentido:
+
+```text
+respuesta   security-ips
+                |
+análisis    security-ids   security-monitor
+                |                |
+detección   security-core: eventos, política, capacidades  (kernel)
+            audit, firewall, dos, bruteforce, integrity
+```
+
+- El **mecanismo** va donde está lo que protege: la pila de red y el acceso están en el kernel, así que su filtro y sus límites también.
+- Un **módulo** es, según el caso, una política activable (firewall, dos, bruteforce) o un servicio en modo usuario (monitor, ids, ips).
+- El kernel emite eventos y nunca depende de las capas superiores: no hay ciclos.
+
+| Componente | Dónde | Depende de | Hace |
+|---|---|---|---|
+| security-core | kernel | — | eventos, política, comprobación de capacidades |
+| security-audit | kernel | core | cola en memoria y registro en disco encadenado |
+| security-firewall | kernel | core, audit | entrada denegada salvo lo declarado; salida por proceso |
+| security-bruteforce | kernel | core, audit | espera creciente y bloqueo temporal |
+| security-dos | kernel | firewall | ritmo, conexiones simultáneas, cuotas de CPU y RAM |
+| security-integrity | kernel | core, audit | firmas y resúmenes de archivos y módulos |
+| security-monitor | servicio | audit | estado y alertas |
+| security-ids | servicio | monitor | patrones anómalos; solo lee |
+| security-ips | servicio | ids | respuestas temporales |
+| security-web | servicio | firewall, ids | reglas HTTP; cuando haya un servidor que proteger |
+| security-vault | servicio | core, integrity | secretos cifrados |
+
+## Interfaces
+
+```rust
+pub struct Event { pub at_ms: u64, pub kind: Kind, pub severity: Severity,
+                   pub pid: u32, pub source: [u8; 16], pub value: u64 }
+
+pub enum Verdict { Allow, Deny }
+
+// kernel: punto único de decisión
+pub fn check(subject: Pid, action: Action) -> Verdict;
+pub fn emit(event: Event);              // nunca bloquea
+
+// respuestas que puede pedir el IPS; todas caducan
+pub enum Response { BlockSource { ip: [u8; 4], seconds: u32 },
+                    Throttle { pid: u32, percent: u8, seconds: u32 },
+                    Stop { pid: u32 } }
+```
+
+- **Fase 0:** las capacidades de los servicios (red, pantalla, órdenes, modelo y a quién escriben) van en una tabla del kernel, `nano-kernel/src/security.rs`. Lo que sigue es el objetivo.
+- **Capacidades:** `net.listen:<puerto>`, `net.connect`, `ipc:<servicio>`, `display`, `console.command`, `security.read`, `security.respond`. Las declara el manifiesto **firmado**; lo no declarado se deniega.
+- **Llamadas nuevas:** `SEC_EVENT` (leer, con `security.read`) y `SEC_RESPOND` (con `security.respond`).
+- **Política:** `/N/etc/security`, texto `clave = valor`, solo lo escribe un administrador.
+
+## Fallo seguro
+
+- Política ilegible: se conserva la última válida y, sin ella, la de fábrica.
+- IDS o IPS caídos: el firewall sigue y los bloqueos caducan solos.
+- Registro lleno o disco con errores: se cuentan los eventos perdidos; ningún servicio se detiene.
+- Nunca se bloquean solos la consola local, el puerto serie ni la puerta de enlace.
+- No se impone ningún límite a las aplicaciones por defecto: las cuotas se activan por política.
+
+**Registros:** cada entrada lleva el resumen de la anterior. Esto detecta cambios y huecos, pero no que alguien con acceso al disco reescriba toda la cadena; para eso hace falta anclar el último resumen fuera (servidor remoto) o en un TPM.
+
+## Macromódulos
+
+| Perfil | Incluye | Opcional |
+|---|---|---|
+| Base | core, audit, integrity | — |
+| Core | Base, firewall, bruteforce | monitor |
+| Desktop | Core, monitor | vault |
+| Server | Core, dos, monitor | ids, ips, web, vault |
+| Gaming | Core (se define cuando exista el perfil) | — |
+| IA | Core, dos (cuotas) | vault |
+
+## Presupuesto de recursos
+
+Objetivos a comprobar, no medidas:
+
+| Componente | RAM máxima | CPU |
+|---|---|---|
+| core + audit | 64 KiB | ninguna en reposo |
+| firewall + dos + bruteforce | 32 KiB | una pasada por hasta 32 reglas por paquete |
+| integrity | 16 KiB | solo al cargar o bajo petición |
+| monitor | 128 KiB | menos del 1 % en reposo |
+| ids + ips | 512 KiB | menos del 2 % en reposo |
+
+Las tablas de orígenes son de tamaño fijo y descartan la entrada más antigua. Sin dependencias nuevas: `sha2` y `ed25519-dalek` ya están.
+
+## Plan por fases
+
+Primero x86-64; ARM64 y RISC-V deben seguir compilando y quedan pendientes. La lógica va en `nano-kernel` para compartirla.
+
+| Fase | Contenido | Criterio de aceptación |
+|---|---|---|
+| 0 ✅ x86-64 | Capacidades para servicios; secuencia TCP aleatoria | en QEMU, un servicio sin permiso recibe `Denied` y la red sigue respondiendo; en el host, las secuencias no siguen un patrón |
+| 1 | security-core y audit; `dmesg` de seguridad | cada denegación deja un evento; una avalancha no bloquea ni agota memoria |
+| 2 | firewall, bruteforce, dos | puerto sin declarar: sin respuesta; tras 5 fallos hay espera; con un cliente lento otro es atendido; el tráfico legítimo pasa |
+| 3 | integrity: firma de aplicaciones y registro en disco | paquete o ejecutable alterado, rechazado; una línea del registro cambiada o borrada, detectada |
+| 4 | monitor, cuotas y perfil Server | instalar `server` trae lo esencial y quitarlo lo retira; un proceso con cuota no la supera |
+| 5 | ids e ips | un escaneo y una fuerza bruta simulados generan alerta y bloqueo que caduca; tráfico normal, ningún bloqueo |
+| 6 | vault y web | requieren antes cifrado con clave protegida, varias conexiones TCP y un servidor web real |
+
+La fase 3 cambia el formato de instalación de aplicaciones y necesita decidir quién firma. SMEP y SMAP pueden entrar en la fase 0 o 1.
+
+Pendiente de la fase 0: ARM64 y RISC-V no comprueban las capacidades. Sin RDRAND ni `virtio-rng` la secuencia TCP solo varía con el reloj.
+
+**Pruebas:** cada fase tiene pruebas en el host (política, filtro, contadores, cadena, con entradas malformadas) y casos en QEMU que intentan el ataque y comprueban también que lo legítimo sigue funcionando.
+
+## Fuera del alcance
+
+Detección de malware por firmas, cifrado de disco, Secure Boot propio y protección contra quien tenga acceso físico.

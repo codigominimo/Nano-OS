@@ -32,6 +32,7 @@ use nano_kernel::pager::{Program, Space};
 use nano_kernel::paging_x86_64::{Mapper, NO_EXECUTE, USER, WRITE};
 use nano_kernel::pe;
 use nano_kernel::process::{Scheduler, SendError, State};
+use nano_kernel::security;
 use nano_kernel::shell::{self, Command, Output, Shell};
 use nano_kernel::{files::Files, install::Disk};
 
@@ -986,6 +987,17 @@ pub fn syscall(frame: &mut Frame) {
             return;
         }
     }
+    // Un servicio solo pide lo que tiene declarado.
+    if !application && !security::allows(&runtime.processes[pid - 1].name, frame.rax) {
+        let name = &runtime.processes[pid - 1].name;
+        let _ = writeln!(
+            Serial,
+            "NANO security.denied pid={pid} name={name} call={}",
+            frame.rax
+        );
+        frame.rax = error::DENIED;
+        return;
+    }
     if application {
         runtime.prepare(pid, root, frame.rax, [first, second, third]);
     }
@@ -1148,6 +1160,17 @@ pub fn syscall(frame: &mut Frame) {
                 error::BAD_ADDRESS
             } else {
                 let to = usize::try_from(first).unwrap_or(0);
+                let from = &runtime.processes[pid - 1].name;
+                // Un destino que no existe sigue siendo NoProcess.
+                let target = to.checked_sub(1).and_then(|i| runtime.processes.get(i));
+                if to != pid && target.is_some_and(|p| !security::may_send(from, &p.name)) {
+                    let _ = writeln!(
+                        Serial,
+                        "NANO security.denied pid={pid} name={from} send={to}"
+                    );
+                    frame.rax = error::DENIED;
+                    return;
+                }
                 match runtime.scheduler.send(pid, to, &data[..third as usize]) {
                     Ok(()) => 0,
                     Err(SendError::NoProcess) => error::NO_PROCESS,

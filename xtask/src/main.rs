@@ -548,6 +548,7 @@ fn userland() -> Result<(), String> {
                 "name=reader vector=14 error=0x5 address=0x100000\r",
                 "name=porter vector=13 ",
                 "name=spinner reason=budget",
+                "NANO security.denied pid=5 name=prober call=",
                 "name=prober arguments rejected",
                 "name=prober code=0",
                 "name=client echo ok",

@@ -344,6 +344,8 @@ extern "efiapi" fn run() -> ! {
         .run();
     }
 
+    // Para las secuencias de TCP.
+    installer::seed_from_cpu();
     // Sin dirección no hay servicio de red.
     let service = nic.zip(network).map(|(nic, network)| {
         let khz = handoff.tsc_khz.max(1);
