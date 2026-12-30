@@ -5,7 +5,7 @@
 use crate::arch::{self, Context};
 use crate::{Physical, Serial, TICKS, Trap, println, screen};
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -17,7 +17,6 @@ use nano_abi::{
 };
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
-use nano_kernel::input::key;
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
 use nano_kernel::pager::{Program, Space};
@@ -674,7 +673,12 @@ impl Runtime<'_, '_> {
             },
             Trap::Timer => {
                 self.poll();
-                if self.scheduler.tick(pid) > TICK_BUDGET {
+                // Lo lanzado desde la consola no tiene tope: se para con Ctrl+C.
+                let console = self
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| job.caller.is_none() && job.pid == pid);
+                if self.scheduler.tick(pid) > TICK_BUDGET && !console {
                     self.kill(pid, format_args!("reason=budget"));
                 }
             }
@@ -785,6 +789,26 @@ impl Runtime<'_, '_> {
         println!("NANO process.killed pid={pid} name={name} {reason}");
         self.scheduler.finish(pid);
         self.ended(pid, Exit::Killed);
+    }
+
+    /// Recoge lo tecleado para la aplicación de consola: Ctrl+C la para.
+    fn keyboard(&mut self, pending: &mut VecDeque<u8>) {
+        let running = |job: &&mut Job| job.caller.is_none() && job.status.is_none();
+        let Some(job) = self.job.as_mut().filter(running) else {
+            return;
+        };
+        let pid = job.pid;
+        while let Some(byte) = pending.pop_front().or_else(screen::key) {
+            if job.input.receive(byte) {
+                println!("^C");
+                self.scheduler.finish(pid);
+                self.ended(pid, Exit::Killed);
+                return;
+            }
+        }
+        if job.input.line(&mut Serial) {
+            self.scheduler.wake(pid);
+        }
     }
 
     /// Anota el final de la aplicación y despierta a quien la esperaba.
@@ -960,7 +984,17 @@ pub fn run(
     let mut shell = Shell::default();
     let mut shown = false;
     let mut seen = TICKS.load(Ordering::Relaxed);
+    // Teclas que una aplicación dejó sin leer.
+    let mut pending = VecDeque::new();
+    let mut looked = seen;
     loop {
+        // Cada tic, también mientras la aplicación calcula.
+        let now = TICKS.load(Ordering::Relaxed);
+        let waiting = runtime.job.as_ref().is_some_and(|job| job.input.waiting);
+        if now != looked || waiting {
+            looked = now;
+            runtime.keyboard(&mut pending);
+        }
         if let Some(pid) = runtime.scheduler.schedule() {
             runtime.step(pid, kernel_root);
             continue;
@@ -977,29 +1011,15 @@ pub fn run(
             shell.prompt(&mut Serial, &mut runtime.files);
         }
         if runtime.foreground() && runtime.job.as_ref().is_some_and(|j| j.status.is_some()) {
-            if let Some(job) = runtime.reap() {
+            if let Some(mut job) = runtime.reap() {
+                pending.append(&mut job.input.queue);
                 job.report(&mut Serial);
             }
             shell.prompt(&mut Serial, &mut runtime.files);
         }
-        // La aplicación que espera una línea se lleva las teclas.
-        let waiting = runtime.job.as_mut().filter(|job| job.input.waiting);
-        if let Some(job) = waiting
-            && let Some(byte) = screen::key()
-        {
-            let pid = job.pid;
-            if byte == key::INTERRUPT {
-                println!("^C");
-                runtime.scheduler.finish(pid);
-                runtime.ended(pid, Exit::Killed);
-            } else if job.input.key(byte, &mut Serial) {
-                runtime.scheduler.wake(pid);
-            }
-            continue;
-        }
         if open
             && !runtime.foreground()
-            && let Some(byte) = screen::key()
+            && let Some(byte) = pending.pop_front().or_else(screen::key)
         {
             nano_kernel::system::set_clock(arch::rtc(), arch::counter() / frequency);
             if let Some(command) = shell.feed(byte, &mut Serial, &mut runtime.files) {

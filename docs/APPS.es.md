@@ -93,11 +93,11 @@ que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 
 ## Limitaciones
 
-- Una aplicación a la vez y en primer plano; `Ctrl+C` corta la que está esperando entrada.
-- Se la mata si gasta cerca de un segundo de CPU seguido.
+- Una aplicación a la vez y en primer plano; `Ctrl+C` la para en cualquier momento.
+- La lanzada desde la consola no tiene límite de tiempo de CPU; a la que lanza un programa del sistema (la ventana del escritorio) se la mata tras cerca de un segundo de CPU seguido.
 - En la ventana del escritorio la salida aparece al terminar y se corta a 1 KiB.
 - La entrada por líneas solo llega desde la consola, no desde el escritorio.
-- Sin `alloc`, procesos ni IPC. Añadir escribe solo lo nuevo (salvo en archivos ext con huecos y en los muy pequeños de NTFS, que se rehacen).
+- Sin procesos hijos ni IPC. Añadir escribe solo lo nuevo (salvo en archivos ext con huecos y en los muy pequeños de NTFS, que se rehacen).
 
 ## Siguientes fases
 

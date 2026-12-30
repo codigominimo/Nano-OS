@@ -12,7 +12,7 @@ use crate::serial::Serial;
 use crate::uefi::Display;
 use crate::{Exclusive, heap, ps2, timer, vmmouse};
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
@@ -55,6 +55,14 @@ struct Terminal {
     keys: Keys,
     shown: bool,
     quit: bool,
+    /// Teclas que una aplicación dejó sin leer.
+    pending: VecDeque<u8>,
+}
+
+impl Terminal {
+    fn key(&mut self) -> Option<u8> {
+        self.pending.pop_front().or_else(|| self.keys.key())
+    }
 }
 
 struct Process {
@@ -477,6 +485,40 @@ impl Runtime {
         self.terminal.as_ref().is_some_and(|t| t.quit)
     }
 
+    /// ¿Es `pid` la aplicación que se lanzó desde la consola?
+    fn foreground(&self, pid: usize) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.caller.is_none() && job.pid == pid)
+    }
+
+    /// Recoge lo tecleado para la aplicación de consola: Ctrl+C la para.
+    fn keyboard(&mut self) {
+        if !self.console_open() {
+            return;
+        }
+        let Some(terminal) = &mut self.terminal else {
+            return;
+        };
+        let running = |job: &&mut Job| job.caller.is_none() && job.status.is_none();
+        let Some(job) = self.job.as_mut().filter(running) else {
+            return;
+        };
+        let pid = job.pid;
+        while let Some(byte) = terminal.key() {
+            if job.input.receive(byte) {
+                let _ = writeln!(Serial, "^C");
+                self.scheduler.finish(pid);
+                self.ended(pid, Exit::Killed);
+                self.killed += 1;
+                return;
+            }
+        }
+        if job.input.line(&mut Serial) {
+            self.scheduler.wake(pid);
+        }
+    }
+
     /// Lo tecleado en la consola, sin esperar.
     fn console(&mut self) {
         if !self.console_open() {
@@ -497,33 +539,20 @@ impl Runtime {
             let _ = writeln!(Serial, "NANO shell=ready");
             terminal.shell.prompt(&mut Serial, &mut self.files);
         }
-        // Con una aplicación en primer plano no se atiende el teclado.
+        // Con una aplicación en primer plano, el teclado es suyo.
         if let Some(job) = self.job.as_ref().filter(|job| job.caller.is_none()) {
             if job.status.is_none() {
-                let pid = job.pid;
-                // Solo se leen teclas si la aplicación las está esperando.
-                while let Some(job) = self.job.as_mut().filter(|job| job.input.waiting) {
-                    let Some(byte) = terminal.keys.key() else {
-                        break;
-                    };
-                    if byte == key::INTERRUPT {
-                        let _ = writeln!(Serial, "^C");
-                        self.scheduler.finish(pid);
-                        self.ended(pid, Exit::Killed);
-                        self.killed += 1;
-                    } else if job.input.key(byte, &mut Serial) {
-                        self.scheduler.wake(pid);
-                    }
-                }
                 self.terminal = Some(terminal);
+                self.keyboard();
                 return;
             }
-            if let Some(job) = self.reap() {
+            if let Some(mut job) = self.reap() {
+                terminal.pending.append(&mut job.input.queue);
                 job.report(&mut Serial);
             }
             terminal.shell.prompt(&mut Serial, &mut self.files);
         }
-        while let Some(byte) = terminal.keys.key() {
+        while let Some(byte) = terminal.key() {
             let now = crate::power::clock().map_or(0, |t| {
                 let [month, day, hour] = [t.month, t.day, t.hour].map(u64::from);
                 let [minute, second] = [t.minute, t.second].map(u64::from);
@@ -863,12 +892,18 @@ pub fn enter(frame: &mut Frame) {
 pub fn preempt(frame: &mut Frame) {
     let runtime = runtime();
     runtime.poll();
+    runtime.keyboard();
     let pid = runtime.scheduler.current();
+    // Ctrl+C la acaba de parar.
+    if runtime.scheduler.state(pid) == Some(State::Finished) {
+        return runtime.resume(frame);
+    }
     let budget = match runtime.reader {
         Some((reader, _)) if reader == pid => MODEL_TICK_BUDGET,
         _ => TICK_BUDGET,
     };
-    if runtime.scheduler.tick(pid) > budget {
+    // Lo lanzado desde la consola no tiene tope: se para con Ctrl+C.
+    if runtime.scheduler.tick(pid) > budget && !runtime.foreground(pid) {
         return runtime.kill(frame, format_args!("reason=budget"));
     }
     runtime.save(frame);

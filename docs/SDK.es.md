@@ -166,7 +166,7 @@ código que el sistema (`crates/nano-pkg`).
 | `needs Nano OS x.y.z` | `min_nanoos` mayor que el sistema |
 | `missing module …` | `modules` pide algo que no existe |
 | `permission denied` | Falta `files.read`, o se ejecuta un binario suelto |
-| `<id>: killed` | Fallo de memoria o cerca de un segundo de CPU seguido |
+| `<id>: killed` | Fallo de memoria, `Ctrl+C` o, desde el escritorio, cerca de un segundo de CPU seguido |
 
 `nano run` deja la consola serie en la terminal de Windows: ahí se ven las líneas
 `NANO process.killed … address=…` con el motivo. Un `panic!` se imprime en la

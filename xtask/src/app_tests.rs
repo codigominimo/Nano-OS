@@ -256,6 +256,18 @@ pub fn run(
         ],
     )?;
     println!("ok {name}::app-uses-more-than-a-megabyte");
+    check(
+        name,
+        &boot,
+        &disk,
+        &[
+            (PROMPT, "nano run nano.deep spin"),
+            ("still running", "\x03"),
+            (PROMPT, "exit"),
+        ],
+        &["still running", "^C", "nano.deep: killed"],
+    )?;
+    println!("ok {name}::app-runs-until-ctrl-c");
     session(
         &[
             "nano install /0/bad.nano",

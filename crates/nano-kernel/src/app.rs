@@ -5,6 +5,7 @@
 use crate::apkg;
 use crate::files::{Error, Failure, Files};
 use crate::pager::Program;
+use alloc::collections::VecDeque;
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::{LINE_BYTES, LIST_BYTES, call, error, tr};
@@ -311,10 +312,40 @@ pub struct Input {
     pub ready: Option<Option<Vec<u8>>>,
     typed: Vec<u8>,
     after_return: bool,
+    /// Tecleado mientras la aplicación hacía otra cosa.
+    pub queue: VecDeque<u8>,
 }
 
+/// Lo que se guarda tecleado por adelantado.
+const AHEAD: usize = 64 * 1024;
+
 impl Input {
-    /// Una tecla de la consola, con su eco. Devuelve si la línea está completa.
+    /// Guarda una tecla llegada con la aplicación en marcha. `true` si es
+    /// Ctrl+C: hay que pararla.
+    pub fn receive(&mut self, byte: u8) -> bool {
+        if byte == crate::input::key::INTERRUPT {
+            return true;
+        }
+        if self.queue.len() < AHEAD {
+            self.queue.push_back(byte);
+        }
+        false
+    }
+
+    /// Si espera una línea, la forma con lo tecleado. `true` si la completó.
+    pub fn line(&mut self, console: &mut dyn Write) -> bool {
+        while self.waiting {
+            let Some(byte) = self.queue.pop_front() else {
+                break;
+            };
+            if self.key(byte, console) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Una tecla de la línea, con su eco. Devuelve si está completa.
     pub fn key(&mut self, byte: u8, console: &mut dyn Write) -> bool {
         let after_return = core::mem::replace(&mut self.after_return, byte == b'\r');
         match byte {
@@ -463,7 +494,21 @@ pub(crate) mod tests {
         assert!(!input.key(b'\n', &mut echo), "CRLF es un solo final");
         assert!(input.key(4, &mut echo));
         assert_eq!(input.ready.take(), Some(None));
-        assert_eq!(echo, "lx\u{8} \u{8}s\n\n");
+
+        // Por adelantado: se guarda, y Ctrl+C no espera a que se lea.
+        input.ready = None;
+        for &byte in b"one\rtwo\r" {
+            assert!(!input.receive(byte));
+        }
+        assert!(!input.line(&mut echo), "no la espera");
+        input.waiting = true;
+        assert!(input.line(&mut echo));
+        assert_eq!(input.ready.take(), Some(Some(b"one".to_vec())));
+        assert!(input.receive(3));
+        input.waiting = true;
+        assert!(input.line(&mut echo));
+        assert_eq!(input.ready.take(), Some(Some(b"two".to_vec())));
+        assert_eq!(echo, "lx\u{8} \u{8}s\n\none\ntwo\n");
     }
 
     #[test]
