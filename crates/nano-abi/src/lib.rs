@@ -24,7 +24,7 @@ pub const VERSION: u64 = 4;
 /// ABI de las aplicaciones que se cargan desde disco, anotada en cada
 /// ejecutable. Añadir llamadas sube [`APP_ABI`]; un cambio incompatible sube
 /// también [`APP_ABI_MIN`].
-pub const APP_ABI: u32 = 4;
+pub const APP_ABI: u32 = 5;
 pub const APP_ABI_MIN: u32 = 1;
 /// Lo más largo de los argumentos de una aplicación.
 pub const ARGS_BYTES: usize = LINE_BYTES;
@@ -68,6 +68,16 @@ pub mod input {
     const KEY: u64 = 1;
     const MOUSE: u64 = 2;
     const POINTER: u64 = 3;
+
+    /// Los códigos de las teclas que no son caracteres.
+    pub mod key {
+        pub const BACKSPACE: u8 = 8;
+        pub const ESCAPE: u8 = 27;
+        pub const LEFT: u8 = 2;
+        pub const RIGHT: u8 = 6;
+        pub const DOWN: u8 = 14;
+        pub const UP: u8 = 16;
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event {
@@ -167,6 +177,12 @@ pub mod call {
     /// Devuelve esa dirección, o `error::FULL` si no hay tanta memoria. Desde
     /// ABI 4.
     pub const MEMORY: u64 = 22;
+    /// Milisegundos desde el arranque, a saltos de 10. Desde ABI 5.
+    pub const CLOCK: u64 = 23;
+    /// Como [`INPUT_WAIT`] sin esperar: 0 si no hay evento. Desde ABI 5.
+    pub const INPUT_POLL: u64 = 24;
+    /// `rdi`: milisegundos que dormir. Desde ABI 5.
+    pub const SLEEP: u64 = 25;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.

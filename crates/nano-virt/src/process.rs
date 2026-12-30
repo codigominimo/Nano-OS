@@ -356,6 +356,8 @@ impl Runtime<'_, '_> {
         }
         let frames = &mut *self.frames;
         let result = match number {
+            // Las aplicaciones solo tienen pantalla en x86-64, de momento.
+            call::DISPLAY_OPEN | call::INPUT_WAIT if application => error::NO_DISPLAY,
             call::VERSION => nano_abi::VERSION,
             call::MEMORY if application => {
                 match self.paged(pid, |pager, _, space| pager.resize(space, first)) {
@@ -877,6 +879,7 @@ impl Runtime<'_, '_> {
             status: None,
             reads_files: launch.reads_files,
             writes_files: launch.writes_files,
+            display: launch.display,
             program: source,
             input: Input::default(),
         });

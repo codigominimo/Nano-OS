@@ -1,0 +1,15 @@
+[package]
+name = "square"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "square"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+nano-sdk = { path = "../../nano-sdk" }

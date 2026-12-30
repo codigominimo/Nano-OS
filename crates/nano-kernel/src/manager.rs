@@ -210,6 +210,10 @@ pub(crate) fn requested(files: &mut Files, source: &str) -> Vec<String> {
             "create, change and delete your files",
             "crear, cambiar y borrar tus archivos"
         ),
+        apkg::DISPLAY => tr!(
+            "use the whole screen, keyboard and mouse",
+            "usar toda la pantalla, el teclado y el ratón"
+        ),
         _ => "?",
     };
     package

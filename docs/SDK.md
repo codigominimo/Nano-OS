@@ -65,12 +65,12 @@ author = ""
 version = "0.1.0"
 type = "console"             # console | desktop | service | game
 min_nanoos = "0.2.0"
-abi = 4
+abi = 5
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]        # console | files
 runtimes = ["native"]
 resources = ["assets"]
-permissions = []             # "files.read", "files.write"
+permissions = []             # "files.read", "files.write", "display"
 ```
 
 ## SDK
@@ -83,6 +83,9 @@ permissions = []             # "files.read", "files.write"
 | `fs` | `metadata`, `read_dir`, `read`, `write`, `append`, `remove`, `create_dir` | Absolute paths; `/0`, `/1`… are the volumes. `files.read` and `files.write` |
 | `process` | `args`, `exit`, `yield_now` | |
 | `memory` | `resize`, `alloc` | `try_reserve` returns an error if the machine has not enough memory |
+| `display` | `open`, `fill`, `clear` | The whole screen; `display` permission; x86-64 only for now |
+| `input` | `poll`, `wait` | Key presses and mouse, while holding the screen; no key releases |
+| `time` | `millis`, `sleep` | 10 ms steps |
 
 `files.read` lists, stats and reads **every** volume, and `files.write` writes:
 always with the user's permissions, and never in `EFI`, `/N/etc` or `/N/nano`.
@@ -93,8 +96,8 @@ and asks for confirmation.
 `write(path, data)` creates the file or replaces all of it; `append` adds to the end, `remove`
 deletes a file or an empty folder and `create_dir` makes a folder.
 
-Pending: package resources, child processes, IPC, background execution, graphics, windows,
-keyboard and mouse events, audio, network, clock and randomness.
+Pending: package resources, child processes, IPC, background execution, windows,
+audio, network, clock and randomness.
 
 ## Architectures
 

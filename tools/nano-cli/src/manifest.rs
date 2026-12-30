@@ -258,7 +258,7 @@ pub fn parse(text: &str) -> Result<Manifest, Vec<String>> {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "manifest = 1\nid = \"demo\" # id\nversion = \"1.0.0\"\nabi = 4\n\
+    const GOOD: &str = "manifest = 1\nid = \"demo\" # id\nversion = \"1.0.0\"\nabi = 5\n\
                         arch = [\"x86_64\", \"aarch64\"]\nauthor = \"A \\\"B\\\"\"\n";
 
     #[test]

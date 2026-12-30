@@ -6,6 +6,6 @@ author = "Nano OS"
 version = "1.0.0"
 type = "console"
 min_nanoos = "0.2.0"
-abi = 4
+abi = 5
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]

@@ -25,11 +25,13 @@ use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"NANOAPP1";
 /// Lo que ofrece el sistema a una aplicación; `requires` no puede pedir más.
-pub const PROVIDED: &[&str] = &["console", "files"];
+pub const PROVIDED: &[&str] = &["console", "files", "display"];
 /// Lo que puede declarar `permissions`; el kernel niega lo que no se declare.
 pub const FILES_READ: &str = "files.read";
 pub const FILES_WRITE: &str = "files.write";
-pub const PERMISSIONS: &[&str] = &[FILES_READ, FILES_WRITE];
+/// Toda la pantalla, el teclado y el ratón.
+pub const DISPLAY: &str = "display";
+pub const PERMISSIONS: &[&str] = &[FILES_READ, FILES_WRITE, DISPLAY];
 pub const TYPES: &[&str] = &["console", "desktop", "service", "game"];
 /// La versión del sistema, contra la que se compara `min_os`.
 pub const OS_VERSION: &str = env!("CARGO_PKG_VERSION");
