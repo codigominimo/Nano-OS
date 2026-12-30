@@ -90,11 +90,11 @@ application signatures (anything on the disk runs), disk limits and ASLR. Applic
 
 ## Limitations
 
-- One application at a time, in the foreground; `Ctrl+C` ends one that is waiting for input.
-- It is killed after about a second of continuous CPU use.
+- One application at a time, in the foreground; `Ctrl+C` ends it at any time.
+- One started from the console has no CPU time limit; one that a system program started (the desktop window) is killed after about a second of CPU in a row.
 - In the desktop window the output appears when it ends, cut at 1 KiB.
 - Line input only comes from the console, not from the desktop.
-- No `alloc`, processes or IPC. Appending writes only what is new (except to sparse ext files and very small NTFS ones, which are rewritten).
+- No child processes or IPC. Appending writes only what is new (except to sparse ext files and very small NTFS ones, which are rewritten).
 
 ## Next phases
 

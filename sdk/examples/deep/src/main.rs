@@ -42,7 +42,23 @@ fn dive(levels: usize) -> usize {
     below + usize::from(black_box(&block)[BLOCK - 1])
 }
 
+/// Calcula varios segundos sin pedir nada y luego no acaba nunca: solo Ctrl+C
+/// la para.
+fn spin() -> ! {
+    for i in 0..500_000_000_u64 {
+        black_box(i);
+    }
+    println!("still running");
+    loop {
+        black_box(0);
+    }
+}
+
 fn main() -> u64 {
+    let mut args = [0; nano_sdk::ARGS_BYTES];
+    if nano_sdk::args(&mut args).trim() == "spin" {
+        spin();
+    }
     // SAFETY: un solo hilo y ninguna otra referencia.
     let data = unsafe { core::slice::from_raw_parts_mut((&raw mut DATA).cast::<u8>(), 2 << 20) };
     for byte in black_box(&mut data[..]).iter_mut().step_by(4096) {

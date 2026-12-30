@@ -130,7 +130,7 @@ the system (`crates/nano-pkg`).
 | `needs Nano OS x.y.z` | `min_nanoos` is newer than the system |
 | `missing module …` | `modules` asks for something that does not exist |
 | `permission denied` | No `files.read`, or a loose executable |
-| `<id>: killed` | Memory fault or about a second of continuous CPU |
+| `<id>: killed` | Memory fault, `Ctrl+C` or, from the desktop, about a second of continuous CPU |
 
 The serial console in the Windows terminal shows `NANO process.killed` with the
 reason. A `panic!` prints in the terminal and exits with code 101.
