@@ -18,6 +18,8 @@ pub struct Files {
     pub(crate) user: String,
     /// Si puede con todo.
     pub(crate) admin: bool,
+    /// El freno de las contraseñas.
+    pub(crate) guard: crate::bruteforce::Guard,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -367,6 +369,7 @@ impl Files {
             page: None,
             user: crate::users::FIRST.into(),
             admin: true,
+            guard: crate::bruteforce::Guard::new(),
         }
     }
 

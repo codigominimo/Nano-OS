@@ -5,6 +5,7 @@
 //! No hay control de congestión ni se respeta la ventana del otro extremo: las
 //! respuestas son de [`RESPONSE_MAX`] bytes como mucho.
 
+use crate::audit::{self, Kind};
 use crate::netcfg::Config;
 use alloc::boxed::Box;
 use alloc::vec;
@@ -53,6 +54,8 @@ struct Connection {
     replied: bool,
     peer_closed: bool,
     age: u32,
+    /// El tic en que empezó.
+    born: u64,
 }
 
 impl Connection {
@@ -161,7 +164,20 @@ pub struct Stack {
     connections: u32,
     /// El último tic visto, para la secuencia sin fuente de azar.
     now: u64,
+    /// Si alguien declarado atiende el puerto. Sin él no entra ninguna conexión.
+    listening: bool,
+    /// Origen, tic en que empezó su cuenta y conexiones pedidas.
+    sources: [([u8; 4], u64, u32); SOURCES],
 }
+
+/// Orígenes que se vigilan a la vez.
+const SOURCES: usize = 16;
+/// Conexiones que un origen puede pedir en cada ventana (tics de 10 ms).
+const BURST: u32 = 32;
+const WINDOW_TICKS: u64 = 1000;
+/// Lo que se deja a una conexión, sin petición o con ella, si otra espera.
+const SLOW: u64 = 100;
+const HELD: u64 = 500;
 
 impl Stack {
     /// Reserva aquí toda la memoria: atender peticiones no reserva más.
@@ -175,7 +191,36 @@ impl Stack {
             frame: Vec::with_capacity(FRAME_MAX),
             connections: 0,
             now: 0,
+            listening: false,
+            sources: [([0; 4], 0, 0); SOURCES],
         }
+    }
+
+    /// Abre el puerto.
+    pub fn listen(&mut self) {
+        self.listening = true;
+    }
+
+    /// Cuenta una conexión de `ip`; falso si ya pidió demasiadas.
+    fn admit(&mut self, ip: [u8; 4]) -> bool {
+        let now = self.now;
+        let at = self.sources.iter().position(|s| s.0 == ip);
+        let slot = match at {
+            Some(at) => &mut self.sources[at],
+            None => {
+                // Se olvida el más antiguo.
+                let Some(oldest) = self.sources.iter_mut().min_by_key(|s| s.1) else {
+                    return true;
+                };
+                *oldest = (ip, now, 0);
+                oldest
+            }
+        };
+        if now.saturating_sub(slot.1) >= WINDOW_TICKS {
+            (slot.1, slot.2) = (now, 0);
+        }
+        slot.2 = slot.2.saturating_add(1);
+        slot.2 <= BURST
     }
 
     /// Petición completa pendiente de respuesta.
@@ -223,10 +268,23 @@ impl Stack {
     fn tcp(&mut self, s: Segment, out: &mut dyn FnMut(&[u8])) {
         let same = |c: &Connection| c.ip == s.ip && c.port == s.port;
         if s.flags & (SYN | ACK) == SYN {
-            // Otra conexión en curso: el cliente reintentará.
-            let busy = self.connection.as_ref();
-            if busy.is_some_and(|c| !same(c) && !c.delivered()) {
+            let source = u64::from(u32::from_be_bytes(s.ip));
+            if !self.listening {
+                audit::record_value(Kind::PortBlocked, source);
                 return;
+            }
+            if !self.admit(s.ip) {
+                audit::record_value(Kind::RateLimited, source);
+                return;
+            }
+            // Otra conexión en curso: el cliente reintentará. La lenta se corta.
+            let busy = self.connection.as_ref();
+            if let Some(c) = busy.filter(|c| !same(c) && !c.delivered()) {
+                let limit = if c.ready { HELD } else { SLOW };
+                if self.now.saturating_sub(c.born) < limit {
+                    return;
+                }
+                audit::record_value(Kind::SlowDropped, u64::from(u32::from_be_bytes(c.ip)));
             }
             self.connections = self.connections.wrapping_add(1);
             let initial = initial_sequence(self.now);
@@ -244,6 +302,7 @@ impl Stack {
                 replied: false,
                 peer_closed: false,
                 age: 0,
+                born: self.now,
             });
             self.send(initial, SYN | ACK, 0..0, out);
             return;
@@ -419,6 +478,7 @@ impl Service {
 
     /// Atiende lo recibido; `now` es el contador de ticks.
     pub fn poll(&mut self, now: u64) {
+        self.stack.now = now;
         let nic = &mut self.nic;
         // Como mucho 32 tramas: una inundación no retiene el kernel.
         for _ in 0..32 {
@@ -428,7 +488,6 @@ impl Service {
             let frame = &self.buffer[..length.min(FRAME_MAX)];
             self.stack.receive(frame, &mut |out| nic.send(out));
         }
-        self.stack.now = now;
         if now != self.ticked {
             self.ticked = now;
             self.stack.tick(&mut |out| nic.send(out));
@@ -448,6 +507,11 @@ impl Service {
     pub(crate) fn local_port(&mut self) -> u16 {
         self.ports = self.ports.wrapping_add(1);
         49152 + (((self.clock)() as u16).wrapping_add(self.ports) % 16000)
+    }
+
+    /// Abre el puerto: lo pide quien tiene declarada la red.
+    pub fn listen(&mut self) {
+        self.stack.listen();
     }
 
     pub fn request(&self) -> Option<&[u8]> {
@@ -524,9 +588,43 @@ mod tests {
         server
     }
 
+    fn open_stack() -> Stack {
+        let mut stack = Stack::new([9; 6], US);
+        stack.listen();
+        stack
+    }
+
+    #[test]
+    fn an_undeclared_port_does_not_answer() {
+        let mut stack = Stack::new([9; 6], US);
+        assert!(give(&mut stack, &client(1, 100, 0, SYN, b"")).is_empty());
+    }
+
+    #[test]
+    fn a_slow_connection_gives_way_to_another() {
+        let mut stack = open_stack();
+        give(&mut stack, &client(1, 100, 0, SYN, b""));
+        stack.now = SLOW - 1;
+        assert!(give(&mut stack, &client(2, 100, 0, SYN, b"")).is_empty());
+        stack.now = SLOW;
+        request(&mut stack, 2);
+    }
+
+    #[test]
+    fn a_source_cannot_ask_without_limit() {
+        let mut stack = open_stack();
+        let syn = client(1, 100, 0, SYN, b"");
+        for _ in 0..BURST {
+            assert_eq!(give(&mut stack, &syn).len(), 1);
+        }
+        assert!(give(&mut stack, &syn).is_empty());
+        stack.now = WINDOW_TICKS;
+        assert_eq!(give(&mut stack, &syn).len(), 1);
+    }
+
     #[test]
     fn answers_arp_for_its_own_address_only() {
-        let mut stack = Stack::new([9; 6], US);
+        let mut stack = open_stack();
         let mut frame = [[0xFF; 6], [3; 6]].concat();
         frame.extend(ARP.to_be_bytes());
         frame.extend([0, 1, 8, 0, 6, 4, 0, 1]);
@@ -544,7 +642,7 @@ mod tests {
 
     #[test]
     fn serves_a_segmented_response_and_closes() {
-        let mut stack = Stack::new([9; 6], US);
+        let mut stack = open_stack();
         let server = request(&mut stack, 5000);
         let body: Vec<u8> = (0..1200).map(|i| i as u8).collect();
         let sent = collect(|out| assert!(stack.reply(&body, out)));
@@ -577,7 +675,7 @@ mod tests {
 
     #[test]
     fn serves_one_connection_at_a_time_and_expires_idle_ones() {
-        let mut stack = Stack::new([9; 6], US);
+        let mut stack = open_stack();
         give(&mut stack, &client(1, 100, 0, SYN, b""));
         assert!(give(&mut stack, &client(2, 100, 0, SYN, b"")).is_empty());
         collect(|out| (0..=EXPIRE).for_each(|_| stack.tick(out)));
@@ -586,7 +684,7 @@ mod tests {
 
     #[test]
     fn ignores_damaged_segments() {
-        let mut stack = Stack::new([9; 6], US);
+        let mut stack = open_stack();
         let good = client(1, 100, 0, SYN, b"");
         for at in [ETHERNET + 8, ETHERNET + 24, ETHERNET + 19] {
             let mut bad = good.clone();

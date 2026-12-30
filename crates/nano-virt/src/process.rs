@@ -536,6 +536,10 @@ impl Runtime<'_, '_> {
                     {
                         error::BAD_ADDRESS
                     } else {
+                        // Pedir la red es declarar que se atiende el puerto.
+                        if let Some(net) = &mut self.net {
+                            net.listen();
+                        }
                         if self.listener.replace(pid).is_none() {
                             println!("NANO net.listening port={PORT} pid={pid}");
                         }
