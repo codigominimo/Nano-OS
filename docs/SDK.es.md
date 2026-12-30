@@ -79,7 +79,7 @@ author = ""
 version = "0.1.0"
 type = "console"             # console | desktop | service | game
 min_nanoos = "0.2.0"
-abi = 3
+abi = 4
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]        # console | files
 runtimes = ["native"]
@@ -92,7 +92,7 @@ dependencias que el instalador comprueba.
 
 ## Usar el SDK
 
-`no_std`, sin memoria dinámica y sin dependencias externas.
+`no_std`, sin dependencias externas. Con `extern crate alloc;` funcionan `Vec`, `String` y `Box`: el asignador del SDK pide memoria al kernel y la devuelve.
 
 ```rust
 #![no_std]
@@ -111,6 +111,7 @@ fn main() -> u64 {
 | `console` | `print!`, `println!`, `write`, `read_line` | `read_line` devuelve `NoInput` con Ctrl+D o desde la ventana del escritorio |
 | `fs` | `metadata`, `read_dir`, `read`, `write`, `append`, `remove`, `create_dir` | Rutas absolutas; `/0`, `/1`… son los volúmenes. `files.read` y `files.write` |
 | `process` | `args`, `exit`, `yield_now` | |
+| `memory` | `resize`, `alloc` | `try_reserve` devuelve error si la máquina no tiene tanta memoria |
 
 `files.read` permite listar, consultar y leer en **todos** los volúmenes, y
 `files.write`, escribir: siempre con los permisos del usuario, y nunca en `EFI`,
@@ -124,8 +125,8 @@ borra un archivo o una carpeta vacía y `create_dir` crea una carpeta.
 
 ### Pendiente
 
-Sin módulo en el SDK hasta que exista en el sistema: los recursos del paquete, memoria
-dinámica, procesos hijos, IPC, segundo plano, gráficos, ventanas, eventos de
+Sin módulo en el SDK hasta que exista en el sistema: los recursos del paquete, procesos
+ hijos, IPC, segundo plano, gráficos, ventanas, eventos de
 teclado y ratón, audio, red, reloj y azar.
 
 ## Compilar para cada arquitectura

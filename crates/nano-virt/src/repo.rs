@@ -25,6 +25,8 @@ use nano_kernel::{elf, package, pci};
 const PUBLIC_KEY: Option<&str> = option_env!("NANO_PUBLIC_KEY");
 /// Zona de los controladores, lejos de la identidad.
 const BASE: u64 = 0x30_0000_0000;
+// Cae dentro del espacio de usuario: la memoria de las aplicaciones va detrás.
+const _: () = assert!(BASE + (1 << 30) <= nano_abi::HEAP_BASE);
 /// Ninguna descarga ni imagen mide más.
 const MAX_BYTES: usize = 128 * 1024;
 

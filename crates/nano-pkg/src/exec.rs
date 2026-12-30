@@ -6,7 +6,7 @@ use nano_abi::{APP_ABI, APP_ABI_MIN, tr, user_base};
 
 /// Hasta dónde llega la imagen de una aplicación en su espacio de direcciones:
 /// ahí empieza la pantalla. La memoria la pone la máquina.
-pub const MAX_IMAGE: u64 = 256 << 20;
+pub const MAX_IMAGE: u64 = 32 << 30;
 const PAGE_SIZE: u64 = 4096;
 
 #[derive(Debug, PartialEq, Eq)]

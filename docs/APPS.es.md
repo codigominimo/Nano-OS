@@ -58,7 +58,7 @@ ELF64 estático (`ET_EXEC`), con este subconjunto:
 - Segmentos `PT_LOAD` alineados a 4 KiB, ninguno escribible y ejecutable a la
   vez, sin reubicaciones ni bibliotecas.
 - Una nota `PT_NOTE` de nombre `NanoOS`, tipo 1, con la versión de la ABI.
-- Los programas se cargan del disco página a página según se usan, así que no tienen que caber en memoria: las páginas de solo lectura (código y constantes) se descartan y se vuelven a leer cuando falta memoria; los datos escritos se quedan. La imagen ocupa hasta 256 MiB de espacio de direcciones; la pila empieza en 32 KiB y crece según se usa, hasta 256 MiB, mientras quede libre 1/16 de la memoria.
+- Los programas se cargan del disco página a página según se usan, así que no tienen que caber en memoria: las páginas de solo lectura (código y constantes) se descartan y se vuelven a leer cuando falta memoria; los datos escritos se quedan. La imagen ocupa hasta 32 GiB de espacio de direcciones; una aplicación puede pedir más memoria mientras se ejecuta (62 GiB de espacio de direcciones en ARM64 y RISC-V, 446 GiB en x86-64), tanta como tenga libre la máquina; la pila empieza en 32 KiB y crece según se usa, hasta 256 MiB, mientras quede libre 1/16 de la memoria.
 
 ## ABI
 
@@ -72,7 +72,7 @@ El contrato está en `nano-abi`: números de llamada y registros, sin tipos de R
 
 Una aplicación solo puede llamar a `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` y,
 desde la ABI 2, `READ_LINE`, `STAT` y `LIST`; desde la ABI 3, `READ_FILE`,
-`WRITE_FILE`, `APPEND_FILE`, `REMOVE` y `MKDIR`. `STAT`, `LIST` y `READ_FILE` piden `files.read`, y las otras
+`WRITE_FILE`, `APPEND_FILE`, `REMOVE` y `MKDIR`; desde la ABI 4, `MEMORY`. `STAT`, `LIST` y `READ_FILE` piden `files.read`, y las otras
 cuatro, `files.write`. El resto devuelve `DENIED`. Los errores son los valores más altos
 de `u64`.
 

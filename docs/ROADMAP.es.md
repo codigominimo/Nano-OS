@@ -35,6 +35,7 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 | Añadir y copiar archivos por trozos, en los cuatro formatos | hecho; verificado en host y QEMU |
 | Instalar y ejecutar paquetes sin cargarlos enteros | hecho; verificado en host y QEMU |
 | Programas cargados página a página; no tienen que caber en memoria | hecho; descarte verificado en host, carga en QEMU |
+| Memoria dinámica para las aplicaciones (ABI 4) | hecho; verificado en host y QEMU en las tres |
 
 Pendiente, sin orden decidido: acceso con usuario en la terminal del escritorio, catálogo remoto firmado y más pruebas en hardware real.
 

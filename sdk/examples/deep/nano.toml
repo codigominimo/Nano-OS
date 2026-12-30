@@ -1,11 +1,11 @@
 manifest = 1
 id = "nano.deep"
 name = "Nano Deep"
-description = "Uses more than 1 MiB of memory and of stack"
+description = "Uses a large image, stack and dynamic memory"
 author = "Nano OS"
 version = "1.0.0"
 type = "console"
 min_nanoos = "0.2.0"
-abi = 3
+abi = 4
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]

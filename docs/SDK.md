@@ -65,7 +65,7 @@ author = ""
 version = "0.1.0"
 type = "console"             # console | desktop | service | game
 min_nanoos = "0.2.0"
-abi = 3
+abi = 4
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]        # console | files
 runtimes = ["native"]
@@ -75,13 +75,14 @@ permissions = []             # "files.read", "files.write"
 
 ## SDK
 
-`no_std`, no heap, no external dependencies.
+`no_std`, no external dependencies. With `extern crate alloc;`, `Vec`, `String` and `Box` work: the SDK allocator asks the kernel for memory and returns it.
 
 | Module | API | Notes |
 |---|---|---|
 | `console` | `print!`, `println!`, `write`, `read_line` | `read_line` returns `NoInput` on Ctrl+D or from the desktop window |
 | `fs` | `metadata`, `read_dir`, `read`, `write`, `append`, `remove`, `create_dir` | Absolute paths; `/0`, `/1`… are the volumes. `files.read` and `files.write` |
 | `process` | `args`, `exit`, `yield_now` | |
+| `memory` | `resize`, `alloc` | `try_reserve` returns an error if the machine has not enough memory |
 
 `files.read` lists, stats and reads **every** volume, and `files.write` writes:
 always with the user's permissions, and never in `EFI`, `/N/etc` or `/N/nano`.
@@ -92,7 +93,7 @@ and asks for confirmation.
 `write(path, data)` creates the file or replaces all of it; `append` adds to the end, `remove`
 deletes a file or an empty folder and `create_dir` makes a folder.
 
-Pending: package resources, heap, child processes, IPC, background execution, graphics, windows,
+Pending: package resources, child processes, IPC, background execution, graphics, windows,
 keyboard and mouse events, audio, network, clock and randomness.
 
 ## Architectures

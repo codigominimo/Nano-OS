@@ -24,7 +24,7 @@ pub const VERSION: u64 = 4;
 /// ABI de las aplicaciones que se cargan desde disco, anotada en cada
 /// ejecutable. Añadir llamadas sube [`APP_ABI`]; un cambio incompatible sube
 /// también [`APP_ABI_MIN`].
-pub const APP_ABI: u32 = 3;
+pub const APP_ABI: u32 = 4;
 pub const APP_ABI_MIN: u32 = 1;
 /// Lo más largo de los argumentos de una aplicación.
 pub const ARGS_BYTES: usize = LINE_BYTES;
@@ -51,16 +51,18 @@ pub const USER_END: u64 = USER_BASE + (1 << 39);
 #[cfg(not(target_arch = "x86_64"))]
 pub const USER_BASE: u64 = user_base(false);
 #[cfg(not(target_arch = "x86_64"))]
-pub const USER_END: u64 = USER_BASE + (1 << 30);
-/// Dónde aparece la pantalla en el proceso que la abre.
+pub const USER_END: u64 = USER_BASE + (128 << 30);
 /// Lo más que puede crecer la pila de un programa, bajo [`USER_END`]. Solo se
 /// le da la memoria que toca.
 pub const STACK_ROOM: u64 = 256 << 20;
-pub const DISPLAY_BASE: u64 = USER_BASE + 0x1000_0000;
-
+/// Dónde aparece la pantalla en el proceso que la abre. Antes va la imagen del
+/// programa.
+pub const DISPLAY_BASE: u64 = USER_BASE + (32 << 30);
 /// Dónde aparece el modelo en el proceso que lo abre.
-pub const MODEL_BASE: u64 = USER_BASE + 0x2000_0000;
-
+pub const MODEL_BASE: u64 = USER_BASE + (33 << 30);
+/// La memoria que pide una aplicación mientras se ejecuta, hasta [`HEAP_END`].
+pub const HEAP_BASE: u64 = USER_BASE + (65 << 30);
+pub const HEAP_END: u64 = USER_END - (1 << 30);
 /// Un evento es un número: clase en los bits 56..64; el resto según la clase.
 pub mod input {
     const KEY: u64 = 1;
@@ -160,6 +162,11 @@ pub mod call {
     pub const REMOVE: u64 = 20;
     /// Crea una carpeta, con los argumentos de [`REMOVE`]. Desde ABI 3.
     pub const MKDIR: u64 = 21;
+    /// `rdi`: los bytes que la aplicación quiere tener desde
+    /// [`super::HEAP_BASE`]; creciendo llegan a cero y encogiendo se devuelven.
+    /// Devuelve esa dirección, o `error::FULL` si no hay tanta memoria. Desde
+    /// ABI 4.
+    pub const MEMORY: u64 = 22;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.

@@ -5,14 +5,15 @@
 use crate::arch::{self, Context};
 use crate::{Physical, Serial, TICKS, Trap, println, screen};
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::Ordering;
 use nano_abi::input::pack;
 use nano_abi::{
-    MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES, STACK_ROOM, USER_BASE, USER_END,
-    call, error,
+    DISPLAY_BASE, HEAP_BASE, MESSAGE_BYTES, OUTPUT_BYTES, REQUEST_BYTES, RESPONSE_BYTES,
+    STACK_ROOM, USER_BASE, USER_END, call, error,
 };
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
@@ -26,8 +27,6 @@ use nano_kernel::shell::{self, Command, Output, Shell};
 use nano_kernel::{files::Files, install::Disk};
 
 const STACK_PAGES: u64 = 8;
-/// Dónde ve un proceso la pantalla: lejos de su imagen y de su pila.
-const DISPLAY_BASE: u64 = USER_BASE + (256 << 20);
 const LOG_BYTES: u64 = 128;
 /// Ticks de CPU que puede gastar un programa sin recibir trabajo.
 const TICK_BUDGET: u32 = 100;
@@ -101,6 +100,17 @@ impl Space for UserSpace<'_, '_> {
     fn unmap(&mut self, page: u64) {
         // La TLB se invalida al volver a la raíz del proceso.
         paging39::unmap_user(&mut self.memory, arch::PAGING, self.root, page);
+    }
+
+    fn available(&mut self) -> u64 {
+        self.memory.frames.free_bytes().saturating_sub(self.spare)
+    }
+
+    fn release(&mut self, frames: &BTreeSet<u64>) {
+        self.memory.owned.retain(|f| !frames.contains(f));
+        for &frame in frames {
+            let _ = self.memory.frames.free(frame);
+        }
     }
 
     fn bytes(&mut self, frame: u64) -> &mut [u8] {
@@ -348,6 +358,12 @@ impl Runtime<'_, '_> {
         let frames = &mut *self.frames;
         let result = match number {
             call::VERSION => nano_abi::VERSION,
+            call::MEMORY if application => {
+                match self.paged(pid, |pager, _, space| pager.resize(space, first)) {
+                    Some(true) => HEAP_BASE,
+                    _ => error::FULL,
+                }
+            }
             call::WRITE if application => {
                 let mut text = [0; app::WRITE_BYTES];
                 let text = &mut text[..second.min(app::WRITE_BYTES as u64) as usize];
@@ -695,7 +711,8 @@ impl Runtime<'_, '_> {
             pager.fault(files, space, address)
         });
         // Se lee del disco: no cuenta como bucle.
-        if done == Some(true) {
+        // La memoria a ceros no: sería un bucle sin fin.
+        if done == Some(true) && address < HEAP_BASE {
             self.scheduler.refill(pid);
         }
         done == Some(true)
