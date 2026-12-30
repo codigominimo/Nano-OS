@@ -46,6 +46,8 @@ pub enum Kind {
     AnchorReset = 14,
     /// Una aplicación quiso pasar de su cuota; `value` son bytes o segundos.
     Quota = 15,
+    /// Un origen que se deja de atender un tiempo; `value` es su dirección.
+    SourceBlocked = 16,
 }
 
 impl Kind {
@@ -66,6 +68,7 @@ impl Kind {
             Kind::LogCut,
             Kind::AnchorReset,
             Kind::Quota,
+            Kind::SourceBlocked,
         ]
         .into_iter()
         .find(|&kind| kind as u64 == code)
@@ -88,6 +91,7 @@ impl Kind {
             Kind::LogCut => "log-cut",
             Kind::AnchorReset => "anchor-reset",
             Kind::Quota => "quota",
+            Kind::SourceBlocked => "source-blocked",
         }
     }
 }
@@ -186,11 +190,16 @@ impl<const N: usize> Log<N> {
 
     /// El primer aviso desde la entrada `from` y por dónde seguir.
     pub fn next_alert(&self, from: u64) -> Option<(Event, u64)> {
+        self.next(from, Kind::alert)
+    }
+
+    /// Como [`Self::next_alert`], con las que `wanted` elija.
+    pub fn next(&self, from: u64, wanted: impl Fn(Kind) -> bool) -> Option<(Event, u64)> {
         let from = from.max(self.lost());
         self.events()
             .zip(self.lost() + 1..)
             .skip((from - self.lost()) as usize)
-            .find(|(event, _)| event.kind.alert())
+            .find(|(event, _)| wanted(event.kind))
     }
 
     /// Entradas que ya no están.

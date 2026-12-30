@@ -2,7 +2,7 @@
 
 [Castellano](SECURITY.es.md)
 
-**Status: phases 0 to 4 are done on x86-64; the rest is a proposal.** A protection counts as "done" only when a repeatable test proves it.
+**Status: phases 0 to 5 are done on x86-64; the rest is a proposal.** A protection counts as "done" only when a repeatable test proves it.
 
 The analysis comes from reading the x86-64 and `nano-kernel` code. ARM64 and RISC-V were not reviewed in depth, and no gap was exploited to confirm it.
 
@@ -140,7 +140,7 @@ x86-64 first; ARM64 and RISC-V must keep compiling and stay pending. Logic goes 
 | 2 ✅ x86-64 | firewall, bruteforce, dos | undeclared port: no answer; delay after 5 failures; another client is served despite a slow one (host); legitimate traffic passes (QEMU) |
 | 3 ✅ x86-64 | integrity: application signing and log on disk | unsigned package rejected (QEMU); an edited line or a deleted log detected (QEMU) |
 | 4 ✅ x86-64 | monitor, quotas and Server profile | installing `server` brings the essentials and removing it takes them away; a process with a quota does not exceed it |
-| 5 | ids and ips | a simulated scan and brute force raise an alert and an expiring block; normal traffic causes no block |
+| 5 ✅ x86-64 | ids and ips | a simulated scan and brute force raise an alert and an expiring block; normal traffic causes no block |
 | 6 | vault and web | first need encryption with a protected key, several TCP connections and a real web server |
 
 Phase 3 changes how applications are installed and needs a decision on who signs. SMEP and SMAP can go into phase 0 or 1.
@@ -154,6 +154,8 @@ Phase 2: a slow connection is dropped after one second if another waits (5 s onc
 Phase 3: applications are signed with the key that already signs drivers and catalog (`cargo xtask app sign`). The signature covers the manifest, which holds each file's hash, and is checked at install and at run; loose binaries in `/bin` need it too. The log is `/0/nano/security.log` (first volume), written before each command and every minute, and `ausearch -v` checks it. Each 64 KiB piece read again while the application runs must match the one seen at start (tested on the host). Cutting or rewriting the log is noticed through an anchor in a UEFI variable (line count and last hash), updated every time the disk is written (before each command and, without commands, every minute); `ausearch -r` accepts the current log. In a live session the log stays in memory only: nothing is written to the disks or the firmware. It does not protect against whoever controls the kernel or firmware: no software can from the same machine. What narrows it, not done, is Secure Boot with own keys (stops the kernel being replaced), a TPM (records what booted) and sending the log to another machine (what was sent cannot be erased). To call the firmware, its runtime code is left writable and executable, and this is untested on real hardware.
 
 Phase 4: quotas limit applications only and none exists by default. An administrator writes them in `/0/etc/security` (first volume): `quota.<id>.memory = <KiB>` and `quota.<id>.cpu = <seconds>`, `*` for all; they are read when the application starts. Memory counts its frames (page tables may exceed it by a few) and CPU the seconds run in user mode. The monitor is the `secmon` service, part of the `server` profile: it writes to the system log service and application denials, password and network blocks, bad signatures, changes and cuts, and quotas. It keeps no state of its own and responds to nothing (phase 5). ARM64 and RISC-V have no quotas or alerts.
+
+Phase 5: the `ids` macro-module installs `secids` and `secmon`. `secids` gets from the kernel the attempts on closed ports (`SEC_PROBE`) and, when one source tries 8 different ones within 10 s, asks to ignore it for 60 s (`SEC_BLOCK`, 10 min at most). The gateway and this machine are never blocked; without `secids` the firewall works as before. Detection and response live in one service. Brute force needs no new response: there is no network login, and the console one is already slowed and reported (phase 2); the local console is never blocked. Slow scans or ones spread over several sources are not detected, and a forged source can get another host of the network blocked for a minute. No ARM64 or RISC-V.
 
 **Tests:** each phase has host tests (policy, filter, counters, chain, with malformed input) and QEMU cases that attempt the attack and also check that legitimate use still works.
 

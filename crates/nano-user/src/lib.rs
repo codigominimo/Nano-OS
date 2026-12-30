@@ -107,6 +107,24 @@ pub fn security_event(buffer: &mut [u8]) -> Option<usize> {
     (result <= length).then_some(result as usize)
 }
 
+/// Espera el siguiente intento contra un puerto cerrado: origen, puerto y
+/// segundo. `None` si este sistema no los da.
+pub fn security_probe() -> Option<(u32, u16, u64)> {
+    let mut probe = [0_u8; 16];
+    // SAFETY: el kernel escribe como mucho los 16 bytes del búfer.
+    let result = unsafe { syscall(call::SEC_PROBE, probe.as_mut_ptr() as u64, 16, 0) };
+    let source = u32::from_le_bytes(*probe.first_chunk()?);
+    let port = u16::from_le_bytes(*probe[4..].first_chunk()?);
+    let at = u64::from_le_bytes(*probe[8..].first_chunk()?);
+    (result == 16).then_some((source, port, at))
+}
+
+/// Pide que no se atienda a `source` durante `seconds`.
+pub fn block_source(source: u32, seconds: u64) -> bool {
+    // SAFETY: solo pasa números.
+    unsafe { syscall(call::SEC_BLOCK, u64::from(source), seconds, 0) == 0 }
+}
+
 /// Espera una petición de red. `Err` si no hay red.
 pub fn net_receive(buffer: &mut [u8]) -> Result<usize, u64> {
     let (pointer, length) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);

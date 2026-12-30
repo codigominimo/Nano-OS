@@ -7,6 +7,8 @@
 //! demás registros se conservan.
 #![no_std]
 
+pub mod ids;
+
 /// Los textos que ve el usuario salen en inglés; `NANO_LANG=es` compila en
 /// castellano. Los diagnósticos van siempre en inglés.
 pub const SPANISH: bool =
@@ -186,6 +188,11 @@ pub mod call {
     /// El siguiente aviso de seguridad, como texto (búfer, tamaño); espera si
     /// no hay. Solo el monitor.
     pub const SEC_EVENT: u64 = 26;
+    /// El siguiente intento contra un puerto cerrado (búfer de 16 bytes: origen,
+    /// puerto y segundo); espera si no hay. Solo el detector.
+    pub const SEC_PROBE: u64 = 27;
+    /// Deja de atender a un origen (dirección, segundos). Solo el detector.
+    pub const SEC_BLOCK: u64 = 28;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.

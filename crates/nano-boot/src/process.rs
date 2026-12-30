@@ -180,11 +180,18 @@ struct Runtime {
     /// El monitor y por dónde va en el registro.
     watcher: Option<usize>,
     watched: u64,
+    /// El detector y por dónde va.
+    detector: Option<usize>,
+    detected: u64,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
 
 /// Anota un evento de seguridad causado por un proceso.
+fn is_probe(kind: Kind) -> bool {
+    kind == Kind::PortBlocked
+}
+
 fn record(kind: Kind, pid: usize, value: u64) {
     audit::LOG.emit(timer::ticks() / timer::HZ, kind, pid as u32, value);
 }
@@ -258,6 +265,8 @@ pub unsafe fn run(
             cpu_used: 0,
             watcher: None,
             watched: 0,
+            detector: None,
+            detected: 0,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -503,6 +512,11 @@ impl Runtime {
         }
         if let Some(pid) = self.watcher
             && audit::LOG.next_alert(self.watched).is_some()
+        {
+            self.scheduler.wake(pid);
+        }
+        if let Some(pid) = self.detector
+            && audit::LOG.next(self.detected, is_probe).is_some()
         {
             self.scheduler.wake(pid);
         }
@@ -1308,6 +1322,35 @@ pub fn syscall(frame: &mut Frame) {
                 frame.rip -= 2;
                 runtime.save(frame);
                 return runtime.resume(frame);
+            }
+        }
+        call::SEC_PROBE => {
+            if let Some((event, next)) = audit::LOG.next(runtime.detected, is_probe) {
+                let mut probe = [0; 16];
+                probe[..4].copy_from_slice(&(event.value as u32).to_le_bytes());
+                probe[4..6].copy_from_slice(&((event.value >> 32) as u16).to_le_bytes());
+                probe[8..].copy_from_slice(&event.at.to_le_bytes());
+                if second >= 16 && user_copy(root, first, &mut probe, true) {
+                    runtime.detected = next;
+                    runtime.scheduler.refill(pid);
+                    16
+                } else {
+                    error::BAD_ADDRESS
+                }
+            } else {
+                runtime.detector = Some(pid);
+                runtime.scheduler.block(pid);
+                frame.rip -= 2;
+                runtime.save(frame);
+                return runtime.resume(frame);
+            }
+        }
+        call::SEC_BLOCK => {
+            let ip = (first as u32).to_be_bytes();
+            match runtime.net.as_mut().map(|net| net.block(ip, second)) {
+                Some(true) => 0,
+                Some(false) => error::DENIED,
+                None => error::NO_NETWORK,
             }
         }
         call::NET_RECEIVE => {
