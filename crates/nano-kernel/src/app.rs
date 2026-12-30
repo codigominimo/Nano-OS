@@ -25,6 +25,7 @@ pub struct Launch {
     pub reads_files: bool,
     /// Declaró `files.write`.
     pub writes_files: bool,
+    pub display: bool,
 }
 
 /// Lo que hace falta para lanzar `line`: nombre, argumentos y ejecutable ya
@@ -48,6 +49,7 @@ pub fn fetch(files: &mut Files, line: &[u8], machine: u16, out: &mut dyn Write) 
             program,
             reads_files: false,
             writes_files: false,
+            display: false,
         }),
         Err(reason) => {
             let _ = writeln!(out, "{name}: {reason}");
@@ -86,6 +88,7 @@ fn installed(files: &mut Files, rest: &[u8], out: &mut dyn Write) -> Option<Laun
             args: args.to_vec(),
             reads_files: asks(apkg::FILES_READ),
             writes_files: asks(apkg::FILES_WRITE),
+            display: asks(apkg::DISPLAY),
             program,
         }),
         Err(reason) => {
@@ -101,6 +104,7 @@ pub fn buffers(number: u64, [first, second, third]: [u64; 3]) -> [(u64, u64); 2]
     let length = second & u64::from(u32::MAX);
     let other = match number {
         call::STAT => (third, 16),
+        call::DISPLAY_OPEN => (first, 16),
         call::LIST => (third, LIST_BYTES as u64),
         call::READ_FILE..=call::MKDIR => (third, 24),
         _ => (0, 0),
@@ -138,6 +142,11 @@ pub fn allowed(number: u64) -> bool {
             | call::REMOVE
             | call::MKDIR
             | call::MEMORY
+            | call::CLOCK
+            | call::SLEEP
+            | call::DISPLAY_OPEN
+            | call::INPUT_WAIT
+            | call::INPUT_POLL
     )
 }
 
@@ -298,6 +307,7 @@ pub struct Job {
     pub status: Option<Exit>,
     pub reads_files: bool,
     pub writes_files: bool,
+    pub display: bool,
     /// El archivo del que se está cargando: no lo puede cambiar.
     pub program: String,
     pub input: Input,
@@ -544,6 +554,7 @@ pub(crate) mod tests {
             status: None,
             reads_files: true,
             writes_files: false,
+            display: false,
             program: String::new(),
             input: Input::default(),
         };
@@ -606,7 +617,7 @@ pub(crate) mod tests {
     #[test]
     fn applications_get_few_calls_and_report_their_end() {
         assert!(allowed(call::WRITE) && allowed(call::EXIT));
-        assert!(!allowed(call::DISPLAY_OPEN) && !allowed(call::COMMAND));
+        assert!(!allowed(call::NET_RECEIVE) && !allowed(call::COMMAND));
         let mut job = Job {
             pid: 1,
             name: "hello".into(),
@@ -616,6 +627,7 @@ pub(crate) mod tests {
             status: Some(Exit::Code(3)),
             reads_files: false,
             writes_files: false,
+            display: false,
             program: String::new(),
             input: Input::default(),
         };

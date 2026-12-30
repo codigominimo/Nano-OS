@@ -10,6 +10,7 @@ members = [
     "sdk/examples/explorer",
     "sdk/examples/notes",
     "sdk/examples/deep",
+    "sdk/examples/square",
     "crates/nano-kernel",
     "crates/nano-boot",
     "crates/nano-user",

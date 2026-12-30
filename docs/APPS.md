@@ -72,10 +72,10 @@ The contract lives in `nano-abi`: call numbers and registers, no Rust types.
 
 An application may only call `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` and,
 since ABI 2, `READ_LINE`, `STAT` and `LIST`; since ABI 3, `READ_FILE`,
-`WRITE_FILE`, `APPEND_FILE`, `REMOVE` and `MKDIR`; since ABI 4, `MEMORY`. `STAT`, `LIST` and `READ_FILE` need `files.read`, and the other
+`WRITE_FILE`, `APPEND_FILE`, `REMOVE` and `MKDIR`; since ABI 4, `MEMORY`; since ABI 5, `CLOCK`, `SLEEP`, `DISPLAY_OPEN`, `INPUT_WAIT` and `INPUT_POLL`, the last three with the `display` permission and only on x86-64 for now. `STAT`, `LIST` and `READ_FILE` need `files.read`, and the other
 four need `files.write`. Anything else returns `DENIED`. Errors are the highest `u64` values.
 
-Each executable records `APP_ABI` (today 3). The system accepts
+Each executable records `APP_ABI` (today 5). The system accepts
 `APP_ABI_MIN` to `APP_ABI`: adding calls raises the latter; an incompatible
 change raises both. A version outside the range is rejected before loading.
 
@@ -84,7 +84,7 @@ change raises both. A version outside the range is rejected before loading.
 Each application runs in user mode in its own address space: a fault or an
 endless loop ends the application, not the system.
 
-There are two permissions, `files.read` and `files.write`, declared in the manifest and accepted at installation.
+There are three permissions, `files.read`, `files.write` and `display`, declared in the manifest and accepted at installation.
 No application writes to `EFI`, `/N/etc` or `/N/nano`, even if its user can. Missing:
 application signatures (anything on the disk runs), disk limits and ASLR. Applications run as the logged-in user, so `STAT` and `LIST` obey [file permissions](CONSOLE.md#permissions).
 
@@ -98,6 +98,6 @@ application signatures (anything on the disk runs), disk limits and ASLR. Applic
 
 ## Next phases
 
-1. Memory (`alloc`), processes and IPC.
+1. Processes and IPC (dynamic memory is done).
 2. Signed `.nano` packages.
-3. Windows, graphics, audio and network.
+3. Windows, audio and network (the whole screen, keyboard and mouse are done on x86-64).

@@ -1,0 +1,12 @@
+manifest = 1
+id = "nano.square"
+name = "Nano Square"
+description = "Moves a square with the arrow keys"
+author = "Nano OS"
+version = "1.0.0"
+type = "game"
+min_nanoos = "0.2.0"
+abi = 5
+arch = ["x86_64", "arm64", "riscv64"]
+modules = ["console", "display"]
+permissions = ["display"]

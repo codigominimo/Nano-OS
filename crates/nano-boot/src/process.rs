@@ -19,12 +19,13 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use nano_abi::OUTPUT_BYTES;
+use nano_abi::input::{self, pack};
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{HEAP_BASE, STACK_ROOM};
-use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
+use nano_abi::{USER_BASE, USER_END, call, error};
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
-use nano_kernel::input::{Decoder, Queue, key};
+use nano_kernel::input::{Decoder, Queue};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
 use nano_kernel::net::{PORT, Service};
 use nano_kernel::pager::{Program, Space};
@@ -162,6 +163,8 @@ struct Runtime {
     slot: Option<usize>,
     /// Memoria que las pilas no pueden tocar.
     spare: u64,
+    /// El tic en que la aplicación deja de dormir.
+    sleep: Option<u64>,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -220,6 +223,7 @@ pub unsafe fn run(
             job: None,
             slot: None,
             spare: free_before / 16,
+            sleep: None,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -443,7 +447,8 @@ fn user_copy(root: u64, address: u64, buffer: &mut [u8], write: bool) -> bool {
 impl Runtime {
     /// ¿Hay alguien bloqueado esperando la red o la entrada?
     fn waiting(&self) -> bool {
-        [self.listener, self.viewer]
+        let sleeping = self.sleep.and(self.job.as_ref().map(|job| job.pid));
+        [self.listener, self.viewer, sleeping]
             .into_iter()
             .flatten()
             .any(|pid| self.scheduler.state(pid) == Some(State::Blocked))
@@ -459,6 +464,11 @@ impl Runtime {
                 self.scheduler.wake(pid);
             }
         }
+        if self.sleep.is_some_and(|until| timer::ticks() >= until)
+            && let Some(job) = &self.job
+        {
+            self.scheduler.wake(job.pid);
+        }
         // Un programa terminado ya no recibe la entrada: es de la consola.
         let alive = |&pid: &usize| self.scheduler.state(pid) != Some(State::Finished);
         if let Some(pid) = self.viewer.filter(alive) {
@@ -469,6 +479,20 @@ impl Runtime {
             crate::usb_old::poll(|event| self.events.push(event));
             virtio_input::poll(|event| self.events.push(event));
             virtio_gpu::present(false);
+            if self.foreground(pid) {
+                // Una aplicación también se maneja por el puerto serie.
+                while let Some(byte) = crate::serial::read() {
+                    let byte = if byte == b'\r' { b'\n' } else { byte };
+                    self.events.push(input::Event::Key(byte));
+                }
+                if self.events.take_interrupt() {
+                    let _ = writeln!(Serial, "^C");
+                    self.scheduler.finish(pid);
+                    self.ended(pid, Exit::Killed);
+                    self.killed += 1;
+                    return;
+                }
+            }
             if !self.events.is_empty() {
                 self.scheduler.wake(pid);
             }
@@ -629,6 +653,17 @@ impl Runtime {
             frames,
             &core::mem::take(&mut self.processes[job.pid - 1].frames),
         );
+        self.sleep = None;
+        // Su hueco se reutiliza: la pantalla vuelve a la consola.
+        if self.viewer == Some(job.pid) {
+            self.viewer = None;
+            self.events = Queue::default();
+            self.decoder = Decoder::default();
+            if let Some(screen) = self.display {
+                // SAFETY: el kernel la mapeó al arrancar.
+                unsafe { console::mirror(screen) };
+            }
+        }
         Some(job)
     }
 
@@ -683,6 +718,7 @@ impl Runtime {
             status: None,
             reads_files: launch.reads_files,
             writes_files: launch.writes_files,
+            display: launch.display,
             program: source,
             input: Input::default(),
         });
@@ -937,6 +973,18 @@ pub fn syscall(frame: &mut Frame) {
     if application && !app::allowed(frame.rax) {
         frame.rax = error::DENIED;
         return;
+    }
+    // La pantalla es de quien la declaró y se lanzó desde la consola.
+    if application && frame.rax == call::DISPLAY_OPEN {
+        let job = runtime.job.as_ref();
+        if !job.is_some_and(|job| job.display) {
+            frame.rax = error::DENIED;
+            return;
+        }
+        if job.is_some_and(|job| job.caller.is_some()) {
+            frame.rax = error::NO_DISPLAY;
+            return;
+        }
     }
     if application {
         runtime.prepare(pid, root, frame.rax, [first, second, third]);
@@ -1198,14 +1246,34 @@ pub fn syscall(frame: &mut Frame) {
                 error::NO_DISPLAY
             }
         }
-        call::INPUT_WAIT => {
+        call::CLOCK => timer::ticks() * 10,
+        call::SLEEP if application => {
+            let now = timer::ticks();
+            let until = *runtime.sleep.get_or_insert(now + first.div_ceil(10));
+            if now >= until {
+                runtime.sleep = None;
+                0
+            } else {
+                runtime.scheduler.block(pid);
+                frame.rip -= 2;
+                runtime.save(frame);
+                return runtime.resume(frame);
+            }
+        }
+        number @ (call::INPUT_WAIT | call::INPUT_POLL) => {
             if runtime.viewer != Some(pid) {
                 error::NO_DISPLAY
             } else {
                 runtime.poll();
+                // Ctrl+C la acaba de parar.
+                if runtime.scheduler.state(pid) == Some(State::Finished) {
+                    return runtime.resume(frame);
+                }
                 if let Some(event) = runtime.events.pop() {
                     runtime.scheduler.refill(pid);
                     pack(event)
+                } else if number == call::INPUT_POLL {
+                    0
                 } else {
                     runtime.scheduler.block(pid);
                     frame.rip -= 2;

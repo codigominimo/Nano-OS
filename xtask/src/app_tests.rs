@@ -191,6 +191,7 @@ pub fn run(
             ("note.txt", b"hello"),
             ("notes.nano", &apps::package("notes", None)?.1),
             ("deep.nano", &apps::package("deep", None)?.1),
+            ("square.nano", &apps::package("square", None)?.1),
         ],
     )?;
     let talk = |typed: &[(&str, &str)], wanted: &[&str]| check(name, &boot, &disk, typed, wanted);
@@ -268,6 +269,37 @@ pub fn run(
         &["still running", "^C", "nano.deep: killed"],
     )?;
     println!("ok {name}::app-runs-until-ctrl-c");
+    // Las aplicaciones solo tienen pantalla en x86-64, de momento.
+    if name == "x86_64" {
+        check(
+            name,
+            &boot,
+            &disk,
+            &[
+                (PROMPT, "nano install /0/square.nano"),
+                ("[y/N] ", "y"),
+                (PROMPT, "nano run nano.square"),
+                ("idle=true", "d"),
+                ("square ", "s"),
+                ("square ", "q"),
+                (PROMPT, "nano run nano.square"),
+                ("idle=true", "\x03"),
+                (PROMPT, "echo back"),
+                (PROMPT, "exit"),
+            ],
+            &[
+                "use the whole screen",
+                "slept=true idle=true",
+                "square ",
+                "square ",
+                "nano.square: exit code 0",
+                "^C",
+                "nano.square: killed",
+                "back",
+            ],
+        )?;
+        println!("ok {name}::app-draws-and-reads-keys");
+    }
     session(
         &[
             "nano install /0/bad.nano",

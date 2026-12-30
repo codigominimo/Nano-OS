@@ -79,12 +79,12 @@ author = ""
 version = "0.1.0"
 type = "console"             # console | desktop | service | game
 min_nanoos = "0.2.0"
-abi = 4
+abi = 5
 arch = ["x86_64", "arm64", "riscv64"]
 modules = ["console"]        # console | files
 runtimes = ["native"]
 resources = ["assets"]       # archivos o carpetas del proyecto
-permissions = []             # "files.read", "files.write"
+permissions = []             # "files.read", "files.write", "display"
 ```
 
 No hay dependencias entre aplicaciones: `modules` y `runtimes` son las
@@ -112,6 +112,9 @@ fn main() -> u64 {
 | `fs` | `metadata`, `read_dir`, `read`, `write`, `append`, `remove`, `create_dir` | Rutas absolutas; `/0`, `/1`… son los volúmenes. `files.read` y `files.write` |
 | `process` | `args`, `exit`, `yield_now` | |
 | `memory` | `resize`, `alloc` | `try_reserve` devuelve error si la máquina no tiene tanta memoria |
+| `display` | `open`, `fill`, `clear` | La pantalla entera; permiso `display`; de momento solo en x86-64 |
+| `input` | `poll`, `wait` | Pulsaciones y ratón, mientras se tiene la pantalla; no avisa al soltar una tecla |
+| `time` | `millis`, `sleep` | A saltos de 10 ms |
 
 `files.read` permite listar, consultar y leer en **todos** los volúmenes, y
 `files.write`, escribir: siempre con los permisos del usuario, y nunca en `EFI`,
@@ -126,8 +129,8 @@ borra un archivo o una carpeta vacía y `create_dir` crea una carpeta.
 ### Pendiente
 
 Sin módulo en el SDK hasta que exista en el sistema: los recursos del paquete, procesos
- hijos, IPC, segundo plano, gráficos, ventanas, eventos de
-teclado y ratón, audio, red, reloj y azar.
+ hijos, IPC, segundo plano, ventanas,
+audio, red, reloj y azar.
 
 ## Compilar para cada arquitectura
 

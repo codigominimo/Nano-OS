@@ -37,6 +37,7 @@ Run-time loadable modules are decided after phase 5, with cost data.
 | Programs loaded page by page; they need not fit in memory | done; eviction verified on host, loading in QEMU |
 | Dynamic memory for applications (ABI 4) | done; verified on host and QEMU on all three |
 | No CPU time limit for console applications; `Ctrl+C` stops them | done; verified on host and QEMU on all three |
+| Screen, keyboard, mouse and clock for applications (ABI 5) | done on x86-64; pending on ARM64 and RISC-V |
 
 Pending, with no order decided: login in the desktop terminal, signed remote catalog, more testing on real hardware.
 

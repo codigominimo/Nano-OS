@@ -3,11 +3,14 @@
 //! - [`console`]: escribir en la terminal y leer líneas.
 //! - [`memory`]: pedir memoria; con él, `extern crate alloc` da `Vec`,
 //!   `String` y `Box`.
+//! - [`display`]: la pantalla entera (`display`).
+//! - [`input`]: teclado y ratón.
+//! - [`time`]: reloj y esperas.
 //! - [`fs`]: listar, leer y escribir archivos (`files.read`, `files.write`).
 //! - [`process`]: argumentos, código de salida y ceder el procesador.
 //!
 //! Lo que aún no existe para una aplicación (procesos hijos,
-//! IPC, gráficos, ventanas, audio, red) no tiene módulo: ver `docs/SDK.es.md`.
+//! IPC, ventanas, audio, red) no tiene módulo: ver `docs/SDK.es.md`.
 //!
 //! ```ignore
 //! #![no_std]
@@ -23,9 +26,12 @@
 mod sys;
 
 pub mod console;
+pub mod display;
 pub mod fs;
+pub mod input;
 pub mod memory;
 pub mod process;
+pub mod time;
 
 pub use console::{Console, write};
 pub use nano_abi::{APP_ABI, ARGS_BYTES};
@@ -92,6 +98,8 @@ pub enum Error {
     NotEmpty,
     /// El sistema de archivos del volumen no sabe hacerlo.
     Unsupported,
+    /// No hay pantalla, o la tiene otro programa.
+    NoDisplay,
     Other(u64),
 }
 
@@ -108,6 +116,7 @@ impl Error {
             error::EXISTS => Error::Exists,
             error::NOT_EMPTY => Error::NotEmpty,
             error::UNSUPPORTED => Error::Unsupported,
+            error::NO_DISPLAY => Error::NoDisplay,
             other => Error::Other(other),
         }
     }
@@ -126,6 +135,7 @@ impl core::fmt::Display for Error {
             Error::Exists => "file exists",
             Error::NotEmpty => "directory not empty",
             Error::Unsupported => "not supported on this volume",
+            Error::NoDisplay => "no display",
             Error::Other(_) => "unknown error",
         })
     }

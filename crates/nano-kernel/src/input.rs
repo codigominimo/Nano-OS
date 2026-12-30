@@ -85,14 +85,14 @@ fn typed(layout: Layout, key: u8, shift: bool, caps: bool, altgr: bool) -> u8 {
 /// Los controles que dan las teclas de edición, como en la consola de Linux.
 pub mod key {
     pub const HOME: u8 = 1;
-    pub const LEFT: u8 = 2;
+    pub const LEFT: u8 = nano_abi::input::key::LEFT;
     pub const INTERRUPT: u8 = 3;
     pub const DELETE: u8 = 4;
     pub const END: u8 = 5;
-    pub const RIGHT: u8 = 6;
+    pub const RIGHT: u8 = nano_abi::input::key::RIGHT;
     pub const REDRAW: u8 = 12;
-    pub const DOWN: u8 = 14;
-    pub const UP: u8 = 16;
+    pub const DOWN: u8 = nano_abi::input::key::DOWN;
+    pub const UP: u8 = nano_abi::input::key::UP;
     pub const ERASE: u8 = 21;
 }
 
@@ -336,6 +336,14 @@ impl Queue {
 
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
+    }
+
+    /// Quita las pulsaciones de Ctrl+C y dice si había alguna.
+    pub fn take_interrupt(&mut self) -> bool {
+        let before = self.events.len();
+        self.events
+            .retain(|&(event, _)| event != Event::Key(key::INTERRUPT));
+        self.events.len() < before
     }
 }
 #[cfg(test)]

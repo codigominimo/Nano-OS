@@ -72,11 +72,11 @@ El contrato está en `nano-abi`: números de llamada y registros, sin tipos de R
 
 Una aplicación solo puede llamar a `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` y,
 desde la ABI 2, `READ_LINE`, `STAT` y `LIST`; desde la ABI 3, `READ_FILE`,
-`WRITE_FILE`, `APPEND_FILE`, `REMOVE` y `MKDIR`; desde la ABI 4, `MEMORY`. `STAT`, `LIST` y `READ_FILE` piden `files.read`, y las otras
+`WRITE_FILE`, `APPEND_FILE`, `REMOVE` y `MKDIR`; desde la ABI 4, `MEMORY`; desde la ABI 5, `CLOCK`, `SLEEP`, `DISPLAY_OPEN`, `INPUT_WAIT` e `INPUT_POLL`, las tres últimas con el permiso `display` y de momento solo en x86-64. `STAT`, `LIST` y `READ_FILE` piden `files.read`, y las otras
 cuatro, `files.write`. El resto devuelve `DENIED`. Los errores son los valores más altos
 de `u64`.
 
-Cada ejecutable anota `APP_ABI` (hoy 3). El sistema acepta de `APP_ABI_MIN` a
+Cada ejecutable anota `APP_ABI` (hoy 5). El sistema acepta de `APP_ABI_MIN` a
 `APP_ABI`: añadir llamadas sube la segunda; un cambio incompatible, también la
 primera. Una versión fuera del rango se rechaza antes de cargar.
 
@@ -85,7 +85,7 @@ primera. Una versión fuera del rango se rechaza antes de cargar.
 Cada aplicación corre en modo usuario con su propio espacio de direcciones: un
 fallo o un bucle sin fin la terminan a ella, no al sistema.
 
-Hay dos permisos, `files.read` y `files.write`, que se declaran en el manifiesto y se aceptan al instalar.
+Hay tres permisos, `files.read`, `files.write` y `display`, que se declaran en el manifiesto y se aceptan al instalar.
 Además, ninguna aplicación escribe en `EFI`, `/N/etc` ni `/N/nano`, aunque su usuario pueda. Falta: firma de
 las aplicaciones (se ejecuta cualquiera que esté en el disco), límites
 de disco y ASLR. Las aplicaciones se ejecutan como el usuario que está dentro, así
@@ -101,6 +101,6 @@ que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 
 ## Siguientes fases
 
-1. Memoria (`alloc`), procesos e IPC.
+1. Procesos e IPC (la memoria dinámica ya está).
 2. Firma de los paquetes `.nano`.
-3. Ventanas, gráficos, audio y red.
+3. Ventanas, audio y red (la pantalla entera, el teclado y el ratón ya están en x86-64).
