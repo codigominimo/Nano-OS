@@ -22,6 +22,8 @@ cargo xtask app put target\x86_64-unknown-none\release\hello
 cargo xtask app run x86_64
 ```
 
+En x86-64, fírmalo antes: `cargo xtask app sign target\x86_64-unknown-none\release\hello`.
+
 En la terminal de Nano OS (ventana del escritorio, o la consola tras `Esc`):
 
 ```
@@ -86,8 +88,7 @@ Cada aplicación corre en modo usuario con su propio espacio de direcciones: un
 fallo o un bucle sin fin la terminan a ella, no al sistema.
 
 Hay tres permisos, `files.read`, `files.write` y `display`, que se declaran en el manifiesto y se aceptan al instalar.
-Además, ninguna aplicación escribe en `EFI`, `/N/etc` ni `/N/nano`, aunque su usuario pueda. Falta: firma de
-las aplicaciones (se ejecuta cualquiera que esté en el disco), límites
+Además, ninguna aplicación escribe en `EFI`, `/N/etc` ni `/N/nano`, aunque su usuario pueda. En x86-64 solo se instalan y ejecutan aplicaciones [firmadas](SECURITY.es.md); en ARM64 y RISC-V, cualquiera. Falta: límites
 de disco y ASLR. Las aplicaciones se ejecutan como el usuario que está dentro, así
 que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 
@@ -102,5 +103,5 @@ que `STAT` y `LIST` respetan los [permisos de archivos](CONSOLE.es.md#permisos).
 ## Siguientes fases
 
 1. Procesos e IPC (la memoria dinámica ya está).
-2. Firma de los paquetes `.nano`.
+2. Firma de los paquetes `.nano` (hecha en x86-64).
 3. Ventanas, audio y red (la pantalla entera, el teclado y el ratón ya están en x86-64).

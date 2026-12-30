@@ -2,6 +2,7 @@
 //! clave de desarrollo pública: sirve para probar, no para distribuir.
 
 use ed25519_dalek::{Signer, SigningKey};
+use nano_kernel::apkg;
 use nano_kernel::module::Version;
 use nano_kernel::package::{ARCH_X86_64, ARCH_X86_64_DRIVER, MAGIC};
 use std::{env, fs};
@@ -23,6 +24,12 @@ pub fn key() -> Result<SigningKey, String> {
 pub fn public_hex(key: &SigningKey) -> String {
     let bytes = key.verifying_key().to_bytes();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Un paquete `.nano` o un ejecutable suelto, con la firma del sistema.
+pub fn application(key: &SigningKey, data: Vec<u8>) -> Vec<u8> {
+    let signature = key.sign(&apkg::signed_message(&data)).to_bytes();
+    apkg::seal(data, &signature)
 }
 
 /// Un paquete en el formato de `nano_kernel::package`.

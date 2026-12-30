@@ -2,7 +2,7 @@
 //! QEMU con él.
 //! Sustituir una aplicación solo toca ese disco: ni kernel ni ISO.
 
-use crate::root;
+use crate::{root, sign};
 use nano_kernel::apkg;
 use nano_kernel::fat32;
 use nano_kernel::install::{Disk, DiskError};
@@ -84,7 +84,20 @@ fn default_disk() -> PathBuf {
 pub fn package(name: &str, version: Option<&str>) -> Result<(String, Vec<u8>), String> {
     let folder = root().join("sdk").join("examples").join(name);
     nano_cli::build(&folder, None)?;
-    nano_cli::package(&folder, None, version)
+    let (file, data) = nano_cli::package(&folder, None, version)?;
+    Ok((file, sign::application(&sign::key()?, data)))
+}
+
+/// Firma un `.nano` o un ejecutable en su sitio.
+fn sign_file(file: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    let data = fs::read(file).map_err(failed)?;
+    if apkg::seal_of(&data).is_some() {
+        return Err(format!("{}: ya está firmado", file.display()));
+    }
+    fs::write(file, sign::application(&sign::key()?, data)).map_err(failed)?;
+    println!("firmado {}", file.display());
+    Ok(())
 }
 
 fn pack(name: &str, version: Option<&str>) -> Result<(), String> {
@@ -255,15 +268,16 @@ fn run(arch: &str, disk: &Path) -> Result<(), String> {
         .ok_or_else(|| format!("{qemu} terminó con {status}"))
 }
 
-/// `cargo xtask app <pack <ejemplo> [versión] | put <archivo> [disco] |
+/// `cargo xtask app <sign <archivo> | pack <ejemplo> [versión] | put <archivo> [disco] |
 /// run <arquitectura> [disco]>`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let disk = args.get(2).map_or_else(default_disk, PathBuf::from);
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("pack"), Some(name)) => pack(name, args.get(2).map(String::as_str)),
         (Some("index"), None) => index(),
+        (Some("sign"), Some(file)) => sign_file(Path::new(file)),
         (Some("put"), Some(file)) => put(Path::new(file), &disk),
         (Some("run"), Some(arch)) => run(arch, &disk),
-        _ => Err("uso: cargo xtask app <pack ejemplo [versión]|index|put archivo [disco]|run arquitectura [disco]>".into()),
+        _ => Err("uso: cargo xtask app <pack ejemplo [versión]|sign archivo|index|put archivo [disco]|run arquitectura [disco]>".into()),
     }
 }

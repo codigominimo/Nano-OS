@@ -167,6 +167,8 @@ struct Runtime {
     spare: u64,
     /// El tic en que la aplicación deja de dormir.
     sleep: Option<u64>,
+    /// El tic desde el que toca guardar el registro de seguridad.
+    log_due: u64,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -225,12 +227,22 @@ pub unsafe fn run(
             terminal: console.then(Terminal::default),
             model,
             reader: None,
-            files: Files::new(disks),
+            files: {
+                let mut files = Files::new(disks);
+                files.trust(crate::packages::signed);
+                if crate::cpu::LIVE.load(core::sync::atomic::Ordering::Relaxed) {
+                    files.live();
+                } else if let Some(anchor) = crate::nvram::anchor() {
+                    files.anchor_in(Box::new(anchor));
+                }
+                files
+            },
             paging,
             job: None,
             slot: None,
             spare: free_before / 16,
             sleep: None,
+            log_due: 0,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -558,6 +570,12 @@ impl Runtime {
         if !self.console_open() {
             return;
         }
+        // Sin órdenes, el registro va a disco como mucho cada minuto: una
+        // avalancha de la red no gasta la memoria del firmware.
+        if timer::ticks() >= self.log_due {
+            self.log_due = timer::ticks() + 60 * timer::HZ;
+            audit::save(&mut self.files);
+        }
         let Some(mut terminal) = self.terminal.take() else {
             return;
         };
@@ -610,6 +628,8 @@ impl Runtime {
     }
 
     fn execute(&mut self, command: Command, out: &mut impl Write) {
+        // Antes de cada orden, y así antes de apagar: que no se pierda nada.
+        audit::save(&mut self.files);
         match command {
             Command::Memory => {
                 // SAFETY: solo se lee; las llamadas no corren a la vez.

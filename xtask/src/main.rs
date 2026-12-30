@@ -271,6 +271,7 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
     }
     if let Some(profile) = media.live {
         files.push((b"SESSION    ", b"1\n"));
+        files.push((b"LIVE       ", b"1\n"));
         files.push((b"PROFILES   ", profile.as_bytes()));
     }
     if let Some(repository) = &media.setup {

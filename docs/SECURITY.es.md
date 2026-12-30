@@ -2,7 +2,7 @@
 
 [English](SECURITY.md)
 
-**Estado: las fases 0, 1 y 2 están hechas en x86-64; el resto es propuesta.** Una protección solo pasa a "hecha" cuando tiene una prueba que se puede repetir.
+**Estado: las fases 0 a 3 están hechas en x86-64; el resto es propuesta.** Una protección solo pasa a "hecha" cuando tiene una prueba que se puede repetir.
 
 El análisis se hizo leyendo el código de x86-64 y `nano-kernel`. ARM64 y RISC-V no se han revisado a fondo, y las carencias no se han intentado explotar.
 
@@ -138,7 +138,7 @@ Primero x86-64; ARM64 y RISC-V deben seguir compilando y quedan pendientes. La l
 | 0 ✅ x86-64 | Capacidades para servicios; secuencia TCP aleatoria | en QEMU, un servicio sin permiso recibe `Denied` y la red sigue respondiendo; en el host, las secuencias no siguen un patrón |
 | 1 ✅ x86-64 | security-core y audit; orden `ausearch` | cada denegación y contraseña fallida deja un evento; una avalancha no agota memoria |
 | 2 ✅ x86-64 | firewall, bruteforce, dos | puerto sin declarar: sin respuesta; tras 5 fallos hay espera; con un cliente lento otro es atendido (en el host); el tráfico legítimo pasa (QEMU) |
-| 3 | integrity: firma de aplicaciones y registro en disco | paquete o ejecutable alterado, rechazado; una línea del registro cambiada o borrada, detectada |
+| 3 ✅ x86-64 | integrity: firma de aplicaciones y registro en disco | paquete sin firma rechazado (QEMU); línea cambiada o registro borrado (QEMU), detectado |
 | 4 | monitor, cuotas y perfil Server | instalar `server` trae lo esencial y quitarlo lo retira; un proceso con cuota no la supera |
 | 5 | ids e ips | un escaneo y una fuerza bruta simulados generan alerta y bloqueo que caduca; tráfico normal, ningún bloqueo |
 | 6 | vault y web | requieren antes cifrado con clave protegida, varias conexiones TCP y un servidor web real |
@@ -150,6 +150,8 @@ Pendiente de la fase 0: ARM64 y RISC-V no comprueban las capacidades. Sin RDRAND
 Fase 1: 256 eventos en memoria, que se pierden al apagar; lo repetido seguido se cuenta una vez. Solo un administrador los ve. En ARM64 y RISC-V solo se anotan las contraseñas y los permisos de archivos. La política configurable no está hecha.
 
 Fase 2: la conexión lenta se corta al segundo si otra espera (a los 5 s si ya mandó su petición); 32 conexiones por origen cada 10 s; la espera de contraseñas es común a todas las cuentas, de 2 s a 5 min, y se olvida al reiniciar. Falta el control de salida por proceso (las aplicaciones no tienen red), la política configurable y las cuotas de CPU y RAM (fase 4).
+
+Fase 3: las aplicaciones se firman con la clave que ya firma controladores y catálogo (`cargo xtask app sign`). La firma cubre el manifiesto, que lleva el resumen de cada archivo, y se comprueba al instalar y al ejecutar; los binarios sueltos de `/bin` también la necesitan. El registro está en `/0/nano/security.log` (primer volumen), se escribe antes de cada orden y cada minuto, y `ausearch -v` lo comprueba. Cada trozo de 64 KiB que se vuelve a leer mientras la aplicación corre debe coincidir con el del arranque (probado en el host). Que corten o rehagan el registro se nota por un ancla en una variable UEFI (líneas y último resumen), que se pone al día cada vez que se escribe en el disco (antes de cada orden y, sin órdenes, cada minuto); `ausearch -r` acepta el registro actual. En la sesión live el registro queda solo en memoria: no se escribe en los discos ni en el firmware. No protege de quien controle el kernel o el firmware: ningún software puede desde la misma máquina. Lo que lo acota, sin hacer, es Secure Boot con claves propias (impide cambiar el kernel), un TPM (deja constancia de lo arrancado) y enviar el registro a otra máquina (lo ya enviado no se puede borrar). Para llamar al firmware, su código de ejecución queda con escritura y ejecución a la vez, y no está probado en hardware real.
 
 **Pruebas:** cada fase tiene pruebas en el host (política, filtro, contadores, cadena, con entradas malformadas) y casos en QEMU que intentan el ataque y comprueban también que lo legítimo sigue funcionando.
 

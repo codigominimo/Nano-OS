@@ -5,10 +5,12 @@
 //! van aparte, en `/N/home/user/.local/share/<id>/`, y no se tocan al quitarla.
 
 use crate::apkg::{self, Bad, Version};
+use crate::audit::{self, Kind};
 use crate::files::{Failure, Files};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
+use sha2::{Digest, Sha256};
 
 pub struct Installed {
     pub id: String,
@@ -61,6 +63,8 @@ pub(crate) enum Problem {
     Foreign(String),
     NoVolume,
     NotInstalled,
+    /// Sin firma, o no es de la clave del sistema.
+    Unsigned,
 }
 
 impl From<Bad> for Problem {
@@ -79,6 +83,9 @@ impl core::fmt::Display for Problem {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             Problem::Package(bad) => write!(f, "{bad}"),
+            Problem::Unsigned => {
+                f.write_str(tr!("bad or missing signature", "firma ausente o no válida"))
+            }
             Problem::Disk(failure) => f.write_str(failure.explain()),
             Problem::Already(v) => write!(
                 f,
@@ -112,9 +119,47 @@ pub(crate) fn scan(
     wanted: Option<(&str, u16)>,
 ) -> Result<apkg::Scanned, Problem> {
     let (_, size) = files.stat(path)?;
-    apkg::scan(size, wanted, &mut |from, length| {
-        Ok(files.part(path, from, length)?)
-    })
+    let found: apkg::Scanned = apkg::scan(size, wanted, &mut |from, length| {
+        Ok::<_, Problem>(files.part(path, from, length)?)
+    })?;
+    if wanted.is_some()
+        && let Some(verify) = files.verify
+        && !found.seal.as_ref().is_some_and(|(m, s)| verify(m, s))
+    {
+        audit::record(Kind::Unsigned);
+        return Err(Problem::Unsigned);
+    }
+    Ok(found)
+}
+
+/// Cuántos bytes del principio están firmados y su resumen.
+pub(crate) type Signed = Option<(u64, [u8; 32])>;
+
+/// Lo firmado de un ejecutable suelto, `None` si no se exige firma. `Err` si
+/// la firma falta, no vale o no se puede leer.
+pub(crate) fn trusted(files: &mut Files, path: &str, size: u64) -> Result<Signed, Problem> {
+    let Some(verify) = files.verify else {
+        return Ok(None);
+    };
+    let body = size.saturating_sub(apkg::SEAL_BYTES as u64);
+    let tail = files.part(path, body, apkg::SEAL_BYTES)?;
+    let mut digest = Sha256::new();
+    let mut at = 0;
+    while at < body {
+        let part = files.part(path, at, (body - at).min(PIECE as u64) as usize)?;
+        if part.is_empty() {
+            break;
+        }
+        digest.update(&part);
+        at += part.len() as u64;
+    }
+    let digest: [u8; 32] = digest.finalize().into();
+    let message = apkg::binary_message(&digest);
+    if !apkg::seal_of(&tail).is_some_and(|signature| verify(&message, signature)) {
+        audit::record(Kind::Unsigned);
+        return Err(Problem::Unsigned);
+    }
+    Ok(Some((body, digest)))
 }
 
 /// Si `target` es el principio de `source`: una copia que se quedó a medias.

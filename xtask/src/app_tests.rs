@@ -150,6 +150,13 @@ pub fn console(
             ("ana@nano> ", "ausearch"),
             ("ana@nano> ", "su user"),
             (PROMPT, "ausearch"),
+            (PROMPT, "ausearch -v"),
+            (PROMPT, "rm /0/nano/security.log"),
+            (PROMPT, "ausearch -v"),
+            (PROMPT, "ausearch -r"),
+            (PROMPT, "ausearch -v"),
+            (PROMPT, "echo x >> /0/nano/security.log"),
+            (PROMPT, "ausearch -v"),
             (PROMPT, "exit"),
             ("ana@nano> ", "exit"),
         ],
@@ -162,6 +169,11 @@ pub fn console(
             "ausearch: permission denied",
             "type=login-failed",
             "type=file-denied",
+            "log intact, lines",
+            "does not match the firmware anchor",
+            "anchor updated",
+            "log intact, lines",
+            "log altered at line",
         ],
     )?;
     check(
@@ -188,9 +200,14 @@ pub fn run(
     boot: impl Fn(&Path, &[(&str, &str)]) -> Result<qemu::Run, String>,
 ) -> Result<(), String> {
     let disk: PathBuf = root().join(format!("build/apps-{name}.img"));
+    // Uno bien hecho, pero sin firmar.
+    let unsigned = root().join("sdk/examples/hello");
+    nano_cli::build(&unsigned, None)?;
+    let unsigned = nano_cli::package(&unsigned, None, None)?.1;
     apps::disk(
         &disk,
         &[
+            ("open.nano", &unsigned),
             ("v1.nano", &apps::package("calculator", Some("1.0.0"))?.1),
             ("v2.nano", &apps::package("calculator", Some("1.1.0"))?.1),
             ("bad.nano", b"not a package"),
@@ -205,6 +222,7 @@ pub fn run(
     let session = |orders: &[&str], wanted: &[&str]| talk(&prompted(orders), wanted);
     talk(
         &[
+            (PROMPT, "nano install /0/open.nano"),
             (PROMPT, "nano install /0/explorer.nano"),
             ("[y/N] ", ""),
             (PROMPT, "nano install /0/explorer.nano"),
@@ -218,6 +236,7 @@ pub fn run(
             (PROMPT, "exit"),
         ],
         &[
+            "bad or missing signature",
             "files.read: read your files",
             "nothing was installed",
             "nano.explorer 1.0.0: installed",

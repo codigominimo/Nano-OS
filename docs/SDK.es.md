@@ -201,5 +201,5 @@ nano run
 ## Aislamiento
 
 Cada aplicación es un proceso en modo usuario con su propio espacio de
-direcciones, y solo puede hacer las llamadas permitidas. Falta: firma de
-paquetes, límites de disco y ASLR. Ver [aplicaciones](APPS.es.md).
+direcciones, y solo puede hacer las llamadas permitidas. x86-64 exige firma (`cargo xtask app sign <archivo>`).
+Falta: límites de disco y ASLR. Ver [aplicaciones](APPS.es.md).
