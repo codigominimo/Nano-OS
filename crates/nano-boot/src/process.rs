@@ -1219,6 +1219,10 @@ pub fn syscall(frame: &mut Frame) {
                 if !user_copy(root, first, buffer, false) || !user_copy(root, first, buffer, true) {
                     error::BAD_ADDRESS
                 } else {
+                    // Pedir la red es declarar que se atiende el puerto.
+                    if let Some(net) = &mut runtime.net {
+                        net.listen();
+                    }
                     if runtime.listener.replace(pid).is_none() {
                         let _ = writeln!(Serial, "NANO net.listening port={PORT} pid={pid}");
                     }

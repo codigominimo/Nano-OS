@@ -25,6 +25,14 @@ pub enum Kind {
     SuFailed = 5,
     /// Los permisos de un archivo o carpeta no lo dejan.
     FileDenied = 6,
+    /// Intento de contraseña durante la espera; `value` son los segundos.
+    LoginBlocked = 7,
+    /// Conexión a un puerto que nadie ha declarado; `value` es el origen.
+    PortBlocked = 8,
+    /// Demasiadas conexiones desde un origen.
+    RateLimited = 9,
+    /// Conexión lenta cortada para atender a otra.
+    SlowDropped = 10,
 }
 
 impl Kind {
@@ -36,6 +44,10 @@ impl Kind {
             Kind::LoginFailed,
             Kind::SuFailed,
             Kind::FileDenied,
+            Kind::LoginBlocked,
+            Kind::PortBlocked,
+            Kind::RateLimited,
+            Kind::SlowDropped,
         ]
         .into_iter()
         .find(|&kind| kind as u64 == code)
@@ -49,6 +61,10 @@ impl Kind {
             Kind::LoginFailed => "login-failed",
             Kind::SuFailed => "su-failed",
             Kind::FileDenied => "file-denied",
+            Kind::LoginBlocked => "login-blocked",
+            Kind::PortBlocked => "port-blocked",
+            Kind::RateLimited => "rate-limited",
+            Kind::SlowDropped => "slow-dropped",
         }
     }
 }
@@ -165,7 +181,11 @@ pub static LOG: Log<CAPACITY> = Log::new();
 
 /// Anota en el registro del sistema algo que no causa un proceso.
 pub fn record(kind: Kind) {
-    LOG.emit(crate::system::uptime_seconds(), kind, 0, 0);
+    record_value(kind, 0);
+}
+
+pub fn record_value(kind: Kind, value: u64) {
+    LOG.emit(crate::system::uptime_seconds(), kind, 0, value);
 }
 
 #[cfg(test)]

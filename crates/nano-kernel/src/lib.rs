@@ -13,6 +13,7 @@ pub mod audit;
 mod bitmap;
 pub mod bluetooth;
 pub mod boot_state;
+pub mod bruteforce;
 pub mod catalog;
 mod commands;
 pub mod device;

@@ -215,12 +215,16 @@ impl Ask {
                     _ => Some(Ask::LoginPassword(text.into())),
                 }
             }
+            Ask::LoginPassword(_) if held(files, out) => Some(Ask::Login),
+            Ask::Su(_) if held(files, out) => None,
             Ask::LoginPassword(name) => match find(&name).filter(|a| a.open(text)) {
                 Some(_) => {
+                    files.guard.succeeded();
                     enter(files, &name);
                     None
                 }
                 None => {
+                    files.guard.failed(crate::system::uptime_seconds());
                     crate::audit::record(crate::audit::Kind::LoginFailed);
                     let _ = writeln!(out, "{}", tr!("Login incorrect", "Acceso incorrecto"));
                     Some(Ask::Login)
@@ -229,10 +233,12 @@ impl Ask {
             Ask::Su(name) => {
                 match find(&name).filter(|a| a.open(text)) {
                     Some(_) => {
+                        files.guard.succeeded();
                         previous.push(files.user.clone());
                         enter(files, &name);
                     }
                     None => {
+                        files.guard.failed(crate::system::uptime_seconds());
                         crate::audit::record(crate::audit::Kind::SuFailed);
                         let failure = tr!("authentication failure", "contraseña incorrecta");
                         let _ = writeln!(out, "su: {failure}");
@@ -272,6 +278,18 @@ impl Ask {
             }
         }
     }
+}
+
+/// Si hay que esperar antes de mirar otra contraseña, y lo dice.
+fn held(files: &Files, out: &mut dyn Write) -> bool {
+    let wait = files.guard.wait(crate::system::uptime_seconds());
+    if wait == 0 {
+        return false;
+    }
+    crate::audit::record_value(crate::audit::Kind::LoginBlocked, wait);
+    let again = tr!("too many attempts, wait", "demasiados intentos, espera");
+    let _ = writeln!(out, "{again} {wait}s");
+    true
 }
 
 fn enter(files: &mut Files, name: &str) {

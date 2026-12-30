@@ -664,6 +664,14 @@ mod tests {
         console.out.clear();
         console.shell.prompt(&mut console.out, &mut console.files);
         assert_eq!(console.out, "login: ");
+        // Cinco fallos seguidos y hay que esperar, aunque sea la buena.
+        for _ in 0..5 {
+            step(&mut console, "ana\n");
+            assert!(step(&mut console, "wrong\n").contains("Login incorrect"));
+        }
+        step(&mut console, "ana\n");
+        let held = step(&mut console, "secret\n");
+        assert!(held.contains("too many attempts") && held.ends_with("login: "));
     }
 
     #[test]
