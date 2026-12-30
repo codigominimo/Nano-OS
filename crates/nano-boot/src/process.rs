@@ -24,6 +24,7 @@ use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_
 use nano_abi::{HEAP_BASE, STACK_ROOM};
 use nano_abi::{USER_BASE, USER_END, call, error};
 use nano_kernel::app::{self, Exit, Input, Job};
+use nano_kernel::audit::{self, Kind};
 use nano_kernel::elf;
 use nano_kernel::input::{Decoder, Queue};
 use nano_kernel::memory::{FrameAllocator, PAGE_SIZE};
@@ -170,6 +171,11 @@ struct Runtime {
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
 
+/// Anota un evento de seguridad causado por un proceso.
+fn record(kind: Kind, pid: usize, value: u64) {
+    audit::LOG.emit(timer::ticks() / timer::HZ, kind, pid as u32, value);
+}
+
 /// Solo lo llaman los manejadores, que no se interrumpen entre sí.
 fn runtime() -> &'static mut Runtime {
     // SAFETY: `run` publica el puntero mientras puede haber procesos.
@@ -298,6 +304,9 @@ pub unsafe fn run(
                 runtime.killed += 1;
             }
             release(frames, &runtime.processes[index].frames);
+        }
+        for event in audit::LOG.events() {
+            let _ = writeln!(Serial, "NANO audit {event}");
         }
         let _ = writeln!(
             Serial,
@@ -972,6 +981,7 @@ pub fn syscall(frame: &mut Frame) {
 
     let application = runtime.job.as_ref().is_some_and(|job| job.pid == pid);
     if application && !app::allowed(frame.rax) {
+        record(Kind::AppDenied, pid, frame.rax);
         frame.rax = error::DENIED;
         return;
     }
@@ -979,6 +989,7 @@ pub fn syscall(frame: &mut Frame) {
     if application && frame.rax == call::DISPLAY_OPEN {
         let job = runtime.job.as_ref();
         if !job.is_some_and(|job| job.display) {
+            record(Kind::AppDenied, pid, frame.rax);
             frame.rax = error::DENIED;
             return;
         }
@@ -995,6 +1006,7 @@ pub fn syscall(frame: &mut Frame) {
             "NANO security.denied pid={pid} name={name} call={}",
             frame.rax
         );
+        record(Kind::ServiceDenied, pid, frame.rax);
         frame.rax = error::DENIED;
         return;
     }
@@ -1168,6 +1180,7 @@ pub fn syscall(frame: &mut Frame) {
                         Serial,
                         "NANO security.denied pid={pid} name={from} send={to}"
                     );
+                    record(Kind::SendDenied, pid, to as u64);
                     frame.rax = error::DENIED;
                     return;
                 }

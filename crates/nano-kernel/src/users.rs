@@ -221,6 +221,7 @@ impl Ask {
                     None
                 }
                 None => {
+                    crate::audit::record(crate::audit::Kind::LoginFailed);
                     let _ = writeln!(out, "{}", tr!("Login incorrect", "Acceso incorrecto"));
                     Some(Ask::Login)
                 }
@@ -232,6 +233,7 @@ impl Ask {
                         enter(files, &name);
                     }
                     None => {
+                        crate::audit::record(crate::audit::Kind::SuFailed);
                         let failure = tr!("authentication failure", "contraseña incorrecta");
                         let _ = writeln!(out, "su: {failure}");
                     }

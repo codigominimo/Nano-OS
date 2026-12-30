@@ -147,6 +147,10 @@ pub fn console(
             ("ana@nano> ", "id"),
             ("ana@nano> ", "echo x > /0/note.txt"),
             ("ana@nano> ", "ls -l /0/note.txt"),
+            ("ana@nano> ", "ausearch"),
+            ("ana@nano> ", "su user"),
+            (PROMPT, "ausearch"),
+            (PROMPT, "exit"),
             ("ana@nano> ", "exit"),
         ],
         &[
@@ -155,6 +159,9 @@ pub fn console(
             "user=ana role=normal",
             "permission denied",
             "-rw-r--r-- root",
+            "ausearch: permission denied",
+            "type=login-failed",
+            "type=file-denied",
         ],
     )?;
     check(

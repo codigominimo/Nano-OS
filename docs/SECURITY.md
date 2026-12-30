@@ -2,7 +2,7 @@
 
 [Castellano](SECURITY.es.md)
 
-**Status: phase 0 is done on x86-64; the rest is a proposal.** A protection counts as "done" only when a repeatable test proves it.
+**Status: phases 0 and 1 are done on x86-64; the rest is a proposal.** A protection counts as "done" only when a repeatable test proves it.
 
 The analysis comes from reading the x86-64 and `nano-kernel` code. ARM64 and RISC-V were not reviewed in depth, and no gap was exploited to confirm it.
 
@@ -136,7 +136,7 @@ x86-64 first; ARM64 and RISC-V must keep compiling and stay pending. Logic goes 
 | Phase | Content | Acceptance |
 |---|---|---|
 | 0 ✅ x86-64 | Capabilities for services; random TCP sequence | in QEMU, a service without permission gets `Denied` and the network still answers; on the host, sequences follow no pattern |
-| 1 | security-core and audit; security `dmesg` | every denial leaves an event; a flood neither blocks nor exhausts memory |
+| 1 ✅ x86-64 | security-core and audit; `ausearch` command | every denial and wrong password leaves an event; a flood does not exhaust memory |
 | 2 | firewall, bruteforce, dos | undeclared port: no answer; delay after 5 failures; another client is served despite a slow one; legitimate traffic passes |
 | 3 | integrity: application signing and log on disk | altered package or executable rejected; an edited or deleted log line detected |
 | 4 | monitor, quotas and Server profile | installing `server` brings the essentials and removing it takes them away; a process with a quota does not exceed it |
@@ -146,6 +146,8 @@ x86-64 first; ARM64 and RISC-V must keep compiling and stay pending. Logic goes 
 Phase 3 changes how applications are installed and needs a decision on who signs. SMEP and SMAP can go into phase 0 or 1.
 
 Left from phase 0: ARM64 and RISC-V do not check capabilities. Without RDRAND or `virtio-rng` the TCP sequence only varies with the clock.
+
+Phase 1: 256 events in memory, lost at power-off; consecutive repeats are counted once. Only an administrator sees them. On ARM64 and RISC-V only passwords and file permissions are recorded. Configurable policy is not done.
 
 **Tests:** each phase has host tests (policy, filter, counters, chain, with malformed input) and QEMU cases that attempt the attack and also check that legitimate use still works.
 
