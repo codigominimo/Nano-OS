@@ -2,7 +2,9 @@
 //! quepa en memoria. Lo que no se escribe se puede descartar y volver a leer.
 
 use crate::files::Files;
-use alloc::{collections::VecDeque, string::String, vec::Vec};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::{string::String, vec::Vec};
+use nano_abi::{HEAP_BASE, HEAP_END};
 use nano_pkg::elf::Segment;
 use nano_pkg::exec::{self, Reject};
 
@@ -16,6 +18,10 @@ pub trait Space {
     /// Un marco libre, si queda memoria.
     fn fresh(&mut self) -> Option<u64>;
     fn unmap(&mut self, page: u64);
+    /// La memoria que aún se puede dar.
+    fn available(&mut self) -> u64;
+    /// Devuelve marcos ya sin mapear.
+    fn release(&mut self, frames: &BTreeSet<u64>);
     /// Los 4096 bytes de un marco.
     fn bytes(&mut self, frame: u64) -> &mut [u8];
     fn map(&mut self, page: u64, frame: u64, write: bool, execute: bool) -> bool;
@@ -34,6 +40,9 @@ pub struct Program {
     /// Páginas sin escritura ya cargadas: (dirección, marco), la más vieja
     /// primero.
     resident: VecDeque<(u64, u64)>,
+    /// La memoria pedida y sus páginas ya tocadas: dirección y marco.
+    heap: u64,
+    used: BTreeMap<u64, u64>,
 }
 
 impl Program {
@@ -57,6 +66,8 @@ impl Program {
             segments,
             ahead: (0, Vec::new()),
             resident: VecDeque::new(),
+            heap: 0,
+            used: BTreeMap::new(),
         })
     }
 
@@ -105,10 +116,47 @@ impl Program {
         Some(frame)
     }
 
+    /// Deja en `bytes` la memoria que el programa tiene desde `HEAP_BASE`.
+    /// `false` si no cabe en la que queda.
+    pub fn resize(&mut self, space: &mut dyn Space, bytes: u64) -> bool {
+        if bytes > HEAP_END - HEAP_BASE {
+            return false;
+        }
+        let size = bytes.next_multiple_of(PAGE);
+        if size > self.heap {
+            let untouched = size / PAGE - self.used.len() as u64;
+            if untouched > space.available() / PAGE {
+                return false;
+            }
+        } else {
+            let gone = self.used.split_off(&(HEAP_BASE + size));
+            for &page in gone.keys() {
+                space.unmap(page);
+            }
+            space.release(&gone.into_values().collect());
+        }
+        self.heap = size;
+        true
+    }
+
     /// Atiende el primer acceso a `address`. `false` si no es del programa, ya
     /// estaba cargada (entonces el fallo es otro) o no se puede cargar.
     pub fn fault(&mut self, files: &mut Files, space: &mut dyn Space, address: u64) -> bool {
         let page = address - address % PAGE;
+        if (HEAP_BASE..HEAP_BASE + self.heap).contains(&page) {
+            if space.mapped(page) {
+                return false;
+            }
+            let Some(frame) = self.frame(space) else {
+                return false;
+            };
+            space.bytes(frame).fill(0);
+            let done = space.map(page, frame, true, false);
+            if done {
+                self.used.insert(page, frame);
+            }
+            return done;
+        }
         let Some(segment) = self.segment(page) else {
             return false;
         };
@@ -143,10 +191,11 @@ impl Program {
     /// kernel copie de o a ahí.
     pub fn touch(&mut self, files: &mut Files, space: &mut dyn Space, address: u64, length: u64) {
         let end = address.saturating_add(length);
-        for s in 0..self.segments.len() {
-            let segment = self.segments[s];
-            let from = address.max(segment.address);
-            let to = end.min(segment.address.saturating_add(segment.size));
+        let heap = (HEAP_BASE, self.heap);
+        for s in 0..=self.segments.len() {
+            let (start, size) = self.segments.get(s).map_or(heap, |s| (s.address, s.size));
+            let from = address.max(start);
+            let to = end.min(start.saturating_add(size));
             let mut page = from - from % PAGE;
             while page < to {
                 self.fault(files, space, page);
@@ -177,8 +226,9 @@ mod tests {
         fn fresh(&mut self) -> Option<u64> {
             (self.used < self.limit).then(|| {
                 self.used += 1;
-                self.frames.insert(self.used, vec![0; PAGE as usize]);
-                self.used
+                let frame = self.frames.len() as u64 + 1;
+                self.frames.insert(frame, vec![0; PAGE as usize]);
+                frame
             })
         }
         fn unmap(&mut self, page: u64) {
@@ -186,6 +236,12 @@ mod tests {
         }
         fn bytes(&mut self, frame: u64) -> &mut [u8] {
             self.frames.get_mut(&frame).unwrap()
+        }
+        fn available(&mut self) -> u64 {
+            (self.limit - self.used) * PAGE
+        }
+        fn release(&mut self, frames: &BTreeSet<u64>) {
+            self.used -= frames.len() as u64;
         }
         fn map(&mut self, page: u64, frame: u64, _: bool, _: bool) -> bool {
             self.pages.insert(page, frame).is_none()
@@ -219,6 +275,8 @@ mod tests {
             ],
             ahead: (0, Vec::new()),
             resident: VecDeque::new(),
+            heap: 0,
+            used: BTreeMap::new(),
         };
         let mut space = Small {
             limit: 8,
@@ -248,5 +306,19 @@ mod tests {
         assert!(space.bytes(zeros).iter().all(|&b| b == 0));
         assert!(!program.fault(&mut files, &mut space, 0x100_0000));
         assert!(!program.fault(&mut files, &mut space, 0x200_0000));
+
+        // Memoria pedida: cabe lo que quede libre, llega a cero y se devuelve.
+        assert!(!program.fault(&mut files, &mut space, HEAP_BASE));
+        space.limit = 16;
+        assert!(!program.resize(&mut space, 9 * PAGE));
+        assert!(program.resize(&mut space, 8 * PAGE - 1));
+        program.touch(&mut files, &mut space, HEAP_BASE, 8 * PAGE);
+        assert_eq!(space.used, 16);
+        let frame = space.pages[&(HEAP_BASE + 7 * PAGE)];
+        assert!(space.bytes(frame).iter().all(|&b| b == 0));
+        assert!(!program.fault(&mut files, &mut space, HEAP_BASE + 8 * PAGE));
+        assert!(program.resize(&mut space, PAGE));
+        assert_eq!(space.used, 9);
+        assert!(!space.mapped(HEAP_BASE + PAGE) && space.mapped(HEAP_BASE));
     }
 }

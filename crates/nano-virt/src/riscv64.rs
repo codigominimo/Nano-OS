@@ -354,6 +354,9 @@ user_trap:
     sd t0, 72(a0)
     csrr t0, sepc
     sd t0, 248(a0)
+    // Antes de abrir las interrupciones, que la borran.
+    csrr t0, stval
+    sd t0, 384(a0)
     la t0, trap_entry
     csrw stvec, t0
     la t0, __trap_stack_top
@@ -391,6 +394,8 @@ pub struct Context {
     registers: [u64; 31],
     pc: u64,
     kernel: [u64; 16],
+    /// La dirección del último fallo.
+    fault: u64,
 }
 
 /// Posición en `registers` de `a0`.
@@ -405,6 +410,7 @@ impl Context {
             registers,
             pc: entry,
             kernel: [0; 16],
+            fault: 0,
         }
     }
 
@@ -430,10 +436,10 @@ impl Context {
                 arguments: [r[A0], r[A0 + 1], r[A0 + 2]],
             };
         }
-        let address: u64;
-        // SAFETY: registro de la excepción que acaba de ocurrir.
-        unsafe { asm!("csrr {}, stval", out(reg) address) };
-        Trap::Fault { address, cause }
+        Trap::Fault {
+            address: self.fault,
+            cause,
+        }
     }
 
     pub fn set_result(&mut self, value: u64) {

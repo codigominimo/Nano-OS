@@ -12,14 +12,15 @@ use crate::serial::Serial;
 use crate::uefi::Display;
 use crate::{Exclusive, heap, ps2, timer, vmmouse};
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use nano_abi::OUTPUT_BYTES;
-use nano_abi::STACK_ROOM;
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
+use nano_abi::{HEAP_BASE, STACK_ROOM};
 use nano_abi::{USER_BASE, USER_END, call, error, input::pack};
 use nano_kernel::app::{self, Exit, Input, Job};
 use nano_kernel::elf;
@@ -94,6 +95,15 @@ impl Space for UserSpace<'_, '_> {
         Mapper::from_root(self.root).unmap(&mut Walk, page);
         // SAFETY: invalidar una traducción no tiene otros efectos.
         unsafe { asm!("invlpg [{}]", in(reg) page, options(nostack)) };
+    }
+
+    fn available(&mut self) -> u64 {
+        self.frames.free_bytes().saturating_sub(self.spare)
+    }
+
+    fn release(&mut self, frames: &BTreeSet<u64>) {
+        self.owned.retain(|f| !frames.contains(f));
+        release(self.frames, &frames.iter().copied().collect::<Vec<_>>());
     }
 
     fn bytes(&mut self, frame: u64) -> &mut [u8] {
@@ -675,7 +685,8 @@ impl Runtime {
             pager.fault(files, space, address)
         });
         // Se lee del disco: no cuenta como bucle.
-        if done == Some(true) {
+        // La memoria a ceros no: sería un bucle sin fin.
+        if done == Some(true) && address < HEAP_BASE {
             self.scheduler.refill(pid);
         }
         done == Some(true)
@@ -897,6 +908,12 @@ pub fn syscall(frame: &mut Frame) {
     }
     frame.rax = match frame.rax {
         call::VERSION => nano_abi::VERSION,
+        call::MEMORY if application => {
+            match runtime.paged(pid, |pager, _, space| pager.resize(space, first)) {
+                Some(true) => HEAP_BASE,
+                _ => error::FULL,
+            }
+        }
         call::WRITE if application => {
             let mut text = [0; app::WRITE_BYTES];
             let text = &mut text[..second.min(app::WRITE_BYTES as u64) as usize];

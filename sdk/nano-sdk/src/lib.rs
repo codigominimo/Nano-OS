@@ -1,11 +1,12 @@
-//! API de las aplicaciones de Nano OS. Solo depende de `nano-abi` y no reserva
-//! memoria dinámica.
+//! API de las aplicaciones de Nano OS. Solo depende de `nano-abi`.
 //!
 //! - [`console`]: escribir en la terminal y leer líneas.
+//! - [`memory`]: pedir memoria; con él, `extern crate alloc` da `Vec`,
+//!   `String` y `Box`.
 //! - [`fs`]: listar, leer y escribir archivos (`files.read`, `files.write`).
 //! - [`process`]: argumentos, código de salida y ceder el procesador.
 //!
-//! Lo que aún no existe para una aplicación (memoria dinámica, procesos hijos,
+//! Lo que aún no existe para una aplicación (procesos hijos,
 //! IPC, gráficos, ventanas, audio, red) no tiene módulo: ver `docs/SDK.es.md`.
 //!
 //! ```ignore
@@ -23,6 +24,7 @@ mod sys;
 
 pub mod console;
 pub mod fs;
+pub mod memory;
 pub mod process;
 
 pub use console::{Console, write};

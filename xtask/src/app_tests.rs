@@ -249,7 +249,11 @@ pub fn run(
     println!("ok {name}::app-writes-files");
     session(
         &["nano install /0/deep.nano", "nano run nano.deep"],
-        &["data pages=512 stack levels=64", "nano.deep: exit code 0"],
+        &[
+            "data pages=512 stack levels=64",
+            "image end=7 heap pages=16384 too much refused=true",
+            "nano.deep: exit code 0",
+        ],
     )?;
     println!("ok {name}::app-uses-more-than-a-megabyte");
     session(

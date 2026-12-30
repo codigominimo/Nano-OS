@@ -58,7 +58,7 @@ Static ELF64 (`ET_EXEC`), with this subset:
 - `PT_LOAD` segments aligned to 4 KiB, none both writable and executable, no
   relocations or libraries.
 - A `PT_NOTE` note named `NanoOS`, type 1, holding the ABI version.
-- Programs are loaded from disk page by page as they are used, so they need not fit in memory: read-only pages (code and constants) are dropped and read again when memory runs short; written data stays. The image takes up to 256 MiB of address space; the stack starts at 32 KiB and grows as it is used, up to 256 MiB, while 1/16 of memory stays free.
+- Programs are loaded from disk page by page as they are used, so they need not fit in memory: read-only pages (code and constants) are dropped and read again when memory runs short; written data stays. The image takes up to 32 GiB of address space; an application can ask for more memory while it runs (62 GiB of address space on ARM64 and RISC-V, 446 GiB on x86-64), as much as the machine has free; the stack starts at 32 KiB and grows as it is used, up to 256 MiB, while 1/16 of memory stays free.
 
 ## ABI
 
@@ -72,7 +72,7 @@ The contract lives in `nano-abi`: call numbers and registers, no Rust types.
 
 An application may only call `VERSION`, `EXIT`, `YIELD`, `WRITE`, `ARGS` and,
 since ABI 2, `READ_LINE`, `STAT` and `LIST`; since ABI 3, `READ_FILE`,
-`WRITE_FILE`, `APPEND_FILE`, `REMOVE` and `MKDIR`. `STAT`, `LIST` and `READ_FILE` need `files.read`, and the other
+`WRITE_FILE`, `APPEND_FILE`, `REMOVE` and `MKDIR`; since ABI 4, `MEMORY`. `STAT`, `LIST` and `READ_FILE` need `files.read`, and the other
 four need `files.write`. Anything else returns `DENIED`. Errors are the highest `u64` values.
 
 Each executable records `APP_ABI` (today 3). The system accepts

@@ -136,6 +136,7 @@ pub fn allowed(number: u64) -> bool {
             | call::APPEND_FILE
             | call::REMOVE
             | call::MKDIR
+            | call::MEMORY
     )
 }
 
