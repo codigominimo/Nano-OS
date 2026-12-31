@@ -7,6 +7,7 @@
 //! usuarios ordenan, no protegen frente a quien use la consola.
 
 use crate::files::Files;
+use crate::vault::{self, Order};
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
@@ -173,6 +174,12 @@ pub(crate) enum Ask {
     Retype(String, String),
     /// Conceder los permisos del paquete en esta ruta.
     Install(String),
+    /// La contraseña del almacén de secretos.
+    Vault(Order),
+    /// La de un almacén nuevo, otra vez.
+    VaultRepeat(Order, String),
+    /// El valor de un secreto, con la contraseña ya puesta.
+    VaultValue(Order, String),
 }
 
 impl Ask {
@@ -183,6 +190,9 @@ impl Ask {
             Ask::New(_) => tr!("New password: ", "Contraseña nueva: "),
             Ask::Retype(..) => tr!("Retype new password: ", "Repite la contraseña: "),
             Ask::LoginPassword(_) | Ask::Su(_) => tr!("Password: ", "Contraseña: "),
+            Ask::Vault(_) => tr!("Vault password: ", "Contraseña del almacén: "),
+            Ask::VaultRepeat(..) => tr!("Retype vault password: ", "Repite la contraseña: "),
+            Ask::VaultValue(..) => tr!("Secret: ", "Secreto: "),
         }
     }
 
@@ -247,6 +257,46 @@ impl Ask {
                 None
             }
             Ask::New(name) => Some(Ask::Retype(name, text.into())),
+            Ask::Vault(_) if held(files, out) => None,
+            Ask::Vault(order) => {
+                if !vault::exists(files) && matches!(order, Order::Set(_)) {
+                    if text.len() < vault::SHORTEST {
+                        let short = tr!("at least 8 characters", "al menos 8 caracteres");
+                        let _ = writeln!(out, "vault: {short}");
+                        return None;
+                    }
+                    return Some(Ask::VaultRepeat(order, text.into()));
+                }
+                // La contraseña se comprueba antes de pedir nada más.
+                match vault::load(files, text) {
+                    Ok(_) => files.guard.succeeded(),
+                    Err(problem) => {
+                        if problem == vault::Failure::Locked {
+                            files.guard.failed(crate::system::uptime_seconds());
+                            crate::audit::record(crate::audit::Kind::VaultFailed);
+                        }
+                        let _ = writeln!(out, "vault: {}", problem.explain());
+                        return None;
+                    }
+                }
+                if matches!(order, Order::Set(_)) {
+                    return Some(Ask::VaultValue(order, text.into()));
+                }
+                finish(files, &order, text, "", out);
+                None
+            }
+            Ask::VaultRepeat(order, first) => {
+                if first != text {
+                    let differ = tr!("passwords do not match", "las contraseñas no coinciden");
+                    let _ = writeln!(out, "{differ}");
+                    return None;
+                }
+                Some(Ask::VaultValue(order, first))
+            }
+            Ask::VaultValue(order, password) => {
+                finish(files, &order, &password, text, out);
+                None
+            }
             Ask::Install(source) => {
                 // Cualquier otra respuesta es que no.
                 let yes = tr!("y", "s");
@@ -277,6 +327,12 @@ impl Ask {
                 None
             }
         }
+    }
+}
+
+fn finish(files: &mut Files, order: &Order, password: &str, value: &str, out: &mut dyn Write) {
+    if let Err(problem) = vault::apply(files, order, password, value, out) {
+        let _ = writeln!(out, "vault: {}", problem.explain());
     }
 }
 
@@ -363,7 +419,18 @@ fn run(
         ))
     };
     let unknown = |name: &str| format!("{name}: {}", tr!("no such user", "no existe"));
+    let secret = |name: &str| {
+        let bad = tr!("bad name", "nombre no válido");
+        match vault::valid(name) {
+            true => Ok(String::from(name)),
+            false => Err(format!("{name}: {bad}")),
+        }
+    };
     match (order, words) {
+        ("vault", ["list"]) => Ok(Some(Ask::Vault(Order::List))),
+        ("vault", ["get", name]) => Ok(Some(Ask::Vault(Order::Get(secret(name)?)))),
+        ("vault", ["set", name]) => Ok(Some(Ask::Vault(Order::Set(secret(name)?)))),
+        ("vault", ["rm", name]) => Ok(Some(Ask::Vault(Order::Remove(secret(name)?)))),
         ("adduser", [name]) | ("adduser", ["--admin", name]) => {
             if !admin {
                 return Err(denied());

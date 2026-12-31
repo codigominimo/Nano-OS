@@ -142,6 +142,31 @@ fn data_partition(iso: &Path) -> Result<(), String> {
         contains(&run.serial, &[wanted])?;
     }
     println!("ok x86_64::keeps-files-on-the-installed-disk");
+    // El secreto sobrevive al reinicio y solo lo abre su contraseña.
+    let typed = [
+        (PROMPT, "vault set wifi"),
+        ("Vault password: ", "correct horse"),
+        ("Retype vault password: ", "correct horse"),
+        ("Secret: ", "hunter2"),
+        (PROMPT, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    if run.serial.contains("hunter2") {
+        return Err(format!("el secreto se ve:\n{}", run.serial));
+    }
+    for (password, wanted) in [
+        ("correct horse", "\nhunter2"),
+        ("wrong horse", "vault: wrong password"),
+    ] {
+        let typed = [
+            (PROMPT, "vault get wifi"),
+            ("Vault password: ", password),
+            (PROMPT, "exit"),
+        ];
+        let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+        contains(&run.serial, &[wanted])?;
+    }
+    println!("ok x86_64::keeps-secrets-encrypted");
     Ok(())
 }
 
