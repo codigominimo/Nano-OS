@@ -1,4 +1,5 @@
 [dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 nano-abi = { path = "../nano-abi" }
 nano-pkg = { path = "../nano-pkg" }
 embedded-io = "0.7"

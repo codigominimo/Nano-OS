@@ -62,6 +62,7 @@ pub mod tablet;
 pub mod usb;
 mod users;
 pub use users::is_admin;
+pub mod vault;
 pub mod virtio;
 pub mod vtd;
 pub mod web;

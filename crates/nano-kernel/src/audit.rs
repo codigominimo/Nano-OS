@@ -48,6 +48,8 @@ pub enum Kind {
     Quota = 15,
     /// Un origen que se deja de atender un tiempo; `value` es su dirección.
     SourceBlocked = 16,
+    /// Contraseña equivocada al abrir un almacén de secretos.
+    VaultFailed = 17,
 }
 
 impl Kind {
@@ -69,6 +71,7 @@ impl Kind {
             Kind::AnchorReset,
             Kind::Quota,
             Kind::SourceBlocked,
+            Kind::VaultFailed,
         ]
         .into_iter()
         .find(|&kind| kind as u64 == code)
@@ -92,6 +95,7 @@ impl Kind {
             Kind::AnchorReset => "anchor-reset",
             Kind::Quota => "quota",
             Kind::SourceBlocked => "source-blocked",
+            Kind::VaultFailed => "vault-failed",
         }
     }
 }
@@ -103,6 +107,7 @@ impl Kind {
             self,
             Kind::LoginFailed
                 | Kind::SuFailed
+                | Kind::VaultFailed
                 | Kind::FileDenied
                 | Kind::PortBlocked
                 | Kind::SlowDropped

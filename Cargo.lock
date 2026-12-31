@@ -919,6 +919,7 @@ dependencies = [
 name = "nano-kernel"
 version = "0.2.1"
 dependencies = [
+ "aes-gcm 0.10.3",
  "embedded-io",
  "embedded-tls",
  "nano-abi",

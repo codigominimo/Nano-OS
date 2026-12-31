@@ -60,6 +60,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mv", "mv <from> <to>"),
     ("nslookup", "nslookup <host>"),
     ("passwd", "passwd [name]"),
+    ("vault", "vault list | get <name> | set <name> | rm <name>"),
     ("ping", "ping [-c count] <host>"),
     (
         "nano",
@@ -467,7 +468,7 @@ impl Shell {
                         self.asking = install.map(|source| Ask::Install(source.into()));
                         None
                     }
-                    Some(order @ ("adduser" | "deluser" | "passwd" | "su")) => {
+                    Some(order @ ("adduser" | "deluser" | "passwd" | "su" | "vault")) => {
                         let words: Vec<&str> = words.collect();
                         let previous = &mut self.previous;
                         self.asking = users::command(order, &words, files, previous, out);
@@ -647,6 +648,16 @@ mod tests {
         assert!(!step(&mut console, "secret\n").contains("secret"));
         assert!(step(&mut console, "adduser ana\n").contains("already exists"));
         assert!(step(&mut console, "adduser Bad\n").contains("bad name"));
+        // El almacén: crear, releer y fallar la contraseña.
+        crate::entropy::add(b"pruebas");
+        assert!(step(&mut console, "vault set wifi\n").ends_with("Vault password: "));
+        assert!(step(&mut console, "correct horse\n").ends_with("Retype vault password: "));
+        assert!(step(&mut console, "correct horse\n").ends_with("Secret: "));
+        assert!(!step(&mut console, "hunter2\n").contains("hunter2"));
+        assert!(step(&mut console, "vault get wifi\n").ends_with("Vault password: "));
+        assert!(step(&mut console, "correct horse\n").contains("hunter2"));
+        step(&mut console, "vault get wifi\n");
+        assert!(step(&mut console, "wrong horse\n").contains("wrong password"));
         assert!(step(&mut console, "logout\n").ends_with("login: "));
         assert!(step(&mut console, "ana\n").ends_with("Password: "));
         assert!(step(&mut console, "wrong\n").contains("Login incorrect"));

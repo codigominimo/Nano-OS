@@ -62,6 +62,8 @@ fn usual(key: &str, directory: bool) -> Rights {
     );
     let mode = match (first, second, rest) {
         (Some("nano"), Some("security.log"), None) => 0o600,
+        // Cifrados, y aun así solo los abre su dueño a través de `vault`.
+        (Some("nano"), Some(name), None) if name.ends_with(".vault") => 0o600,
         _ if secret => 0o600,
         (Some("home"), Some(_), None) => 0o700,
         _ if directory => 0o755,
