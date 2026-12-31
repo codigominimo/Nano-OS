@@ -366,6 +366,10 @@ impl Queue {
     }
 }
 
+/// Plazo de una petición, como el de los demás discos: un anfitrión cargado
+/// tarda a veces más de un segundo, y al vencer se abandona el dispositivo.
+const REQUEST_MS: u64 = 10_000;
+
 pub struct Transport {
     device: Device,
     queue: Queue,
@@ -430,7 +434,7 @@ impl Transport {
         self.queue.publish(0);
         let mut written = None;
         let queue = &mut self.queue;
-        let done = sleep_ms(self.sleep, self.tsc_khz, 500, || {
+        let done = sleep_ms(self.sleep, self.tsc_khz, REQUEST_MS, || {
             written = queue.pop();
             written.is_some()
         });
