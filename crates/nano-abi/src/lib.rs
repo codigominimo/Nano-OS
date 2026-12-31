@@ -8,6 +8,7 @@
 #![no_std]
 
 pub mod ids;
+pub mod web;
 
 /// Los textos que ve el usuario salen en inglés; `NANO_LANG=es` compila en
 /// castellano. Los diagnósticos van siempre en inglés.
@@ -193,6 +194,10 @@ pub mod call {
     pub const SEC_PROBE: u64 = 27;
     /// Deja de atender a un origen (dirección, segundos). Solo el detector.
     pub const SEC_BLOCK: u64 = 28;
+    /// Responde a la petición con `head` seguido de un archivo de la carpeta web
+    /// (`head`, su tamaño, ruta acabada en cero). El kernel lo va leyendo según
+    /// el cliente lo recibe. Devuelve el tamaño del archivo.
+    pub const NET_FILE: u64 = 29;
     /// Devuelve [`super::VERSION`].
     pub const VERSION: u64 = 0;
     /// `rdi`: código de salida. No retorna.

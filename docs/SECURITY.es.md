@@ -157,6 +157,8 @@ Fase 4: las cuotas solo limitan aplicaciones y no hay ninguna por defecto. Un ad
 
 Fase 5: el macromódulo `ids` instala `secids` y `secmon`. `secids` recibe del kernel los intentos contra puertos cerrados (`SEC_PROBE`) y, si un origen llama a 8 distintos en 10 s, pide no atenderlo 60 s (`SEC_BLOCK`, máximo 10 min). Nunca se bloquea la puerta de enlace ni este equipo; si `secids` no está, el firewall sigue igual. Detección y respuesta van en un mismo servicio. La fuerza bruta no necesita respuesta nueva: no hay acceso por red, y la de la consola ya la frena y avisa (fase 2); la consola local nunca se bloquea. No detecta escaneos lentos ni repartidos entre varios orígenes, y un origen falsificado puede hacer que se bloquee a otro equipo de la red durante un minuto. Sin ARM64 ni RISC-V.
 
+Fase 6 (en curso): la red atiende hasta 8 conexiones TCP a la vez, 4 como mucho por origen, y sigue entregando las peticiones de una en una; una conexión parada no retrasa a las demás. `httpd` sirve los archivos de `/0/www` (primer volumen), sin límite de tamaño: el kernel los lee según el cliente los recibe, respetando su ventana. Reglas web: solo `GET` y `HEAD`; rutas sin `..`, archivos ocultos, códigos `%` ni caracteres raros, y el kernel lo vuelve a comprobar (host y QEMU x86-64). Solo HTTP, sin cifrado; nombres solo ASCII; no hay control de congestión; en ARM64 y RISC-V solo salen las páginas fijas. El almacén de secretos no está hecho.
+
 **Pruebas:** cada fase tiene pruebas en el host (política, filtro, contadores, cadena, con entradas malformadas) y casos en QEMU que intentan el ataque y comprueban también que lo legítimo sigue funcionando.
 
 ## Fuera del alcance

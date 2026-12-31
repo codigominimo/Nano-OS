@@ -36,6 +36,7 @@ use nano_kernel::process::{Scheduler, SendError, State};
 use nano_kernel::quota::{self, Quota};
 use nano_kernel::security;
 use nano_kernel::shell::{self, Command, Output, Shell};
+use nano_kernel::web;
 use nano_kernel::{files::Files, install::Disk};
 
 /// Un proceso que consume más CPU se da por perdido (ticks de 10 ms): el
@@ -183,6 +184,8 @@ struct Runtime {
     /// El detector y por dónde va.
     detector: Option<usize>,
     detected: u64,
+    /// Archivos que se están enviando: respuesta, ruta, enviado y tamaño.
+    transfers: Vec<(u32, String, u64, u64)>,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -267,6 +270,7 @@ pub unsafe fn run(
             watched: 0,
             detector: None,
             detected: 0,
+            transfers: Vec::new(),
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -504,6 +508,23 @@ impl Runtime {
     fn poll(&mut self) {
         if let Some(net) = &mut self.net {
             net.poll(timer::ticks());
+            // Lo que cada cliente ya puede recibir de su archivo.
+            let files = &mut self.files;
+            self.transfers.retain_mut(|(id, path, sent, size)| {
+                let Some(room) = net.room(*id) else {
+                    return false;
+                };
+                let length = (room as u64).min(*size - *sent) as usize;
+                if length == 0 && *sent < *size {
+                    return true;
+                }
+                // Si el archivo cambió o no se lee, la respuesta se corta aquí.
+                let data = web::read(files, path, *sent, length).unwrap_or_default();
+                *sent += data.len() as u64;
+                let last = *sent >= *size || data.len() < length;
+                net.feed(*id, &data, last);
+                !last
+            });
             if net.request().is_some()
                 && let Some(pid) = self.listener
             {
@@ -1380,7 +1401,7 @@ pub fn syscall(frame: &mut Frame) {
                             core::hint::spin_loop();
                         }
                     }
-                    let request = runtime.net.as_ref().and_then(|net| net.request());
+                    let request = runtime.net.as_mut().and_then(|net| net.take());
                     if let Some(request) = request {
                         let length = request.len().min(buffer.len());
                         buffer[..length].copy_from_slice(&request[..length]);
@@ -1411,6 +1432,41 @@ pub fn syscall(frame: &mut Frame) {
                     }
                 }
                 _ => error::NO_NETWORK,
+            }
+        }
+        call::NET_FILE => {
+            let mut head = [0; 256];
+            let length = second.min(head.len() as u64) as usize;
+            // La ruta acaba en cero: se copia byte a byte hasta él.
+            let mut path = [0; nano_abi::web::PATH + 1];
+            let mut end = 0;
+            let mut readable = true;
+            while readable && end < path.len() {
+                readable = user_copy(root, third + end as u64, &mut path[end..=end], false);
+                if !readable || path[end] == 0 {
+                    break;
+                }
+                end += 1;
+            }
+            if !readable || !user_copy(root, first, &mut head[..length], false) {
+                error::BAD_ADDRESS
+            } else if runtime.listener != Some(pid) {
+                error::NO_NETWORK
+            } else {
+                let found = core::str::from_utf8(&path[..end])
+                    .ok()
+                    .and_then(|path| web::open(&mut runtime.files, path));
+                match (found, &mut runtime.net) {
+                    (Some((full, size)), Some(net)) => match net.reply_open(&head[..length]) {
+                        Some(id) => {
+                            runtime.transfers.push((id, full, 0, size));
+                            size
+                        }
+                        None => error::NOT_CONNECTED,
+                    },
+                    (None, _) => error::NOT_FOUND,
+                    (_, None) => error::NO_NETWORK,
+                }
             }
         }
         call::DISPLAY_OPEN => {

@@ -51,7 +51,7 @@ fn service(name: &str) -> (&'static [Capability], Peers) {
 /// Lo que exige la llamada `number`, si exige algo.
 fn needed(number: u64) -> Option<Capability> {
     match number {
-        call::NET_RECEIVE | call::NET_REPLY => Some(Capability::Network),
+        call::NET_RECEIVE | call::NET_REPLY | call::NET_FILE => Some(Capability::Network),
         call::DISPLAY_OPEN | call::INPUT_WAIT | call::INPUT_POLL => Some(Capability::Display),
         call::COMMAND => Some(Capability::Command),
         call::MODEL_OPEN => Some(Capability::Model),

@@ -125,6 +125,16 @@ pub fn block_source(source: u32, seconds: u64) -> bool {
     unsafe { syscall(call::SEC_BLOCK, u64::from(source), seconds, 0) == 0 }
 }
 
+/// Responde con `head` y el archivo `path` (acabado en cero) de la carpeta web.
+/// Falso si no existe o este sistema no sirve archivos.
+pub fn net_file(head: &[u8], path: &[u8]) -> bool {
+    let (head, length) = (head.as_ptr() as u64, head.len() as u64);
+    // SAFETY: el kernel solo lee `head` y la ruta hasta su cero.
+    let result = unsafe { syscall(call::NET_FILE, head, length, path.as_ptr() as u64) };
+    // Los errores son los números más altos.
+    result < u64::MAX - 32
+}
+
 /// Espera una petición de red. `Err` si no hay red.
 pub fn net_receive(buffer: &mut [u8]) -> Result<usize, u64> {
     let (pointer, length) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);
