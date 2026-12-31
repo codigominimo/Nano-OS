@@ -1,6 +1,10 @@
-//! Red mínima: ARP, IPv4 y un TCP solo pasivo que atiende una conexión cada vez
-//! en el puerto 80. Recibe una petición, envía una respuesta y cierra. No sabe
-//! nada de HTTP.
+//! Red mínima: ARP, IPv4 y un TCP solo pasivo que atiende hasta [`CONNECTIONS`]
+//! conexiones a la vez en el puerto 80. En cada una recibe una petición, envía una
+//! respuesta y cierra. Las peticiones se entregan de una en una. No sabe nada de
+//! HTTP.
+//!
+//! Una respuesta puede ir por partes ([`Stack::reply_open`] y [`Stack::feed`]):
+//! solo se guarda lo enviado sin confirmar, así que no tiene tope de tamaño.
 //!
 //! No hay control de congestión ni se respeta la ventana del otro extremo: las
 //! respuestas son de [`RESPONSE_MAX`] bytes como mucho.
@@ -18,6 +22,8 @@ pub const RESPONSE_MAX: usize = nano_abi::RESPONSE_BYTES;
 pub const FRAME_MAX: usize = 1514;
 /// Segmento que todo equipo admite (RFC 1122).
 const MSS: usize = 536;
+/// Lo que se guarda de una respuesta por partes: lo más que va en vuelo.
+pub const WINDOW: usize = 8 * 1024;
 /// En ticks de 10 ms.
 const RETRANSMIT: u32 = 50;
 const EXPIRE: u32 = 500;
@@ -41,6 +47,10 @@ pub trait Nic {
 }
 
 struct Connection {
+    request: Vec<u8>,
+    response: Vec<u8>,
+    /// El turno de su petición; 0 mientras no está completa.
+    turn: u32,
     mac: [u8; 6],
     ip: [u8; 4],
     port: u16,
@@ -53,6 +63,13 @@ struct Connection {
     ready: bool,
     replied: bool,
     peer_closed: bool,
+    /// Ventana que anuncia el otro extremo.
+    window: u16,
+    /// Bytes de `response` enviados; `response` empieza en `unacked`.
+    sent: usize,
+    /// `response` acaba la respuesta, y si ya salió el FIN.
+    complete: bool,
+    fin: bool,
     age: u32,
     /// El tic en que empezó.
     born: u64,
@@ -64,7 +81,18 @@ impl Connection {
     }
 
     fn delivered(&self) -> bool {
-        self.replied && self.unacked == self.send_next
+        self.fin && self.unacked == self.send_next
+    }
+
+    /// Puede dejar su sitio a otra: ya entregó o lleva demasiado.
+    fn yields(&self, now: u64) -> bool {
+        let held = match (self.replied, self.ready) {
+            // Respondida: cede si el cliente dejó de recibir.
+            (true, _) => u64::from(self.age) >= SLOW,
+            (false, true) => now.saturating_sub(self.born) >= HELD,
+            (false, false) => now.saturating_sub(self.born) >= SLOW,
+        };
+        self.delivered() || held
     }
 }
 
@@ -75,6 +103,7 @@ struct Segment<'a> {
     sequence: u32,
     acknowledged: u32,
     flags: u8,
+    window: u16,
     data: &'a [u8],
 }
 
@@ -143,6 +172,7 @@ fn parse(frame: &[u8], ip: [u8; 4]) -> Option<Segment<'_>> {
         sequence: be32(tcp, 4),
         acknowledged: be32(tcp, 8),
         flags: tcp[13],
+        window: be16(tcp, 14),
         data: &tcp[offset..],
     })
 }
@@ -181,11 +211,12 @@ pub(crate) fn initial_sequence(now: u64) -> u32 {
 pub struct Stack {
     mac: [u8; 6],
     ip: [u8; 4],
-    connection: Option<Connection>,
-    request: Vec<u8>,
-    response: Vec<u8>,
+    open: Vec<Connection>,
     frame: Vec<u8>,
-    connections: u32,
+    /// Peticiones completadas, para atenderlas por orden.
+    turns: u32,
+    /// El turno de la que se entregó y espera respuesta.
+    serving: u32,
     /// El último tic visto, para la secuencia sin fuente de azar.
     now: u64,
     /// Si alguien declarado atiende el puerto. Sin él no entra ninguna conexión.
@@ -198,6 +229,9 @@ pub struct Stack {
 
 /// Lo más que dura un bloqueo, en segundos.
 const MAX_BLOCK: u64 = 600;
+/// Conexiones abiertas a la vez, y cuántas pueden ser del mismo origen.
+pub const CONNECTIONS: usize = 8;
+const PER_SOURCE: usize = 4;
 /// Orígenes que se vigilan a la vez.
 const SOURCES: usize = 16;
 /// Conexiones que un origen puede pedir en cada ventana (tics de 10 ms).
@@ -208,16 +242,15 @@ const SLOW: u64 = 100;
 const HELD: u64 = 500;
 
 impl Stack {
-    /// Reserva aquí toda la memoria: atender peticiones no reserva más.
+    /// Cada conexión reserva lo suyo al abrirse; nunca hay más de [`CONNECTIONS`].
     pub fn new(mac: [u8; 6], ip: [u8; 4]) -> Self {
         Self {
             mac,
             ip,
-            connection: None,
-            request: Vec::with_capacity(REQUEST_MAX),
-            response: Vec::with_capacity(RESPONSE_MAX),
+            open: Vec::with_capacity(CONNECTIONS),
             frame: Vec::with_capacity(FRAME_MAX),
-            connections: 0,
+            turns: 0,
+            serving: 0,
             now: 0,
             listening: false,
             sources: [([0; 4], 0, 0); SOURCES],
@@ -239,9 +272,7 @@ impl Stack {
         if let Some(at) = at.or_else(soonest) {
             self.blocked[at] = (ip, until);
         }
-        if self.connection.as_ref().is_some_and(|c| c.ip == ip) {
-            self.connection = None;
-        }
+        self.open.retain(|c| c.ip != ip);
         audit::record_value(Kind::SourceBlocked, u64::from(u32::from_be_bytes(ip)));
     }
 
@@ -271,12 +302,24 @@ impl Stack {
         slot.2 <= BURST
     }
 
-    /// Petición completa pendiente de respuesta.
-    pub fn request(&self) -> Option<&[u8]> {
-        let c = self.connection.as_ref()?;
-        (c.ready && !c.replied).then_some(&self.request[..])
+    /// La petición completa que antes llegó y no tiene respuesta.
+    fn pending(&self) -> Option<usize> {
+        (0..self.open.len())
+            .filter(|&i| self.open[i].ready && !self.open[i].replied)
+            .min_by_key(|&i| self.open[i].turn)
     }
 
+    /// Si hay una petición que atender.
+    pub fn request(&self) -> Option<&[u8]> {
+        Some(&self.open[self.pending()?].request)
+    }
+
+    /// Entrega la petición pendiente: la respuesta siguiente será para ella.
+    pub fn take(&mut self) -> Option<&[u8]> {
+        let i = self.pending()?;
+        self.serving = self.open[i].turn;
+        Some(&self.open[i].request)
+    }
     /// Procesa una trama; `out` recibe las que haya que enviar.
     pub fn receive(&mut self, frame: &[u8], out: &mut dyn FnMut(&[u8])) {
         if frame.len() < ETHERNET {
@@ -331,20 +374,31 @@ impl Stack {
                 audit::record_value(Kind::RateLimited, source);
                 return;
             }
-            // Otra conexión en curso: el cliente reintentará. La lenta se corta.
-            let busy = self.connection.as_ref();
-            if let Some(c) = busy.filter(|c| !same(c) && !c.delivered()) {
-                let limit = if c.ready { HELD } else { SLOW };
-                if self.now.saturating_sub(c.born) < limit {
+            // Un SYN repetido rehace la suya.
+            self.open.retain(|c| !(c.ip == s.ip && c.port == s.port));
+            let of_source = self.open.iter().filter(|c| c.ip == s.ip).count();
+            if of_source >= PER_SOURCE || self.open.len() == CONNECTIONS {
+                // Se corta la que más tiempo lleva de las que pueden ceder; si no
+                // hay, el cliente reintentará.
+                let full = of_source >= PER_SOURCE;
+                let victim = (0..self.open.len())
+                    .filter(|&i| !full || self.open[i].ip == s.ip)
+                    .filter(|&i| self.open[i].yields(self.now))
+                    .min_by_key(|&i| self.open[i].born);
+                let Some(victim) = victim else {
                     return;
+                };
+                let old = self.open.swap_remove(victim);
+                if !old.delivered() {
+                    let ip = u64::from(u32::from_be_bytes(old.ip));
+                    audit::record_value(Kind::SlowDropped, ip);
                 }
-                audit::record_value(Kind::SlowDropped, u64::from(u32::from_be_bytes(c.ip)));
             }
-            self.connections = self.connections.wrapping_add(1);
             let initial = initial_sequence(self.now);
-            self.request.clear();
-            self.response.clear();
-            self.connection = Some(Connection {
+            self.open.push(Connection {
+                request: Vec::with_capacity(REQUEST_MAX),
+                response: Vec::new(),
+                turn: 0,
                 mac: s.mac,
                 ip: s.ip,
                 port: s.port,
@@ -355,23 +409,38 @@ impl Stack {
                 ready: false,
                 replied: false,
                 peer_closed: false,
+                window: s.window,
+                sent: 0,
+                complete: false,
+                fin: false,
                 age: 0,
                 born: self.now,
             });
-            self.send(initial, SYN | ACK, 0..0, out);
+            self.send(self.open.len() - 1, initial, SYN | ACK, 0..0, out);
             return;
         }
-        let Some(c) = self.connection.as_mut().filter(|c| same(c)) else {
+        let Some(i) = self.open.iter().position(same) else {
             return;
         };
         if s.flags & RST != 0 {
-            self.connection = None;
+            self.open.swap_remove(i);
             return;
         }
+        let c = &mut self.open[i];
         let advance = s.acknowledged.wrapping_sub(c.unacked);
-        if s.flags & ACK != 0 && advance != 0 && advance <= c.send_next.wrapping_sub(c.unacked) {
-            c.unacked = s.acknowledged;
-            c.age = 0;
+        let mut moved = false;
+        if s.flags & ACK != 0 {
+            c.window = s.window;
+            if advance != 0 && advance <= c.send_next.wrapping_sub(c.unacked) {
+                if c.established() {
+                    let taken = (advance as usize).min(c.sent);
+                    c.response.drain(..taken);
+                    c.sent -= taken;
+                }
+                c.unacked = s.acknowledged;
+                c.age = 0;
+                moved = true;
+            }
         }
         if !c.established() {
             return;
@@ -379,10 +448,14 @@ impl Stack {
 
         let mut answer = !s.data.is_empty();
         if s.sequence == c.receive_next && !s.data.is_empty() && !c.ready {
-            let take = s.data.len().min(REQUEST_MAX - self.request.len());
-            self.request.extend_from_slice(&s.data[..take]);
+            let take = s.data.len().min(REQUEST_MAX - c.request.len());
+            c.request.extend_from_slice(&s.data[..take]);
             c.receive_next = c.receive_next.wrapping_add(take as u32);
-            c.ready = s.flags & PSH != 0 || self.request.len() == REQUEST_MAX;
+            c.ready = s.flags & PSH != 0 || c.request.len() == REQUEST_MAX;
+            if c.ready {
+                self.turns = self.turns.wrapping_add(1).max(1);
+                c.turn = self.turns;
+            }
             c.age = 0;
         }
         if s.flags & FIN != 0 {
@@ -395,22 +468,25 @@ impl Stack {
         }
         let (sequence, done) = (c.send_next, c.delivered() && c.peer_closed);
         if answer {
-            self.send(sequence, ACK, 0..0, out);
+            self.send(i, sequence, ACK, 0..0, out);
+        }
+        if moved {
+            self.pump(i, out);
         }
         if done {
-            self.connection = None;
+            self.open.swap_remove(i);
         }
     }
-
     /// Envía un segmento con `data` (un rango de la respuesta).
     fn send(
         &mut self,
+        index: usize,
         sequence: u32,
         flags: u8,
         data: core::ops::Range<usize>,
         out: &mut dyn FnMut(&[u8]),
     ) {
-        let Some(c) = &self.connection else {
+        let Some(c) = self.open.get(index) else {
             return;
         };
         // Solo el SYN lleva opciones: el tamaño de segmento.
@@ -443,67 +519,134 @@ impl Stack {
         self.frame.extend_from_slice(&IPV4.to_be_bytes());
         self.frame.extend_from_slice(&header);
         self.frame.extend_from_slice(options);
-        self.frame.extend_from_slice(&self.response[data]);
+        self.frame.extend_from_slice(&c.response[data]);
         let tcp = &self.frame[ETHERNET + 20..];
         let sum = checksum(&[&pseudo_header(self.ip, c.ip, tcp.len()), tcp]);
         self.frame[ETHERNET + 36..ETHERNET + 38].copy_from_slice(&sum.to_be_bytes());
         out(&self.frame);
     }
 
-    /// Envía lo que falta por confirmar de la respuesta, con el FIN al final.
-    fn transmit(&mut self, out: &mut dyn FnMut(&[u8])) {
-        let Some(c) = &self.connection else {
-            return;
-        };
-        let start = c.initial.wrapping_add(1);
-        let mut at = (c.unacked.wrapping_sub(start) as usize).min(self.response.len());
+    /// Envía los bytes `from..to` de lo guardado, con el FIN si `fin`.
+    fn segments(
+        &mut self,
+        i: usize,
+        from: usize,
+        to: usize,
+        fin: bool,
+        out: &mut dyn FnMut(&[u8]),
+    ) {
+        let start = self.open[i].unacked;
+        let mut at = from;
         loop {
-            let end = (at + MSS).min(self.response.len());
-            let last = end == self.response.len();
-            let flags = if last { ACK | PSH | FIN } else { ACK };
-            self.send(start.wrapping_add(at as u32), flags, at..end, out);
-            if last {
+            let end = (at + MSS).min(to);
+            let flags = match (end == to, fin) {
+                (true, true) => ACK | PSH | FIN,
+                (true, false) => ACK | PSH,
+                _ => ACK,
+            };
+            self.send(i, start.wrapping_add(at as u32), flags, at..end, out);
+            if end == to {
                 return;
             }
             at = end;
         }
     }
 
-    /// Responde a la petición pendiente y cierra. `false` si no la hay.
-    pub fn reply(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8])) -> bool {
-        if self.request().is_none() || data.len() > RESPONSE_MAX {
-            return false;
+    /// Envía lo nuevo que quepa en la ventana del otro extremo.
+    fn pump(&mut self, i: usize, out: &mut dyn FnMut(&[u8])) {
+        let c = &mut self.open[i];
+        if !c.replied || c.fin {
+            return;
         }
-        self.response.extend_from_slice(data);
-        if let Some(c) = &mut self.connection {
-            c.replied = true;
-            c.age = 0;
-            // Datos y FIN.
-            c.send_next = c.send_next.wrapping_add(data.len() as u32 + 1);
+        let (from, length) = (c.sent, c.response.len());
+        let to = length.min(usize::from(c.window)).max(from);
+        let fin = c.complete && to == length;
+        if to == from && !fin {
+            return;
         }
-        self.transmit(out);
-        true
+        c.sent = to;
+        c.fin = fin;
+        c.send_next = c.unacked.wrapping_add(to as u32 + u32::from(fin));
+        self.segments(i, from, to, fin, out);
+    }
+    /// La conexión entregada con [`Self::take`] que aún espera respuesta.
+    fn taken(&self) -> Option<usize> {
+        let serving = |c: &Connection| c.ready && !c.replied && c.turn == self.serving;
+        self.open.iter().position(serving)
     }
 
-    /// Cada 10 ms: retransmite y abandona conexiones paradas.
-    pub fn tick(&mut self, out: &mut dyn FnMut(&[u8])) {
-        let Some(c) = &mut self.connection else {
+    fn respond(&mut self, data: &[u8], complete: bool, out: &mut dyn FnMut(&[u8])) -> Option<u32> {
+        let i = self.taken().filter(|_| data.len() <= RESPONSE_MAX)?;
+        let c = &mut self.open[i];
+        c.response.extend_from_slice(data);
+        (c.replied, c.complete, c.age) = (true, complete, 0);
+        let id = c.turn;
+        self.pump(i, out);
+        Some(id)
+    }
+
+    /// Responde a la petición entregada con [`Self::take`] y cierra. `false` si
+    /// ya no está.
+    pub fn reply(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8])) -> bool {
+        self.respond(data, true, out).is_some()
+    }
+
+    /// Como [`Self::reply`], pero `head` es solo el principio: el resto llega
+    /// con [`Self::feed`], con el identificador que se devuelve.
+    pub fn reply_open(&mut self, head: &[u8], out: &mut dyn FnMut(&[u8])) -> Option<u32> {
+        self.respond(head, false, out)
+    }
+
+    fn streaming(&self, id: u32) -> Option<usize> {
+        let open = |c: &Connection| c.replied && !c.complete && c.turn == id;
+        self.open.iter().position(open)
+    }
+
+    /// Cuántos bytes más admite la respuesta `id`; `None` si ya no está.
+    pub fn room(&self, id: u32) -> Option<usize> {
+        let held = self.open[self.streaming(id)?].response.len();
+        Some(WINDOW.saturating_sub(held))
+    }
+
+    /// Añade a la respuesta `id` un trozo de [`Self::room`] bytes como mucho.
+    pub fn feed(&mut self, id: u32, data: &[u8], last: bool, out: &mut dyn FnMut(&[u8])) {
+        let Some(i) = self.streaming(id) else {
             return;
         };
-        c.age += 1;
-        if c.age > EXPIRE {
-            self.connection = None;
-        } else if c.age.is_multiple_of(RETRANSMIT) {
+        let c = &mut self.open[i];
+        c.response.extend_from_slice(data);
+        c.complete = last;
+        self.pump(i, out);
+    }
+    /// Cada 10 ms: retransmite y abandona conexiones paradas.
+    pub fn tick(&mut self, out: &mut dyn FnMut(&[u8])) {
+        for c in &mut self.open {
+            c.age += 1;
+        }
+        self.open.retain(|c| c.age <= EXPIRE);
+        for i in 0..self.open.len() {
+            let c = &self.open[i];
+            if !c.age.is_multiple_of(RETRANSMIT) {
+                continue;
+            }
             if !c.established() {
                 let initial = c.initial;
-                self.send(initial, SYN | ACK, 0..0, out);
+                self.send(i, initial, SYN | ACK, 0..0, out);
             } else if c.replied && !c.delivered() {
-                self.transmit(out);
+                let (mut sent, fin) = (c.sent, c.fin);
+                // Ventana cerrada: un byte pregunta si ya se abrió.
+                if sent == 0 && !fin && !c.response.is_empty() {
+                    sent = 1;
+                    let c = &mut self.open[i];
+                    (c.sent, c.send_next) = (1, c.unacked.wrapping_add(1));
+                }
+                if sent > 0 || fin {
+                    self.segments(i, 0, sent, fin, out);
+                }
             }
         }
     }
 }
-
 /// Una tarjeta con su pila.
 pub struct Service {
     nic: Box<dyn Nic>,
@@ -582,6 +725,24 @@ impl Service {
         !spared
     }
 
+    pub fn take(&mut self) -> Option<&[u8]> {
+        self.stack.take()
+    }
+
+    pub fn reply_open(&mut self, head: &[u8]) -> Option<u32> {
+        let nic = &mut self.nic;
+        self.stack.reply_open(head, &mut |out| nic.send(out))
+    }
+
+    pub fn room(&self, id: u32) -> Option<usize> {
+        self.stack.room(id)
+    }
+
+    pub fn feed(&mut self, id: u32, data: &[u8], last: bool) {
+        let nic = &mut self.nic;
+        self.stack.feed(id, data, last, &mut |out| nic.send(out));
+    }
+
     pub fn reply(&mut self, data: &[u8]) -> bool {
         let nic = &mut self.nic;
         self.stack.reply(data, &mut |out| nic.send(out))
@@ -591,6 +752,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
 
     const US: [u8; 4] = [10, 0, 2, 15];
     const PEER: [u8; 4] = [10, 0, 2, 2];
@@ -604,6 +766,7 @@ mod tests {
         tcp[8..12].copy_from_slice(&acknowledged.to_be_bytes());
         tcp[12] = 5 << 4;
         tcp[13] = flags;
+        tcp[14..16].copy_from_slice(&u16::MAX.to_be_bytes());
         tcp.extend_from_slice(data);
         let sum = checksum(&[&pseudo_header(PEER, US, tcp.len()), &tcp]);
         tcp[16..18].copy_from_slice(&sum.to_be_bytes());
@@ -648,7 +811,7 @@ mod tests {
         assert!(give(stack, &client(port, 101, server, ACK, b"")).is_empty());
         let ack = give(stack, &client(port, 101, server, ACK | PSH, b"hola"));
         assert_eq!((ack[0].1, ack[0].2), (105, ACK));
-        assert_eq!(stack.request(), Some(&b"hola"[..]));
+        assert_eq!(stack.take(), Some(&b"hola"[..]));
         server
     }
 
@@ -683,15 +846,56 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_connection_gives_way_to_another() {
+    fn a_source_cannot_hold_every_connection() {
         let mut stack = open_stack();
-        give(&mut stack, &client(1, 100, 0, SYN, b""));
-        stack.now = SLOW - 1;
-        assert!(give(&mut stack, &client(2, 100, 0, SYN, b"")).is_empty());
+        for port in 1..=PER_SOURCE as u16 {
+            assert_eq!(give(&mut stack, &client(port, 100, 0, SYN, b"")).len(), 1);
+        }
+        assert!(give(&mut stack, &client(9, 100, 0, SYN, b"")).is_empty());
+        // Las lentas ceden su sitio.
         stack.now = SLOW;
-        request(&mut stack, 2);
+        request(&mut stack, 9);
+        assert_eq!(stack.open.len(), PER_SOURCE);
     }
 
+    #[test]
+    fn an_idle_connection_does_not_delay_another() {
+        let mut stack = open_stack();
+        give(&mut stack, &client(1, 100, 0, SYN, b""));
+        request(&mut stack, 2);
+        assert!(stack.reply(b"ok", &mut |_| {}));
+    }
+
+    #[test]
+    fn each_request_gets_its_own_answer_in_order() {
+        let mut stack = open_stack();
+        for port in [1_u16, 2] {
+            let syn = give(&mut stack, &client(port, 100, 0, SYN, b""));
+            let server = syn[0].0.wrapping_add(1);
+            let data = port.to_string();
+            give(
+                &mut stack,
+                &client(port, 101, server, ACK | PSH, data.as_bytes()),
+            );
+        }
+        for wanted in ["1", "2"] {
+            assert_eq!(stack.take(), Some(wanted.as_bytes()));
+            let sent = collect(|out| assert!(stack.reply(wanted.as_bytes(), out)));
+            assert_eq!(sent[0].3, wanted.as_bytes());
+        }
+        assert!(stack.take().is_none());
+    }
+
+    #[test]
+    fn a_reply_for_a_gone_connection_reaches_nobody() {
+        let mut stack = open_stack();
+        let server = request(&mut stack, 1);
+        let syn = give(&mut stack, &client(2, 100, 0, SYN, b""));
+        let other = syn[0].0.wrapping_add(1);
+        give(&mut stack, &client(2, 101, other, ACK | PSH, b"x"));
+        give(&mut stack, &client(1, 105, server, RST, b""));
+        assert!(!stack.reply(b"secreto", &mut |_| panic!("no es para otro")));
+    }
     #[test]
     fn a_source_cannot_ask_without_limit() {
         let mut stack = open_stack();
@@ -743,7 +947,56 @@ mod tests {
         let end = server + 1201;
         let last = give(&mut stack, &client(5000, 105, end, ACK | FIN, b""));
         assert_eq!((last[0].1, last[0].2), (106, ACK));
-        assert!(stack.connection.is_none());
+        assert!(stack.open.is_empty());
+    }
+
+    #[test]
+    fn a_long_response_goes_out_as_it_is_acknowledged() {
+        let mut stack = open_stack();
+        let server = request(&mut stack, 1);
+        let body: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
+        let mut id = 0;
+        let mut sent = collect(|out| id = stack.reply_open(b"", out).unwrap());
+        let (mut given, mut got) = (0, Vec::new());
+        loop {
+            while let Some(room) = stack.room(id).filter(|&r| r > 0) {
+                let end = (given + room).min(body.len());
+                let last = end == body.len();
+                sent.extend(collect(|out| stack.feed(id, &body[given..end], last, out)));
+                given = end;
+            }
+            let mut fin = false;
+            for segment in sent.drain(..) {
+                let at = segment.0.wrapping_sub(server) as usize;
+                if at == got.len() {
+                    got.extend(segment.3);
+                    fin |= segment.2 & FIN != 0;
+                }
+            }
+            let end = server + got.len() as u32 + u32::from(fin);
+            sent = give(&mut stack, &client(1, 105, end, ACK, b""));
+            if fin {
+                break;
+            }
+        }
+        assert_eq!(got, body);
+        assert!(stack.room(id).is_none());
+    }
+
+    #[test]
+    fn a_closed_window_is_probed_and_not_overrun() {
+        let mut stack = open_stack();
+        let server = request(&mut stack, 1);
+        let mut closed = client(1, 105, server, ACK, b"");
+        let tcp = ETHERNET + 20;
+        closed[tcp + 14..tcp + 16].fill(0);
+        closed[tcp + 16..tcp + 18].fill(0);
+        let sum = checksum(&[&pseudo_header(PEER, US, 20), &closed[tcp..]]);
+        closed[tcp + 16..tcp + 18].copy_from_slice(&sum.to_be_bytes());
+        give(&mut stack, &closed);
+        assert!(collect(|out| assert!(stack.reply(b"hola", out))).is_empty());
+        let probe = collect(|out| (0..RETRANSMIT).for_each(|_| stack.tick(out)));
+        assert_eq!(probe[0].3, b"h");
     }
 
     #[test]
@@ -756,14 +1009,12 @@ mod tests {
     }
 
     #[test]
-    fn serves_one_connection_at_a_time_and_expires_idle_ones() {
+    fn idle_connections_expire() {
         let mut stack = open_stack();
         give(&mut stack, &client(1, 100, 0, SYN, b""));
-        assert!(give(&mut stack, &client(2, 100, 0, SYN, b"")).is_empty());
         collect(|out| (0..=EXPIRE).for_each(|_| stack.tick(out)));
-        request(&mut stack, 2);
+        assert!(stack.open.is_empty());
     }
-
     #[test]
     fn ignores_damaged_segments() {
         let mut stack = open_stack();

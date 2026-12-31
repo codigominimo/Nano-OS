@@ -543,7 +543,7 @@ impl Runtime<'_, '_> {
                         if self.listener.replace(pid).is_none() {
                             println!("NANO net.listening port={PORT} pid={pid}");
                         }
-                        if let Some(request) = self.net.as_ref().and_then(Service::request) {
+                        if let Some(request) = self.net.as_mut().and_then(Service::take) {
                             let length = request.len().min(buffer.len());
                             buffer[..length].copy_from_slice(&request[..length]);
                             user_copy(frames, root, first, &mut buffer[..length], true);

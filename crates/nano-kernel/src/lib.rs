@@ -64,6 +64,7 @@ mod users;
 pub use users::is_admin;
 pub mod virtio;
 pub mod vtd;
+pub mod web;
 
 use core::fmt::{self, Write};
 use memory::{FrameAllocator, MemoryRegion, MemoryStats};

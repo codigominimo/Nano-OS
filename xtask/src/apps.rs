@@ -152,6 +152,10 @@ pub fn disk(path: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
     let mut image = format();
     let volume = fat32::open(&mut image, 0).ok_or("el disco no es FAT32")?;
     for (name, data) in files {
+        if let Some((folder, _)) = name.split_once('/') {
+            // Puede haberla creado el archivo anterior.
+            let _ = volume.mkdir(&mut image, folder.as_bytes());
+        }
         volume
             .write(&mut image, name.as_bytes(), data)
             .map_err(|e| format!("{name}: {e:?}"))?;

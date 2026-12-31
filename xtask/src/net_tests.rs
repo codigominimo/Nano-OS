@@ -50,6 +50,19 @@ fn get(port: u16, path: &str) -> Result<String, String> {
 }
 
 pub fn check_site(port: u16) -> Result<(), String> {
+    // Conexiones abiertas que no piden nada: no deben hacer esperar a las demás.
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let idle: Vec<TcpStream> = (0..3)
+        .filter_map(|_| TcpStream::connect(address).ok())
+        .collect();
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    get(port, "/")?;
+    let waited = start.elapsed();
+    if idle.len() != 3 || waited > Duration::from_millis(900) {
+        return Err(format!("una conexión parada retrasó a otra: {waited:?}"));
+    }
+    drop(idle);
     let big = "n".repeat(3000);
     // La página se repite: el servidor sigue tras cada conexión.
     for (path, status, body) in [
@@ -75,6 +88,77 @@ pub fn serve(disk: &Path, wanted: &[&str]) -> Result<String, String> {
     qemu::serve(None, &extra, "NANO net.listening", wanted, TIMEOUT, || {
         check_site(port)
     })
+}
+
+/// La respuesta entera a `line`.
+fn fetch(port: u16, line: &str) -> Result<Vec<u8>, String> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let exchange = || -> std::io::Result<Vec<u8>> {
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        write!(stream, "{line} HTTP/1.0\r\n\r\n")?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response)?;
+        Ok(response)
+    };
+    exchange().map_err(|e| format!("{line}: {e}"))
+}
+
+/// El servidor web sirve los archivos de `www`, sin límite de tamaño, y rechaza
+/// lo que no debe.
+pub fn web() -> Result<(), String> {
+    let big: Vec<u8> = (0..600_000_u32).map(|i| (i % 251) as u8).collect();
+    let data = crate::root().join("build/disk-web.img");
+    let files: [(&str, &[u8]); 2] = [("www/index.html", b"from disk"), ("www/big.bin", &big)];
+    crate::apps::disk(&data, &files)?;
+    let media = Media {
+        live: None,
+        initrd: None,
+        packages: Some(bundle(&["logger", "httpd"])?),
+        install: None,
+        remove: None,
+        setup: None,
+        model: None,
+    };
+    let iso = build_media("nano-web", None, media)?.iso;
+    let port = free_port()?;
+    let drive = format!("file={},format=raw,if=none,id=w0", data.display());
+    let net = net_args(port);
+    let mut extra: Vec<&str> = net.iter().map(String::as_str).collect();
+    extra.extend(["-drive", &drive, "-device", "virtio-blk-pci,drive=w0"]);
+    let client = || {
+        let expect = |line: &str, status: &str, body: &[u8]| {
+            let got = fetch(port, line)?;
+            let start = format!("HTTP/1.0 {status}\r\n");
+            match got.starts_with(start.as_bytes()) && got.ends_with(body) {
+                true => Ok(()),
+                false => Err(format!("{line}: {} bytes", got.len())),
+            }
+        };
+        expect("GET /", "200 OK", b"\r\n\r\nfrom disk")?;
+        // Una descarga que nadie lee no hace esperar a las demás.
+        let mut stalled =
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|e| e.to_string())?;
+        write!(stalled, "GET /big.bin HTTP/1.0\r\n\r\n").map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_millis(300));
+        expect("GET /", "200 OK", b"from disk")?;
+        drop(stalled);
+        expect("GET /big.bin", "200 OK", &big)?;
+        expect("HEAD /", "200 OK", b"\r\n\r\n")?;
+        expect("GET /../secret", "403 Forbidden", b"")?;
+        expect("POST /", "405 Method Not Allowed", b"")?;
+        expect("GET /none", "404 Not Found", b"not found\n")
+    };
+    qemu::serve(
+        Some(&iso),
+        &extra,
+        "NANO net.listening",
+        &["logger http 403", "logger http 405"],
+        TIMEOUT * 3,
+        client,
+    )?;
+    println!("ok net::serves-files-from-disk");
+    Ok(())
 }
 
 fn boot(iso: Option<&Path>, disk: &Path, wanted: &[&str]) -> Result<String, String> {
@@ -243,6 +327,7 @@ fn medium(name: &str, install: Option<&str>, remove: Option<&str>) -> Result<Pat
 }
 
 pub fn run() -> Result<(), String> {
+    web()?;
     scan()?;
     let both = medium("nano-install-both", Some("server monitor"), None)?;
     let remove_monitor = medium("nano-remove-monitor", None, Some("monitor"))?;

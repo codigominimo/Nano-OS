@@ -157,6 +157,8 @@ Phase 4: quotas limit applications only and none exists by default. An administr
 
 Phase 5: the `ids` macro-module installs `secids` and `secmon`. `secids` gets from the kernel the attempts on closed ports (`SEC_PROBE`) and, when one source tries 8 different ones within 10 s, asks to ignore it for 60 s (`SEC_BLOCK`, 10 min at most). The gateway and this machine are never blocked; without `secids` the firewall works as before. Detection and response live in one service. Brute force needs no new response: there is no network login, and the console one is already slowed and reported (phase 2); the local console is never blocked. Slow scans or ones spread over several sources are not detected, and a forged source can get another host of the network blocked for a minute. No ARM64 or RISC-V.
 
+Phase 6 (in progress): the network serves up to 8 TCP connections at once, 4 at most per source, and still hands requests over one at a time; a stalled connection does not delay the others. `httpd` serves the files of `/0/www` (first volume) with no size limit: the kernel reads them as the client receives them, within its window. Web rules: only `GET` and `HEAD`; paths without `..`, hidden files, `%` codes or odd characters, checked again by the kernel (host and QEMU x86-64). HTTP only, unencrypted; ASCII names only; no congestion control; ARM64 and RISC-V only serve the fixed pages. The secrets vault is not done.
+
 **Tests:** each phase has host tests (policy, filter, counters, chain, with malformed input) and QEMU cases that attempt the attack and also check that legitimate use still works.
 
 ## Out of scope
