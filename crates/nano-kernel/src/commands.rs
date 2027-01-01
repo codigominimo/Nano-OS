@@ -48,13 +48,13 @@ fn tokens(line: &str) -> Vec<Token> {
 }
 
 /// Por qué una orden no ha podido.
-enum Problem {
+pub(crate) enum Problem {
     /// Sobre qué archivo.
     File(String, Failure),
     Usage,
 }
 
-fn on<T>(path: &str, result: Result<T, Failure>) -> Result<T, Problem> {
+pub(crate) fn on<T>(path: &str, result: Result<T, Failure>) -> Result<T, Problem> {
     result.map_err(|failure| Problem::File(path.into(), failure))
 }
 
@@ -101,7 +101,7 @@ impl Options<'_> {
     }
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub(crate) fn join(folder: &str, name: &str) -> String {
     format!("{}/{name}", folder.trim_end_matches('/'))
 }
 
@@ -259,7 +259,7 @@ fn transfer(
 }
 
 /// `mkdir`; con `parents`, las que falten y sin quejarse de las que ya estén.
-fn make(files: &mut Files, path: &str, parents: bool) -> Result<(), Failure> {
+pub(crate) fn make(files: &mut Files, path: &str, parents: bool) -> Result<(), Failure> {
     if !parents {
         return files.mkdir(path);
     }
@@ -433,6 +433,9 @@ fn one(
     if order == "find" {
         return find(files, words, out);
     }
+    if order == "tar" {
+        return crate::tar::run(files, words, out);
+    }
     let valued = matches!(order.as_str(), "head" | "tail").then_some('n');
     let options = options(words, valued);
     let rest = &options.rest;
@@ -467,6 +470,58 @@ fn one(
             out.extend_from_slice(text.as_bytes());
         }
         "ls" => list(files, &options, out)?,
+        "man" => {
+            let &[name] = rest.as_slice() else {
+                return Err(Problem::Usage);
+            };
+            match crate::man::page(name) {
+                Some(page) => out.extend_from_slice(page.as_bytes()),
+                None => {
+                    let none = tr!("no manual entry for", "no hay manual de");
+                    out.extend_from_slice(format!("man: {none} {name}\n").as_bytes());
+                    files.status = 1;
+                }
+            }
+        }
+        "sort" => {
+            let mut data = Vec::new();
+            for path in rest {
+                data.extend(on(path, files.whole(path))?);
+                // Dos archivos no deben pegar sus líneas.
+                if !data.is_empty() && !data.ends_with(b"\n") {
+                    data.push(b'\n');
+                }
+            }
+            if rest.is_empty() {
+                data = source(files, None, piped)?;
+            }
+            crate::textutils::sort(&data, |c| options.has(c), out);
+        }
+        "uniq" => {
+            let data = source(files, rest.first().copied(), piped)?;
+            crate::textutils::uniq(&data, |c| options.has(c), out);
+        }
+        "diff" => {
+            let &[a, b] = rest.as_slice() else {
+                return Err(Problem::Usage);
+            };
+            // `-` es lo que llega por la tubería.
+            let mut piped = piped;
+            let mut read = |path: &str| match path {
+                "-" => piped.take().ok_or(Problem::Usage),
+                _ => on(path, files.whole(path)),
+            };
+            let (old, new) = (read(a)?, read(b)?);
+            if old != new {
+                files.status = 1;
+                if old.contains(&0) || new.contains(&0) || options.has('q') {
+                    let text = tr!("files differ", "los archivos difieren");
+                    out.extend_from_slice(format!("diff: {a} {b}: {text}\n").as_bytes());
+                } else {
+                    crate::textutils::diff((a, b), &old, &new, options.has('u'), out);
+                }
+            }
+        }
         "dmesg" => out.extend_from_slice(system::messages().as_bytes()),
         // Los eventos de seguridad, solo para quien administra.
         "ausearch" if options.has('r') && crate::users::is_admin(files) => {
@@ -840,6 +895,67 @@ mod tests {
         assert_eq!(run("bob", "echo hi > /0/shared/bobs"), "");
         assert!(run("bob", "ls -l /0/shared/bobs").starts_with("-rw-r--r-- bob "));
         denied(run("ana", "echo x > /0/shared/bobs"));
+    }
+
+    #[test]
+    fn sorts_and_compares() {
+        let mut run = console();
+        for word in ["pear", "10", "apple", "9", "apple"] {
+            run(&format!("echo {word} >> n"));
+        }
+        assert_eq!(run("sort n"), "10\n9\napple\napple\npear\n");
+        assert_eq!(run("sort -n n | tail -2"), "9\n10\n");
+        assert_eq!(run("sort -ur n"), "pear\napple\n9\n10\n");
+        assert_eq!(run("sort n | uniq -c | grep apple"), "      2 apple\n");
+        assert_eq!(run("sort n | uniq -d"), "apple\n");
+        run("echo a > old");
+        run("echo b >> old");
+        run("echo c >> old");
+        run("echo a > new");
+        run("echo B >> new");
+        run("echo c >> new");
+        run("echo d >> new");
+        assert_eq!(run("diff old old"), "");
+        assert_eq!(run("diff old new"), "2c2\n< b\n---\n> B\n3a4\n> d\n");
+        assert_eq!(run("diff new old"), "2c2\n< B\n---\n> b\n4d3\n< d\n");
+        assert_eq!(
+            run("diff -u old new"),
+            "--- old\n+++ new\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n"
+        );
+        assert_eq!(
+            run("cat new | diff -q old -"),
+            "diff: old -: files differ\n"
+        );
+        for word in ["-2", "-10", "1.5", "007", "x", "1.25"] {
+            run(&format!("echo {word} >> m"));
+        }
+        assert_eq!(run("sort -n m"), "-10\n-2\nx\n1.25\n1.5\n007\n");
+        assert!(run("man sort").contains("sort [-r]"));
+        assert_eq!(run("man none"), "man: no manual entry for none\n");
+    }
+
+    #[test]
+    fn packs_and_unpacks() {
+        let mut run = console();
+        let long = "n".repeat(60);
+        run(&format!("mkdir -p d/{long} d/empty out"));
+        run(&format!("echo deep > d/{long}/{long}"));
+        run("echo top > d/top");
+        assert_eq!(run("tar -cf a.tar d"), "");
+        let list = run("tar tf a.tar");
+        assert!(
+            list.contains("d/top\n") && list.contains("d/empty/\n"),
+            "{list}"
+        );
+        assert_eq!(run("tar -xf a.tar -C out"), "");
+        assert_eq!(run(&format!("cat out/d/{long}/{long}")), "deep\n");
+        assert_eq!(run("cat out/d/top"), "top\n");
+        assert_eq!(run("ls out/d/empty"), "");
+        // Lo que falta no estropea el que había; lo que no es un tar, se dice.
+        assert!(run("tar -cf a.tar none").contains("no such file"));
+        assert_eq!(run("tar -tf a.tar"), list);
+        assert!(run("tar -tf d/top").contains("damaged"));
+        assert!(run("tar -czf b.tar d").starts_with("usage: tar"));
     }
 
     #[test]

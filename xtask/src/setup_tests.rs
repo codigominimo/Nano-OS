@@ -188,6 +188,34 @@ fn data_partition(iso: &Path) -> Result<(), String> {
         &["\npingüino en Cádiz", "\nes\n"],
     )?;
     println!("ok x86_64::writes-spanish");
+    // sort, uniq, diff, tar y man, sobre el disco de verdad.
+    let typed = [
+        (PROMPT, "mkdir -p /0/work/d /0/work/out && cd /0/work"),
+        (PROMPT, "echo b > d/f && echo a >> d/f && echo a >> d/f"),
+        (PROMPT, "sort d/f | uniq -c > n; cat n"),
+        (PROMPT, "sort d/f > s; diff d/f s; echo differs=$?"),
+        (PROMPT, "tar -cf t.tar d && tar -xf t.tar -C out"),
+        (PROMPT, "sha256sum d/f out/d/f; man tar"),
+        (PROMPT, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    let serial = run.serial.replace('\r', "");
+    let wanted = [
+        "\n      2 a\n      1 b",
+        "differs=1",
+        "  out/d/f",
+        "tar -c|-x|-t",
+    ];
+    contains(&serial, &wanted)?;
+    let sums: Vec<&str> = serial
+        .lines()
+        .filter(|l| l.ends_with("d/f") && l.find("  ") == Some(64))
+        .map(|l| &l[..64])
+        .collect();
+    if sums.len() != 2 || sums[0] != sums[1] {
+        return Err(format!("tar no devuelve lo mismo:\n{serial}"));
+    }
+    println!("ok x86_64::runs-everyday-commands");
     // El secreto sobrevive al reinicio y solo lo abre su contraseña.
     let typed = [
         (PROMPT, "vault set wifi"),
