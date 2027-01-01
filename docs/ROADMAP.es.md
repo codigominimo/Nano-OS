@@ -8,7 +8,7 @@ Los hitos van en orden y sin fechas. Cada uno se cierra solo cuando cumple su cr
 
 | Hito | Objetivo | Qué incluye | Se da por hecho cuando |
 |---|---|---|---|
-| **0.3** | Se instala en un PC real | claves de firma propias, corregir lo que falle en el equipo, publicar la versión | arranca solo desde disco en un portátil, guarda archivos, se actualiza y vuelve atrás |
+| **0.3** | Consola funcional | editor de texto; shell con comodines, `;`, `&&`, variables y scripts; `ñ` y acentos; control de procesos y servicios; órdenes habituales; instalación en un PC real con claves propias | instalado en un portátil se edita un archivo, se escribe un script y se deja un servicio en marcha sin salir de Nano OS |
 | **0.4** | Servidor utilizable por cable | HTTPS en el servidor web, SSH, renovación de DHCP, control de congestión | se administra a distancia y funciona 7 días seguidos sin reiniciar |
 | **0.5** | Arranque de confianza | Secure Boot con claves propias, TPM, ancla del registro probada en hardware | un kernel modificado no arranca en un equipo real |
 | **0.6** | Aplicaciones de terceros | catálogo remoto firmado, dependencias entre paquetes, recursos del paquete, red y azar para las aplicaciones, IPC | alguien escribe una aplicación con el SDK, la publica y otro equipo la instala |

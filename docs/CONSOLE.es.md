@@ -33,6 +33,21 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Sistema | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
 
+## Editor
+
+`nano archivo` abre el archivo, o lo empieza si no existe.
+
+| Tecla | Hace |
+|---|---|
+| Flechas, Inicio, Fin | Moverse |
+| Retroceso, Supr | Borrar |
+| Ctrl+O | Guardar |
+| Ctrl+X | Salir; si hay cambios, pregunta |
+| Ctrl+K | Cortar la línea (seguidas se juntan) |
+| Ctrl+U | Pegar lo cortado |
+
+Usa 80x24. Solo escribe ASCII (lo demás se ve como `?` y se conserva), no busca texto ni deshace, y abre hasta 512 KiB. Para editar un archivo llamado `install`, `list`, `run` o `remove`, escribe `nano ./list`: esas palabras gestionan paquetes.
+
 ## Tuberías y redirección
 
 ```

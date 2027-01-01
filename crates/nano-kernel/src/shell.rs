@@ -21,6 +21,8 @@ const HISTORY: usize = 100;
 const PAGE: usize = 20;
 const MORE: &str = "--More--";
 const CLEAR: &str = "\x1b[2J\x1b[H";
+/// Lo que sigue a `nano` y no es un archivo.
+const PACKAGE: [&str; 5] = ["install", "list", "run", "remove", "--help"];
 
 /// Cada orden y cómo se usa.
 pub const COMMANDS: &[(&str, &str)] = &[
@@ -64,7 +66,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ping", "ping [-c count] <host>"),
     (
         "nano",
-        "nano install <file.nano> | list | run <id> | remove <id>",
+        "nano <file> | install <file.nano> | list | run <id> | remove <id>",
     ),
     ("poweroff", "poweroff"),
     ("ps", "ps"),
@@ -167,6 +169,8 @@ pub struct Shell {
     pages: VecDeque<String>,
     /// Lo que se está preguntando, en vez de leer una orden.
     asking: Option<Ask>,
+    /// El editor, mientras está abierto: el teclado es suyo.
+    editing: Option<crate::editor::Editor>,
     /// Los usuarios de antes de cada `su`.
     previous: Vec<String>,
     started: bool,
@@ -189,6 +193,10 @@ fn show(out: &mut impl Write, bytes: &[u8]) {
 impl Shell {
     /// Una línea nueva o, con `less` a medias, la página siguiente.
     pub fn prompt(&mut self, out: &mut impl Write, files: &mut Files) {
+        if let Some(editor) = &mut self.editing {
+            editor.draw(out);
+            return;
+        }
         if let Some(text) = files.take_page() {
             self.pages = text.lines().map(String::from).collect();
         }
@@ -396,6 +404,18 @@ impl Shell {
             true => byte,
             false => self.sequence(byte)?,
         };
+        if let Some(editor) = &mut self.editing {
+            if byte == 0x1B {
+                self.escape.push(byte);
+            } else if editor.key(byte, files) {
+                editor.draw(out);
+            } else {
+                self.editing = None;
+                let _ = out.write_str(CLEAR);
+                self.prompt(out, files);
+            }
+            return None;
+        }
         match byte {
             0x1B => self.escape.push(byte),
             b'\r' | b'\n' => {
@@ -463,7 +483,22 @@ impl Shell {
                     }
                     _ => None,
                 };
+                // `nano` también instala paquetes: lo demás es un archivo.
+                let edit = match text.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                    ["nano", path] if !PACKAGE.contains(&path) => Some(path),
+                    _ => None,
+                };
                 match words.next() {
+                    _ if edit.is_some() => {
+                        let path = edit.unwrap_or_default();
+                        match crate::editor::Editor::open(files, path) {
+                            Ok(editor) => self.editing = Some(editor),
+                            Err(problem) => {
+                                let _ = writeln!(out, "nano: {path}: {problem}");
+                            }
+                        }
+                        None
+                    }
                     _ if install.is_some() => {
                         self.asking = install.map(|source| Ask::Install(source.into()));
                         None

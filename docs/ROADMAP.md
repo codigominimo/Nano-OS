@@ -8,7 +8,7 @@ Milestones go in order, without dates. Each one is closed only when it meets its
 
 | Milestone | Goal | Includes | Done when |
 |---|---|---|---|
-| **0.3** | Installs on a real PC | own signing keys, fixing what fails on the machine, publishing the release | it boots on its own from disk on a laptop, keeps files, updates and rolls back |
+| **0.3** | Working console | text editor; shell with wildcards, `;`, `&&`, variables and scripts; `ñ` and accents; process and service control; everyday commands; installation on a real PC with own keys | installed on a laptop, one edits a file, writes a script and leaves a service running without leaving Nano OS |
 | **0.4** | Usable wired server | HTTPS in the web server, SSH, DHCP renewal, congestion control | it is administered remotely and runs 7 days in a row without rebooting |
 | **0.5** | Trusted boot | Secure Boot with own keys, TPM, log anchor tested on hardware | a modified kernel does not boot on a real machine |
 | **0.6** | Third-party applications | signed remote catalog, dependencies between packages, package resources, network and randomness for applications, IPC | someone writes an application with the SDK, publishes it and another machine installs it |

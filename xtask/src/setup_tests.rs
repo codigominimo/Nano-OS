@@ -142,6 +142,18 @@ fn data_partition(iso: &Path) -> Result<(), String> {
         contains(&run.serial, &[wanted])?;
     }
     println!("ok x86_64::keeps-files-on-the-installed-disk");
+    // Lo escrito en el editor sigue ahí tras reiniciar.
+    let typed = [
+        (PROMPT, "nano /0/docs/two"),
+        // Dos líneas, Ctrl+O y Ctrl+X.
+        ("^X", "first\nsecond\x0f\x18"),
+        (PROMPT, "exit"),
+    ];
+    qemu::answer(&extra, &typed, TIMEOUT)?;
+    let typed = [(PROMPT, "cat /0/docs/two"), (PROMPT, "exit")];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    contains(&run.serial.replace('\r', ""), &["\nfirst\nsecond"])?;
+    println!("ok x86_64::edits-a-file");
     // El secreto sobrevive al reinicio y solo lo abre su contraseña.
     let typed = [
         (PROMPT, "vault set wifi"),

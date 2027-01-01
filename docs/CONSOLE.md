@@ -33,6 +33,21 @@ An application that computes without stopping is ended by the CPU time limit.
 | System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
 
+## Editor
+
+`nano file` opens the file, or starts it if it does not exist.
+
+| Key | Does |
+|---|---|
+| Arrows, Home, End | Move |
+| Backspace, Delete | Erase |
+| Ctrl+O | Save |
+| Ctrl+X | Exit; asks if there are changes |
+| Ctrl+K | Cut the line (consecutive cuts add up) |
+| Ctrl+U | Paste what was cut |
+
+It uses 80x24. It only types ASCII (anything else shows as `?` and is kept), has no search or undo, and opens up to 512 KiB. To edit a file called `install`, `list`, `run` or `remove`, type `nano ./list`: those words manage packages.
+
 ## Pipes and redirection
 
 ```

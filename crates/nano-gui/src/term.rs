@@ -25,6 +25,10 @@ pub struct Term {
     scale: u32,
     /// Signos leídos de una secuencia `ESC [` a medias.
     escape: u8,
+    /// Sus dos primeros números.
+    numbers: [u32; 2],
+    /// Vídeo inverso: así se ve el cursor de un editor.
+    inverse: bool,
 }
 
 impl Term {
@@ -37,6 +41,8 @@ impl Term {
             row: 0,
             scale: scale_for(width, height),
             escape: 0,
+            numbers: [0; 2],
+            inverse: false,
         };
         term.clear(paint);
         term
@@ -58,21 +64,30 @@ impl Term {
     /// borra el signo.
     pub fn put(&mut self, byte: u8, paint: Paint) {
         let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
-        // De las secuencias ANSI solo se atiende la de borrar la pantalla.
+        // Secuencias ANSI: posición (`H`), borrar (`J`, `K`) e inverso (`m`).
         match (self.escape, byte) {
             (0, 0x1B) => {
                 self.escape = 1;
                 return;
             }
             (0, _) => {}
-            (1, b'[') | (2, b'0'..=b'9' | b';') => {
-                self.escape = 2;
+            (1, b'[') => {
+                (self.escape, self.numbers) = (2, [0; 2]);
+                return;
+            }
+            (2 | 3, b'0'..=b'9') => {
+                let number = &mut self.numbers[usize::from(self.escape - 2)];
+                *number = (*number * 10 + u32::from(byte - b'0')).min(9999);
+                return;
+            }
+            (2 | 3, b';') => {
+                self.escape = 3;
                 return;
             }
             _ => {
-                self.escape = 0;
-                if byte == b'J' {
-                    self.clear(paint);
+                let was = core::mem::replace(&mut self.escape, 0);
+                if was >= 2 {
+                    self.command(byte, paint);
                 }
                 return;
             }
@@ -97,18 +112,41 @@ impl Term {
             return;
         }
         let (x, y) = (self.column * cell_x, self.row * cell_y);
-        self.fill(x, y, cell_x, cell_y, PAPER, paint);
+        let (paper, ink) = match self.inverse {
+            true => (INK, PAPER),
+            false => (PAPER, INK),
+        };
+        self.fill(x, y, cell_x, cell_y, paper, paint);
         let scale = self.scale;
         for line in 0..font::HEIGHT {
             let bits = font::row(byte, line);
             for dot in 0..font::WIDTH {
                 if bits & (0x80 >> dot) != 0 {
                     let (x, y) = (x + dot * scale, y + line * scale);
-                    self.fill(x, y, scale, scale, INK, paint);
+                    self.fill(x, y, scale, scale, ink, paint);
                 }
             }
         }
         self.column += 1;
+    }
+
+    fn command(&mut self, last: u8, paint: Paint) {
+        let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
+        let [first, second] = self.numbers;
+        match last {
+            b'H' => {
+                self.row = first.clamp(1, (self.height / cell_y).max(1)) - 1;
+                self.column = second.clamp(1, (self.width / cell_x).max(1)) - 1;
+            }
+            b'J' => self.clear(paint),
+            b'K' => {
+                let x = self.column * cell_x;
+                let y = self.row * cell_y;
+                self.fill(x, y, self.width.saturating_sub(x), cell_y, PAPER, paint);
+            }
+            b'm' => self.inverse = first == 7,
+            _ => {}
+        }
     }
 
     /// Borra el último signo de la línea.

@@ -17,6 +17,7 @@ pub mod bruteforce;
 pub mod catalog;
 mod commands;
 pub mod device;
+pub mod editor;
 pub mod entropy;
 pub mod exfat;
 pub mod ext4;
