@@ -1,4 +1,5 @@
 [dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 nano-abi = { path = "../nano-abi" }
 nano-pkg = { path = "../nano-pkg" }
