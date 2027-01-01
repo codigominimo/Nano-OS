@@ -12,5 +12,5 @@ goals:
   - Ser extensible mediante módulos y controladores en paquetes firmados
   - Cargar en cada equipo solo lo que necesita
 roadmap:
-  current: "0.3: consola funcional, empezando por el editor de texto, e instalación en un PC real"
-  next: "0.4: servidor utilizable por cable, con HTTPS y SSH"
+  current: "0.3: consola funcional; queda verla en un portátil desde la live"
+  next: "0.4: live con instalador, para instalar en un disco sin red"

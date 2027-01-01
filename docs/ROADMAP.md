@@ -8,18 +8,28 @@ Milestones go in order, without dates. Each one is closed only when it meets its
 
 | Milestone | Goal | Includes | Done when |
 |---|---|---|---|
-| **0.3** | Working console | text editor; shell with wildcards, `;`, `&&`, variables and scripts; `ñ` and accents; process and service control; everyday commands; installation on a real PC with own keys | installed on a laptop, one edits a file, writes a script and leaves a service running without leaving Nano OS |
-| **0.4** | Usable wired server | HTTPS in the web server, SSH, DHCP renewal, congestion control | it is administered remotely and runs 7 days in a row without rebooting |
-| **0.5** | Trusted boot | Secure Boot with own keys, TPM, log anchor tested on hardware | a modified kernel does not boot on a real machine |
-| **0.6** | Third-party applications | signed remote catalog, dependencies between packages, package resources, network and randomness for applications, IPC | someone writes an application with the SDK, publishes it and another machine installs it |
-| **0.7** | Desktop | windows, login, laptops (stage 6), sound, Wi-Fi (stage 7) | it is used on a laptop with no cable or serial console |
-| **1.0** | Stable on x86-64 | frozen ABI and disk formats, compatible updates, complete documentation | updating from 0.3 loses no data |
-| **1.x** | ARM64 and RISC-V on a par | Nano Security, screen and keyboard for applications, test on a real board | the three architectures pass the same tests |
+| **0.3** | Working console | text editor; shell with wildcards, `;`, `&&`, variables and scripts; `ñ` and accents; process and service control; everyday commands | booted from the live medium on a laptop, one edits a file, writes a script and leaves a service running without leaving Nano OS |
+| **0.4** | Live with installer | a single medium that boots to the console and installs without a network, choosing the disk and confirming before erasing; own keys | from the live medium it installs on an empty disk, and the installed system boots without the medium or a network |
+| **0.5** | Real hardware | disk, keyboard and screen on physical machines; fix what fails | installed from the live medium on at least one physical machine, it boots and meets the 0.3 criterion |
+| **1.0** | Stable console, x86-64 | frozen disk formats, compatible updates, complete documentation | all tests pass, it runs several days without failures and updating from 0.4 loses no data |
 
-- **Server before desktop:** it needs far fewer drivers.
+## After 1.0
+
+No order or dates yet.
+
+| Goal | Includes |
+|---|---|
+| Usable wired server | HTTPS in the web server, SSH, DHCP renewal, congestion control |
+| Trusted boot | Secure Boot with own keys, TPM, log anchor tested on hardware |
+| Third-party applications | signed remote catalog, dependencies between packages, package resources, network and randomness for applications, IPC |
+| Desktop | windows, login, laptops (stage 6), sound, Wi-Fi (stage 7) |
+| ARM64 and RISC-V on a par | Nano Security, screen and keyboard for applications, test on a real board |
+
+- **Console before anything else:** 1.0 is a console system that can be tried live and installed.
+- **No Secure Boot in 1.0:** it has to be turned off in the machine's firmware.
 - **x86-64 until 1.0:** ARM64 and RISC-V keep compiling and are completed afterwards.
+- The existing desktop is kept, but does not hold 1.0 back.
 - **Outside 1.0:** more AI, the `gaming` profile and 32 bits.
-- If Wi-Fi blocks 0.7, it moves to its own milestone.
 
 ## Phases
 
