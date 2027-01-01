@@ -149,7 +149,7 @@ dentro del SDK (`sys.rs`) y del guion de enlazado.
 de una memoria USB o disco FAT32 y en Nano OS:
 
 ```
-nano install /0/hola_0.1.0.nano
+nano install /1/hola_0.1.0.nano   # /0 en las live de ARM64 y RISC-V
 nano list
 nano run hola
 nano remove hola

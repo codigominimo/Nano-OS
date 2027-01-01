@@ -241,10 +241,14 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 ## Live image
 
 `cargo xtask iso live` builds `nanoos-live.iso`, `nanoos-live-arm64.img` and
-`nanoos-live-riscv64.img`. They boot straight into the desktop or console,
-run no installer and write to no disk. On ARM64 and RISC-V the desktop needs a
-virtio-gpu screen; without one you get the serial console.
+`nanoos-live-riscv64.img`. They run no installer and write to no disk on their
+own. On x86-64 the image boots to the console; `cargo xtask iso live desktop`
+makes it boot to the desktop. The ARM64 and RISC-V ones boot to the desktop,
+which needs a virtio-gpu screen; without one you get the serial console.
 
+On x86-64 the live session has a volume in memory, `/0`, with an eighth of the
+free memory: files, scripts and users live there and are lost on power off. The
+machine's disks follow as `/1`, `/2`…, and you can write to them yourself.
 ## Data partition
 
 If the disk has room (about 50 MiB or more in all), the installer formats what is left after the

@@ -798,7 +798,11 @@ fn isos(profile: &str) -> Result<(), String> {
     }
     let repository = setup_tests::host(REPOSITORY_PORT);
     if profile == "live" {
-        return live_media();
+        let wanted = env::args().nth(3);
+        return match wanted.as_deref().unwrap_or("core") {
+            wanted @ ("core" | "desktop") => live_media(wanted),
+            _ => Err("uso: cargo xtask iso live [core|desktop]".into()),
+        };
     }
     let (name, packages) = if profile == "base" {
         ("nanoos-base".to_string(), None)
@@ -825,11 +829,21 @@ fn isos(profile: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// El escritorio en vivo: arranca sin instalador y no escribe en ningún disco.
-fn live_media() -> Result<(), String> {
-    let programs = repo::programs("desktop", nano_kernel::module::Arch::X86_64)?;
+/// La imagen en vivo: arranca sin instalador en `profile`, la consola si no se
+/// pide el escritorio, y no escribe por su cuenta en ningún disco.
+fn live_media(profile: &str) -> Result<(), String> {
+    println!("{}", live_iso(profile)?.display());
+    for machine in ["arm64", "riscv64"] {
+        println!("{}", virt::live(machine)?.display());
+    }
+    Ok(())
+}
+
+/// La de x86-64.
+fn live_iso(profile: &str) -> Result<PathBuf, String> {
+    let programs = repo::programs(profile, nano_kernel::module::Arch::X86_64)?;
     let media = Media {
-        live: Some("desktop"),
+        live: Some(profile),
         initrd: None,
         packages: Some(bundle(&programs)?),
         install: None,
@@ -837,11 +851,7 @@ fn live_media() -> Result<(), String> {
         model: None,
         setup: None,
     };
-    println!("{}", build_media("nanoos-live", None, media)?.iso.display());
-    for machine in ["arm64", "riscv64"] {
-        println!("{}", virt::live(machine)?.display());
-    }
-    Ok(())
+    Ok(build_media("nanoos-live", None, media)?.iso)
 }
 
 fn main() -> ExitCode {

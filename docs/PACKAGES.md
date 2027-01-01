@@ -29,7 +29,7 @@ nano remove nano.calculator
 
 `app run` starts QEMU with `-no-reboot`: after `reboot`, run it again. The disk keeps what you installed.
 
-`/0` is the first volume; `df` lists them.
+`df` lists the volumes. In the x86-64 live session `/0` is in memory and the application disk is `/1`: use `/1/` there instead of `/0/`.
 
 If the application asks for permissions, `nano install` shows them and asks `[y/N]`;
 any answer but `y` cancels. Where it cannot ask (the desktop terminal, or with pipes

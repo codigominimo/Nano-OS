@@ -113,7 +113,7 @@ Copy the `.nano` ([format](PACKAGES.md)) to the root of a FAT32 disk or USB
 drive:
 
 ```
-nano install /0/hello_0.1.0.nano
+nano install /1/hello_0.1.0.nano   # /0 in the ARM64 and RISC-V live images
 nano list
 nano run hello
 nano remove hello

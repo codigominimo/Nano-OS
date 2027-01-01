@@ -110,7 +110,24 @@ pub fn console() -> Result<(), String> {
         extra.extend(NETWORK);
         qemu::answer(&extra, typed, TIMEOUT)
     })?;
-    data_partition(&iso)
+    data_partition(&iso)?;
+    live_session()
+}
+
+/// La live arranca en la consola y, sin ningún disco, tiene dónde escribir.
+fn live_session() -> Result<(), String> {
+    let iso = crate::live_iso("core")?.display().to_string();
+    let extra = ["-cdrom", iso.as_str()];
+    let typed = [
+        (PROMPT, "df"),
+        (PROMPT, "echo 'echo ran=$1' > /0/año && sh /0/año live"),
+        (PROMPT, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    let serial = run.serial.replace('\r', "");
+    contains(&serial, &["NANO live.volume=/0", "exFAT", "\nran=live"])?;
+    println!("ok x86_64::live-writes-without-disks");
+    Ok(())
 }
 
 /// En un disco con sitio, lo instalado guarda archivos sin otro disco.

@@ -241,9 +241,16 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 ## Imagen en vivo
 
 `cargo xtask iso live` genera `nanoos-live.iso`, `nanoos-live-arm64.img` y
-`nanoos-live-riscv64.img`. Arrancan directas en el escritorio o la consola,
-no abren el instalador ni escriben en ningún disco. En ARM64 y RISC-V el
-escritorio necesita una pantalla virtio-gpu; sin ella queda la consola serie.
+`nanoos-live-riscv64.img`. No abren el instalador ni escriben por su cuenta en
+ningún disco. En x86-64 la imagen arranca en la consola; con
+`cargo xtask iso live desktop`, en el escritorio. Las de ARM64 y RISC-V
+arrancan en el escritorio, que necesita una pantalla virtio-gpu; sin ella queda
+la consola serie.
+
+En x86-64 la sesión live tiene un volumen en memoria, `/0`, con una octava
+parte de la memoria libre: ahí quedan archivos, scripts y usuarios, que se
+pierden al apagar. Los discos del equipo van detrás, como `/1`, `/2`..., y
+tú puedes escribir en ellos.
 
 ## Partición de datos
 

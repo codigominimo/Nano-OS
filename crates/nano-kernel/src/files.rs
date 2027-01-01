@@ -1,7 +1,7 @@
 //! Las órdenes de archivos de la consola, como en Linux. La raíz `/` contiene
 //! los volúmenes FAT32 de todos los discos, numerados: `/0`, `/1`…
 
-use crate::install::Disk;
+use crate::install::{Disk, DiskError};
 use crate::perms::{self, ENTER, READ, WRITE};
 use crate::{exfat, ext4, fat32, ntfs};
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -30,6 +30,35 @@ pub struct Files {
     pub outbox: Vec<String>,
     /// Cómo acabó la última orden: 0 bien. Es `$?`.
     pub status: u8,
+}
+
+/// Un disco en memoria: lo escrito se pierde al apagar.
+struct Memory(&'static mut [u8]);
+
+impl Memory {
+    fn span(&mut self, sector: u64, length: usize) -> Result<&mut [u8], DiskError> {
+        let at = usize::try_from(sector)
+            .ok()
+            .and_then(|s| s.checked_mul(512));
+        at.and_then(|at| self.0.get_mut(at..at.checked_add(length)?))
+            .ok_or(DiskError)
+    }
+}
+
+impl Disk for Memory {
+    fn sectors(&self) -> u64 {
+        self.0.len() as u64 / 512
+    }
+
+    fn read(&mut self, sector: u64, data: &mut [u8]) -> Result<(), DiskError> {
+        data.copy_from_slice(self.span(sector, data.len())?);
+        Ok(())
+    }
+
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DiskError> {
+        self.span(sector, data.len())?.copy_from_slice(data);
+        Ok(())
+    }
 }
 
 /// Si la firma Ed25519 es de la clave del sistema.
@@ -396,6 +425,20 @@ impl Files {
         self.live = true;
     }
 
+    /// Formatea `memory` y la pone como volumen `/0`, por delante de los
+    /// discos. `false` si no cabe un volumen.
+    pub fn memory(&mut self, memory: &'static mut [u8]) -> bool {
+        // El formato cuenta con que lo no escrito está a cero.
+        memory.fill(0);
+        let mut disk = Memory(memory);
+        let sectors = disk.sectors();
+        let made = exfat::create(&mut disk, 0, sectors).is_ok();
+        if made {
+            self.disks.insert(0, Box::new(disk));
+        }
+        made
+    }
+
     /// Recordar el registro de seguridad fuera del disco.
     pub fn anchor_in(&mut self, anchor: Box<dyn crate::audit::Anchor>) {
         self.anchor = Some(anchor);
@@ -709,6 +752,23 @@ mod tests {
                 std::fs::write(alloc::format!("{path}.{name}"), all).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn puts_a_memory_volume_first() {
+        let mut files = Files::new(alloc::vec![Box::new(format(0))]);
+        assert!(!files.memory(Vec::leak(alloc::vec![0; 4096])));
+        assert!(files.memory(Vec::leak(alloc::vec![0xAA; 8 << 20])));
+        let mut run = |line: &str| {
+            let mut out = String::new();
+            files.run(line.as_bytes(), &mut out);
+            out
+        };
+        assert_eq!(run("ls /"), "0/\n1/\n");
+        assert_eq!(run("mkdir -p /0/etc"), "");
+        assert_eq!(run("echo ñandú > /0/etc/año"), "");
+        assert_eq!(run("cat /0/etc/año"), "ñandú\n");
+        assert_eq!(run("ls /1"), "");
     }
 
     #[test]
