@@ -253,7 +253,18 @@ impl Installer<'_> {
     fn list_disks(&mut self) {
         for (index, disk) in self.disks.iter().enumerate() {
             let mib = disk.sectors() * SECTOR as u64 / (1 << 20);
-            say!(self.console, "{} {index}: {mib} MiB", tr!("Disk", "Disco"));
+            let name = tr!("Disk", "Disco");
+            say!(self.console, "{name} {index}: {mib} MiB");
+        }
+        for (index, disk) in self.disks.iter_mut().enumerate() {
+            if nano_kernel::files::holds_live(disk.as_mut()) {
+                say!(
+                    self.console,
+                    "{} {index} {}",
+                    tr!("Disk", "Disco"),
+                    tr!("is the live medium.", "es el medio live.")
+                );
+            }
         }
         if self.disks.is_empty() {
             say!(
@@ -640,6 +651,10 @@ impl Installer<'_> {
             .filter(|&d| d < self.disks.len())
             .ok_or(Failure::NoDisk)?;
         let target: &mut Box<dyn Disk> = &mut self.disks[disk];
+        // Instalar encima borraría lo que se está usando para instalar.
+        if nano_kernel::files::holds_live(target.as_mut()) {
+            return Err(Failure::NoDisk);
+        }
         let sectors = target.sectors();
         let erase = nano_kernel::install::check(target.as_mut(), 0) == Err(InstallError::NotEmpty);
         let format = match sectors >= ASK_FORMAT {

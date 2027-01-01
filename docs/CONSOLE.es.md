@@ -33,7 +33,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
 | Servicios | `systemctl [status|start|stop|restart nombre]`, `kill <pid>` (solo administradores, salvo consultar) |
-| Sistema | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| Sistema | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `setup-nano` (solo en la sesión live), `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
 
 ## Editor

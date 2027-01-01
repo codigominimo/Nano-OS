@@ -262,7 +262,8 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
         files.push((b"CATALOG    ", catalog));
     }
     // Lo que arranca los discos que instale este medio.
-    let loader = match media.setup.is_some() || media.install.is_some() {
+    let installs = media.setup.is_some() || media.install.is_some() || media.live.is_some();
+    let loader = match installs {
         true => Some(compile("nano-loader", &[], "nano-loader")?),
         false => None,
     };
@@ -284,8 +285,10 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
         files.push((b"REMOVE     ", name.as_bytes()));
     }
     let iso = image::iso(&image::esp(&efi, &files)?);
-    if name == "nano-setup" {
-        usb_folder(&efi, &files)?;
+    match name {
+        "nano-setup" => usb_folder("usb", &efi, &files)?,
+        "nanoos-live" => usb_folder("usb-live", &efi, &files)?,
+        _ => {}
     }
     let out = root().join("build");
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -301,8 +304,8 @@ fn build_media(name: &str, feature: Option<&str>, media: Media) -> Result<Artifa
 
 /// Los mismos archivos que lleva la ISO, sueltos: copiados a una memoria USB en
 /// FAT32 arrancan en un equipo UEFI.
-fn usb_folder(efi: &[u8], files: &[(&[u8; 11], &[u8])]) -> Result<(), String> {
-    let out = root().join("build").join("usb");
+fn usb_folder(name: &str, efi: &[u8], files: &[(&[u8; 11], &[u8])]) -> Result<(), String> {
+    let out = root().join("build").join(name);
     if out.exists() {
         fs::remove_dir_all(&out).map_err(|e| e.to_string())?;
     }
@@ -799,9 +802,9 @@ fn isos(profile: &str) -> Result<(), String> {
     let repository = setup_tests::host(REPOSITORY_PORT);
     if profile == "live" {
         let wanted = env::args().nth(3);
-        return match wanted.as_deref().unwrap_or("core") {
-            wanted @ ("core" | "desktop") => live_media(wanted),
-            _ => Err("uso: cargo xtask iso live [core|desktop]".into()),
+        return match wanted.as_deref().unwrap_or("server") {
+            wanted @ ("server" | "desktop") => live_media(wanted),
+            _ => Err("uso: cargo xtask iso live [server|desktop]".into()),
         };
     }
     let (name, packages) = if profile == "base" {

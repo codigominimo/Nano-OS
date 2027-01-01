@@ -96,6 +96,7 @@ static HANDOFF: Exclusive<Handoff> = Exclusive(UnsafeCell::new(Handoff {
     initrd: None,
     packages: None,
     installer: None,
+    live_efi: None,
     selection: &[],
     removal: None,
     display: None,
@@ -122,6 +123,8 @@ struct Handoff {
     packages: Option<&'static [u8]>,
     /// El propio ejecutable, solo si el medio pide instalar.
     installer: Option<&'static [u8]>,
+    /// El cargador EFI de la sesión live, para instalarlo.
+    live_efi: Option<&'static [u8]>,
     /// Macromódulos que instalar.
     selection: &'static [u8],
     /// Macromódulo que quitar del disco.
@@ -183,9 +186,11 @@ pub unsafe extern "efiapi" fn efi_main(
         let display = uefi::display(services);
         let model = file("\\EFI\\NANO\\MODEL");
         let console = file("\\EFI\\NANO\\SESSION").is_some();
-        if file("\\EFI\\NANO\\LIVE").is_some() {
+        // Lo que `setup-nano` copiará al disco: este mismo arranque.
+        let live_efi = file("\\EFI\\NANO\\LIVE").and_then(|_| {
             cpu::LIVE.store(true, core::sync::atomic::Ordering::Relaxed);
-        }
+            file("\\EFI\\BOOT\\BOOTX64.EFI")
+        });
 
         let map = &mut *MAP.0.get();
         let map = match uefi::exit_boot_services(services, image, map) {
@@ -220,6 +225,7 @@ pub unsafe extern "efiapi" fn efi_main(
             initrd,
             packages,
             installer,
+            live_efi,
             selection: selection.unwrap_or_default(),
             removal,
             display,
@@ -393,7 +399,7 @@ extern "efiapi" fn run() -> ! {
                 console::unmirror();
             }
             // SAFETY: tablas propias activas, temporizador listo e IDT cargada.
-            unsafe {
+            let setup = unsafe {
                 process::run(
                     &mut frames,
                     &paging,
@@ -405,6 +411,31 @@ extern "efiapi" fn run() -> ! {
                     disks,
                 )
             };
+            if let (Some(mut disks), Some(efi)) = (setup, handoff.live_efi) {
+                installer::Installer {
+                    // SAFETY: la pantalla sigue mapeada y los programas acabaron.
+                    console: unsafe { console::Console::new(screen) },
+                    frames: Some(&mut frames),
+                    paging: &mut paging,
+                    regions,
+                    loader,
+                    drivers: Vec::new(),
+                    medium_drivers: handoff.drivers,
+                    disks: &mut disks,
+                    // Sin red: todo lo trae el medio.
+                    nic: None,
+                    network: None,
+                    devices: &devices,
+                    efi,
+                    boot: handoff.loader,
+                    bundle: handoff.packages,
+                    catalog: handoff.catalog,
+                    repository: b"",
+                    tsc_khz: handoff.tsc_khz,
+                    connections: 0,
+                }
+                .run();
+            }
         }
     }
     selftest::run(&mut frames, handoff.tsc_khz);

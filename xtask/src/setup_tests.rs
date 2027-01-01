@@ -116,7 +116,7 @@ pub fn console() -> Result<(), String> {
 
 /// La live arranca en la consola y, sin ningún disco, tiene dónde escribir.
 fn live_session() -> Result<(), String> {
-    let iso = crate::live_iso("core")?.display().to_string();
+    let iso = crate::live_iso("server")?.display().to_string();
     let extra = ["-cdrom", iso.as_str()];
     let typed = [
         (PROMPT, "df"),
@@ -127,6 +127,27 @@ fn live_session() -> Result<(), String> {
     let serial = run.serial.replace('\r', "");
     contains(&serial, &["NANO live.volume=/0", "exFAT", "\nran=live"])?;
     println!("ok x86_64::live-writes-without-disks");
+    // Desde la consola de la live a un disco vacío, sin red; después arranca
+    // ese disco solo.
+    let disk = blank_disk("disk-setup-nano.img")?;
+    let args = disk_args(&disk, "");
+    let installed: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut live = installed.clone();
+    live.extend(["-cdrom", iso.as_str(), "-boot", "order=d"]);
+    let typed = [
+        (PROMPT, "ps"),
+        (PROMPT, "setup-nano"),
+        ("What to install", "server"),
+        ("Target disk", "0"),
+        ("Type YES", "YES"),
+        ("press Enter to reboot", ""),
+    ];
+    let run = qemu::answer(&live, &typed, TIMEOUT)?;
+    contains(&run.serial, &["httpd", "NANO install=ok disk=0"])?;
+    let typed = [(PROMPT, "ps"), (PROMPT, "exit")];
+    let run = qemu::answer(&installed, &typed, TIMEOUT)?;
+    contains(&run.serial, &["httpd"])?;
+    println!("ok x86_64::installs-from-the-live-session");
     Ok(())
 }
 
