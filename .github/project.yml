@@ -1,0 +1,13 @@
+name: Nano OS
+description: >
+  Sistema operativo pequeño y modular, escrito desde cero en Rust, que arranca por UEFI en x86-64, ARM64 y RISC-V y carga solo lo que el equipo necesita.
+  Está en desarrollo y probado casi solo en QEMU.
+status: active
+phase: development
+category: operating-system
+featured: false
+goals:
+  - Usar los mínimos recursos posibles
+  - Ser portable entre arquitecturas, con un núcleo común
+  - Ser extensible mediante módulos y controladores en paquetes firmados
+  - Cargar en cada equipo solo lo que necesita
