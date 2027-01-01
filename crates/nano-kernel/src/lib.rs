@@ -55,6 +55,7 @@ pub mod quota;
 pub mod riscv_iommu;
 pub mod rndis;
 pub mod rtc;
+pub mod script;
 pub mod security;
 pub mod shell;
 pub mod smmu;

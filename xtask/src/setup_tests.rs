@@ -154,6 +154,21 @@ fn data_partition(iso: &Path) -> Result<(), String> {
     let run = qemu::answer(&extra, &typed, TIMEOUT)?;
     contains(&run.serial.replace('\r', ""), &["\nfirst\nsecond"])?;
     println!("ok x86_64::edits-a-file");
+    // Un script, y varias órdenes en una línea también tras una que falla al
+    // cargar, que la lleva el kernel de cada arquitectura.
+    let typed = [
+        (
+            PROMPT,
+            "echo 'cat /0/docs/t*o && echo script=$1' > /0/docs/s",
+        ),
+        (PROMPT, "sh /0/docs/s done"),
+        (PROMPT, "nosuch || free && echo chain=$?"),
+        (PROMPT, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    let wanted = ["\nsecond", "\nscript=done", "mem.free_kib=", "\nchain=0"];
+    contains(&run.serial.replace('\r', ""), &wanted)?;
+    println!("ok x86_64::runs-scripts");
     // El secreto sobrevive al reinicio y solo lo abre su contraseña.
     let typed = [
         (PROMPT, "vault set wifi"),

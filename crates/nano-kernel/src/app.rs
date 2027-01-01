@@ -415,6 +415,14 @@ impl Job {
     }
 
     /// La línea que cierra la ejecución.
+    /// El estado con el que acabó, para `True`; 130, detenida.
+    pub fn code(&self) -> u8 {
+        match self.status {
+            Some(Exit::Code(code)) => u8::try_from(code).unwrap_or(1),
+            _ => 130,
+        }
+    }
+
     pub fn report(&self, out: &mut dyn Write) {
         let name = &self.name;
         let _ = match self.status {

@@ -30,7 +30,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Hardware and log | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (administrators only), `dmesg`, `ausearch` ([security](SECURITY.md) events, administrators only), `date`, `uptime` |
 | Users | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
-| System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| System | `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
 
 ## Editor
@@ -57,11 +57,30 @@ echo "another line" >> notes
 
 They work between file and text commands, not with `ps`, `free` or applications.
 
+## Several commands, variables and scripts
+
+```
+mkdir /0/copy && cp *.txt /0/copy || echo "failed"
+name=report; echo $name $USER > /0/$name
+sh backup.sh today
+```
+
+| Type | It does |
+|---|---|
+| `a; b` | Runs `a`, then `b` |
+| `a && b`, `a \|\| b` | `b` only if `a` succeeded, or only if it failed |
+| `*`, `?` | The files that match, sorted; hidden ones only if you type the dot. With none, the word stays as typed |
+| `NAME=value`, `$NAME` | Variables; also `$USER`, `$HOME`, `$PWD` and `$?` (0 if the last command succeeded) |
+| `sh file [arguments]` | Runs its lines, with `$1`, `$2`… and `$#` |
+| `# …` | Comment |
+
+Single quotes keep everything as typed; double quotes only replace variables. Ctrl+C stops what is left when it kills an application or is pressed at a question. A line or script runs at most 10,000 commands.
+
 ## Differences from Linux
 
 - `/` holds the volumes: `/0`, `/1`… `df` lists them.
 - `grep` searches for plain text, not regular expressions.
-- There are no wildcards (`*`), variables or scripts.
+- The shell has no `if`, `for`, functions, `$(…)`, `export` or `~`; `sh` cannot be redirected.
 - `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
 - `lshw` lists each PCI device with the driver that took it, `-` when none did; `lshw -v` adds where its registers are. USB, I2C and SPI devices are listed too, without saying who drives them. See [Nano Hardware](HARDWARE.md).
 - `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.

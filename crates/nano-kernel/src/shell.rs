@@ -9,6 +9,7 @@
 
 use crate::files::Files;
 use crate::input::key;
+use crate::script::{self, Join, Variables};
 use crate::users::{self, Ask};
 use alloc::collections::VecDeque;
 use alloc::{string::String, vec::Vec};
@@ -21,6 +22,8 @@ const HISTORY: usize = 100;
 const PAGE: usize = 20;
 const MORE: &str = "--More--";
 const CLEAR: &str = "\x1b[2J\x1b[H";
+/// Lo más que ejecuta una línea: un script que se llama a sí mismo se acaba.
+const MOST: usize = 10_000;
 
 /// Cada orden y cómo se usa.
 pub const COMMANDS: &[(&str, &str)] = &[
@@ -75,6 +78,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rmdir", "rmdir <dir>..."),
     ("rmmod", "rmmod <module>"),
     ("sha256sum", "sha256sum [file]..."),
+    ("sh", "sh <file> [args]"),
     ("stat", "stat <path>..."),
     ("su", "su [name]"),
     ("tail", "tail [-n lines] [file]"),
@@ -173,6 +177,11 @@ pub struct Shell {
     /// Los usuarios de antes de cada `su`.
     previous: Vec<String>,
     started: bool,
+    /// Órdenes que faltan de la línea o del script.
+    queue: VecDeque<(Join, String)>,
+    variables: Variables,
+    /// Cuántas se han ejecutado desde la última línea tecleada.
+    ran: usize,
     /// `nano> `, con el nombre delante si no es el usuario de siempre.
     shown: String,
 }
@@ -226,18 +235,18 @@ impl Shell {
     }
 
     /// Un byte de la respuesta a una pregunta.
-    fn reply(&mut self, byte: u8, out: &mut impl Write, files: &mut Files) {
-        let Some(hidden) = self.asking.as_ref().map(Ask::hidden) else {
-            return;
-        };
+    fn reply(&mut self, byte: u8, out: &mut impl Write, files: &mut Files) -> Option<Command> {
+        let hidden = self.asking.as_ref().map(Ask::hidden)?;
         match byte {
             b'\r' | b'\n' => {
                 let _ = out.write_str("\n");
                 let text = String::from_utf8_lossy(&self.line).into_owned();
+                self.line.clear();
+                self.at = 0;
                 if let Some(ask) = self.asking.take() {
                     self.asking = ask.answer(&text, files, &mut self.previous, out);
                 }
-                self.prompt(out, files);
+                return self.resume(out, files);
             }
             8 | 127 => {
                 if self.line.pop().is_some() && !hidden {
@@ -246,6 +255,7 @@ impl Shell {
             }
             key::INTERRUPT => {
                 let _ = out.write_str("^C\n");
+                self.queue.clear();
                 // Sin identificarse no se sale de la pregunta.
                 self.asking = match self.asking {
                     Some(Ask::LoginPassword(_) | Ask::Login) => Some(Ask::Login),
@@ -261,6 +271,7 @@ impl Shell {
             }
             _ => {}
         }
+        None
     }
 
     fn move_to(&mut self, to: usize, out: &mut impl Write) {
@@ -412,12 +423,10 @@ impl Shell {
             if matches!(byte, b'q' | key::INTERRUPT) {
                 self.pages.clear();
             }
-            self.prompt(out, files);
-            return None;
+            return self.resume(out, files);
         }
         if self.asking.is_some() {
-            self.reply(byte, out, files);
-            return None;
+            return self.reply(byte, out, files);
         }
         let byte = match self.escape.is_empty() {
             true => byte,
@@ -431,7 +440,7 @@ impl Shell {
             } else {
                 self.editing = None;
                 let _ = out.write_str(CLEAR);
-                self.prompt(out, files);
+                return self.resume(out, files);
             }
             return None;
         }
@@ -477,8 +486,80 @@ impl Shell {
             }
             self.history.push(line.clone());
         }
-        let command = match line.as_slice() {
-            b"history" => {
+        self.ran = 0;
+        match script::split(core::str::from_utf8(&line).unwrap_or_default()) {
+            Ok(found) => self.queue = found.into(),
+            Err(_) => {
+                files.status = 2;
+                let _ = writeln!(out, "{}", tr!("syntax error", "error de sintaxis"));
+            }
+        }
+        self.resume(out, files)
+    }
+
+    /// Sigue con lo que falte de la línea o del script. La plataforma la llama
+    /// tras ejecutar cada orden; sin nada pendiente, pide la siguiente.
+    pub fn resume(&mut self, out: &mut impl Write, files: &mut Files) -> Option<Command> {
+        loop {
+            // Detenida con Ctrl+C: no se sigue.
+            if files.status == 130 {
+                self.queue.clear();
+            }
+            if self.asking.is_some() || self.editing.is_some() || !self.pages.is_empty() {
+                break;
+            }
+            let Some((join, text)) = self.queue.pop_front() else {
+                break;
+            };
+            let skip = match join {
+                Join::Then => false,
+                Join::And => files.status != 0,
+                Join::Or => files.status == 0,
+            };
+            if skip {
+                continue;
+            }
+            self.ran += 1;
+            if self.ran > MOST {
+                self.queue.clear();
+                let _ = writeln!(out, "{}", tr!("too many commands", "demasiadas órdenes"));
+                break;
+            }
+            if let Some(command) = self.statement(&text, out, files) {
+                return Some(command);
+            }
+        }
+        self.prompt(out, files);
+        None
+    }
+
+    /// Una orden ya separada. Devuelve la que deba ejecutar la plataforma.
+    fn statement(
+        &mut self,
+        text: &str,
+        out: &mut impl Write,
+        files: &mut Files,
+    ) -> Option<Command> {
+        if let Some((name, value)) = script::assignment(text) {
+            // El valor se expande, pero sin comillas alrededor.
+            let value = script::expand(value, &self.variables, files);
+            let value = value.trim_matches(['"', '\'']).into();
+            self.variables.named.insert(name.into(), value);
+            files.status = 0;
+            return None;
+        }
+        let line = script::expand(text, &self.variables, files);
+        if line.len() > LINE_BYTES {
+            // Cortarla podría nombrar otro archivo.
+            files.status = 1;
+            let _ = writeln!(out, "{}", tr!("line too long", "línea demasiado larga"));
+            return None;
+        }
+        files.status = 0;
+        let words: Vec<&str> = line.split_ascii_whitespace().collect();
+        match words[..] {
+            [] => None,
+            ["history"] => {
                 for (number, line) in self.history.iter().enumerate() {
                     let _ = write!(out, "{:4}  ", number + 1);
                     show(out, line);
@@ -486,48 +567,72 @@ impl Shell {
                 }
                 None
             }
-            b"exit" | b"logout" if users::leave(files, &mut self.previous) => None,
-            b"logout" if users::created(files) => {
+            ["exit" | "logout"] if users::leave(files, &mut self.previous) => None,
+            ["logout"] if users::created(files) => {
+                self.queue.clear();
                 self.asking = Some(Ask::Login);
                 None
             }
-            _ => {
-                let text = core::str::from_utf8(&line).unwrap_or_default();
-                let mut words = text.split_ascii_whitespace();
-                // Solo la orden a secas: con tuberías o redirección no se
-                // puede preguntar y la orden se niega sola.
-                let install = match text.split_ascii_whitespace().collect::<Vec<_>>()[..] {
-                    ["nano", "install", source] if crate::manager::warn(files, source, out) => {
-                        Some(source)
-                    }
-                    _ => None,
-                };
-                match words.next() {
-                    Some("edit") => {
-                        self.edit(words.next(), words.next(), out, files);
-                        None
-                    }
-                    _ if install.is_some() => {
-                        self.asking = install.map(|source| Ask::Install(source.into()));
-                        None
-                    }
-                    Some(order @ ("adduser" | "deluser" | "passwd" | "su" | "vault")) => {
-                        let words: Vec<&str> = words.collect();
-                        let previous = &mut self.previous;
-                        self.asking = users::command(order, &words, files, previous, out);
-                        None
-                    }
-                    _ => parse(&line, out),
-                }
+            ["sh", ..] => {
+                self.script(&words[1..], out, files);
+                None
+            }
+            ["edit", ..] => {
+                self.edit(words.get(1).copied(), words.get(2).copied(), out, files);
+                None
+            }
+            // Solo la orden a secas: con tuberías o redirección no se puede
+            // preguntar y la orden se niega sola.
+            ["nano", "install", source] if crate::manager::warn(files, source, out) => {
+                self.asking = Some(Ask::Install(source.into()));
+                None
+            }
+            [
+                order @ ("adduser" | "deluser" | "passwd" | "su" | "vault"),
+                ..,
+            ] => {
+                let previous = &mut self.previous;
+                self.asking = users::command(order, &words[1..], files, previous, out);
+                None
+            }
+            _ => parse(line.as_bytes(), out),
+        }
+    }
+
+    /// `sh <archivo> [argumentos]`: sus líneas van delante de lo pendiente.
+    fn script(&mut self, words: &[&str], out: &mut impl Write, files: &mut Files) {
+        let Some(&path) = words.first() else {
+            files.status = 2;
+            let _ = writeln!(out, "{}: sh <file> [args]", tr!("usage", "uso"));
+            return;
+        };
+        let data = match files.whole(path) {
+            Ok(data) => data,
+            Err(problem) => {
+                files.status = 1;
+                let _ = writeln!(out, "sh: {path}: {}", problem.explain());
+                return;
             }
         };
-        if command.is_none() {
-            self.prompt(out, files);
+        let mut found = Vec::new();
+        for (number, line) in String::from_utf8_lossy(&data).lines().enumerate() {
+            match script::split(line.trim()) {
+                Ok(statements) => found.extend(statements),
+                // Con un error no se ejecuta nada.
+                Err(_) => {
+                    files.status = 2;
+                    let error = tr!("syntax error in line", "error de sintaxis en la línea");
+                    let _ = writeln!(out, "sh: {path}: {error} {}", number + 1);
+                    return;
+                }
+            }
         }
-        command
+        self.variables.arguments = words.iter().map(|&w| w.into()).collect();
+        for statement in found.into_iter().rev() {
+            self.queue.push_front(statement);
+        }
     }
 }
-
 fn help(topic: &str, out: &mut impl Write) {
     if topic.is_empty() {
         let _ = write!(out, "{}:", tr!("commands", "órdenes"));
@@ -675,12 +780,13 @@ mod tests {
         // Como la plataforma: ejecuta las órdenes de archivos y vuelve a preguntar.
         let step = |console: &mut Console, text: &str| {
             console.out.clear();
-            if let Some(command) = console.typed(text) {
+            let mut next = console.typed(text);
+            while let Some(command) = next.take() {
                 let Command::File(line) = command else {
                     panic!("{command:?}");
                 };
                 console.files.run(line.bytes(), &mut console.out);
-                console.shell.prompt(&mut console.out, &mut console.files);
+                next = console.shell.resume(&mut console.out, &mut console.files);
             }
             console.out.clone()
         };
@@ -691,6 +797,19 @@ mod tests {
         assert!(!step(&mut console, "secret\n").contains("secret"));
         assert!(step(&mut console, "adduser ana\n").contains("already exists"));
         assert!(step(&mut console, "adduser Bad\n").contains("bad name"));
+        // Varias órdenes, variables, comodines y scripts.
+        let line = "cd /0; X=hi && echo $X $USER > one.log && echo $?\n";
+        let first = step(&mut console, line);
+        let shown = step(&mut console, "cat *.log\n");
+        assert!(shown.contains("hi "), "{first}|{shown}");
+        let shown = step(&mut console, "cat none || echo no; cat none && echo yes\n");
+        assert!(
+            shown.contains("\nno\n") && !shown.contains("\nyes"),
+            "{shown}"
+        );
+        step(&mut console, "echo 'echo arg=$1; sh run.sh $1' > run.sh\n");
+        assert!(step(&mut console, "sh run.sh loop\n").contains("too many commands"));
+        step(&mut console, "cd /\n");
         // El almacén: crear, releer y fallar la contraseña.
         crate::entropy::add(b"pruebas");
         assert!(step(&mut console, "vault set wifi\n").ends_with("Vault password: "));

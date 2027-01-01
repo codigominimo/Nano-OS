@@ -923,7 +923,9 @@ impl Runtime<'_, '_> {
             }
             Command::File(line) => self.files.run(line.bytes(), out),
             Command::Run(line) => {
-                self.start(line.bytes(), None, &mut Adapter(out));
+                if !self.start(line.bytes(), None, &mut Adapter(out)) {
+                    self.files.status = 127;
+                }
             }
         }
     }
@@ -1017,28 +1019,39 @@ pub fn run(
             println!("NANO shell=ready");
             shell.prompt(&mut Serial, &mut runtime.files);
         }
+        // La orden que tecleada o pendiente toca ejecutar.
+        let mut next = None;
         if runtime.foreground() && runtime.job.as_ref().is_some_and(|j| j.status.is_some()) {
             if let Some(mut job) = runtime.reap() {
                 pending.append(&mut job.input.queue);
                 job.report(&mut Serial);
+                runtime.files.status = job.code();
             }
-            shell.prompt(&mut Serial, &mut runtime.files);
+            next = shell.resume(&mut Serial, &mut runtime.files);
         }
-        if open
+        let mut typed = false;
+        if next.is_none()
+            && open
             && !runtime.foreground()
             && let Some(byte) = pending.pop_front().or_else(screen::key)
         {
             nano_kernel::system::set_clock(arch::rtc(), arch::counter() / frequency);
-            if let Some(command) = shell.feed(byte, &mut Serial, &mut runtime.files) {
-                let ends = matches!(command, Command::Exit | Command::Poweroff);
-                runtime.execute(command, &mut Serial);
-                if ends {
-                    break;
-                }
-                if !runtime.foreground() {
-                    shell.prompt(&mut Serial, &mut runtime.files);
-                }
+            next = shell.feed(byte, &mut Serial, &mut runtime.files);
+            typed = true;
+        }
+        let mut ends = false;
+        while let Some(command) = next.take() {
+            ends = matches!(command, Command::Exit | Command::Poweroff);
+            runtime.execute(command, &mut Serial);
+            if ends || runtime.foreground() {
+                break;
             }
+            next = shell.resume(&mut Serial, &mut runtime.files);
+        }
+        if ends {
+            break;
+        }
+        if typed {
             continue;
         }
         // Dormir hasta el siguiente tick.
