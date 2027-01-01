@@ -5,6 +5,7 @@ use crate::cpu::{inb, rdtsc};
 use crate::modules::{usb_input, virtio_gpu, virtio_input};
 use crate::serial::{self, Serial};
 use crate::uefi::Display;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::cell::UnsafeCell;
 use core::fmt;
@@ -13,19 +14,6 @@ use nano_gui::term::Term;
 use nano_kernel::input::Decoder;
 
 const LINE_MAX: usize = 120;
-
-/// La letra de pantalla no tiene tildes.
-fn plain(character: char) -> u8 {
-    match character {
-        'á' | 'Á' => b'a',
-        'é' | 'É' => b'e',
-        'í' | 'Í' => b'i',
-        'ó' | 'Ó' => b'o',
-        'ú' | 'Ú' => b'u',
-        'ñ' | 'Ñ' => b'n',
-        _ => u8::try_from(character).unwrap_or(b' '),
-    }
-}
 
 /// Pinta en `screen`, que quien la entrega mantiene mapeada.
 fn painter(screen: Display) -> impl FnMut(u32, u32, u32) {
@@ -65,6 +53,7 @@ impl Default for Keys {
             term: None,
             screen: None,
             keyboard: Decoder::default(),
+            typed: VecDeque::new(),
         })
     }
 }
@@ -91,6 +80,8 @@ pub struct Console {
     /// Ya mapeada por quien la entrega.
     screen: Option<Display>,
     keyboard: Decoder,
+    /// Lo que falta por entregar: una tecla puede dar varios bytes.
+    typed: VecDeque<u8>,
 }
 
 impl Console {
@@ -113,12 +104,13 @@ impl Console {
             term,
             screen,
             keyboard: Decoder::default(),
+            typed: VecDeque::new(),
         }
     }
     fn show(&mut self, text: &str) {
-        for character in text.chars() {
+        for byte in text.bytes() {
             if let (Some(term), Some(screen)) = (&mut self.term, self.screen) {
-                term.put(plain(character), &mut painter(screen));
+                term.put(byte, &mut painter(screen));
             }
         }
         virtio_gpu::present(true);
@@ -137,21 +129,23 @@ impl Console {
         if status & 0x21 == 0x01
             && let Some(Event::Key(key)) = self.keyboard.keyboard(inb(0x60))
         {
-            return Some(key);
+            self.typed.push_back(key);
+            while let Some(Event::Key(key)) = self.keyboard.more() {
+                self.typed.push_back(key);
+            }
         }
-        let mut typed = None;
+        let typed = &mut self.typed;
         let mut keep = |event| {
             if let Event::Key(key) = event {
-                typed.get_or_insert(key);
+                typed.push_back(key);
             }
         };
         usb_input::poll(&mut keep);
         virtio_input::poll(&mut keep);
         crate::i2c::poll(&mut keep);
         crate::usb_old::poll(&mut keep);
-        typed
+        self.typed.pop_front()
     }
-
     /// Espera una línea, mostrando lo que se escribe.
     pub fn line(&mut self) -> String {
         use fmt::Write;

@@ -30,7 +30,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `ausearch` (eventos de [seguridad](SECURITY.es.md), solo administradores), `date`, `uptime` |
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
-| Sistema | `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| Sistema | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
 
 ## Editor
@@ -46,7 +46,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Ctrl+K | Cortar la línea (seguidas se juntan) |
 | Ctrl+U | Pegar lo cortado |
 
-Usa 80x24. Solo escribe ASCII (lo demás se ve como `?` y se conserva), no busca texto ni deshace, y abre hasta 512 KiB.
+Usa 80x24. Escribe en UTF-8 (lo que no lo sea se ve como `?` y se conserva), no busca texto ni deshace, y abre hasta 512 KiB.
 
 ## Tuberías y redirección
 
@@ -75,6 +75,10 @@ sh copia.sh hoy
 | `# …` | Comentario |
 
 Las comillas simples lo dejan todo tal cual; las dobles, solo sustituyen variables. Ctrl+C detiene lo que quede cuando mata una aplicación o se pulsa en una pregunta. Una línea o un script ejecutan como mucho 10 000 órdenes.
+
+## Teclado
+
+`loadkeys es` o `loadkeys us` cambia la distribución al momento y la guarda en `/0/etc/keyboard`; `loadkeys` sola dice cuál está puesta. La pantalla dibuja las letras del español; los demás signos que no sean ASCII salen como `?`. Los nombres con ñ o tildes no caben en FAT32.
 
 ## Diferencias con Linux
 

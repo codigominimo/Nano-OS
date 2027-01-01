@@ -9,6 +9,8 @@ pub fn lit(text: &[u8], x: i32, y: i32) -> bool {
     };
     y < console_font::HEIGHT
         && text
-            .get((x / console_font::WIDTH) as usize)
-            .is_some_and(|&c| console_font::row(c, y) & (0x80 >> (x % console_font::WIDTH)) != 0)
+            .utf8_chunks()
+            .flat_map(|chunk| chunk.valid().chars())
+            .nth((x / console_font::WIDTH) as usize)
+            .is_some_and(|c| console_font::row(c, y) & (0x80 >> (x % console_font::WIDTH)) != 0)
 }

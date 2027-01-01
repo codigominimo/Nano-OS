@@ -169,6 +169,25 @@ fn data_partition(iso: &Path) -> Result<(), String> {
     let wanted = ["\nsecond", "\nscript=done", "mem.free_kib=", "\nchain=0"];
     contains(&run.serial.replace('\r', ""), &wanted)?;
     println!("ok x86_64::runs-scripts");
+    // La ñ y los acentos, en nombres y contenido; y el teclado que se elige
+    // sigue tras reiniciar.
+    let typed = [
+        (PROMPT, "echo 'pingüino en Cádiz' > /0/docs/año"),
+        (PROMPT, "loadkeys es"),
+        (PROMPT, "exit"),
+    ];
+    qemu::answer(&extra, &typed, TIMEOUT)?;
+    let typed = [
+        (PROMPT, "cat /0/docs/a*o"),
+        (PROMPT, "loadkeys"),
+        (PROMPT, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    contains(
+        &run.serial.replace('\r', ""),
+        &["\npingüino en Cádiz", "\nes\n"],
+    )?;
+    println!("ok x86_64::writes-spanish");
     // El secreto sobrevive al reinicio y solo lo abre su contraseña.
     let typed = [
         (PROMPT, "vault set wifi"),

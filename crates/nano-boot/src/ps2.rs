@@ -103,5 +103,8 @@ pub fn poll(decoder: &mut Decoder, queue: &mut Queue, absolute: bool) {
         {
             queue.push(event);
         }
+        while let Some(event) = decoder.more() {
+            queue.push(event);
+        }
     }
 }
