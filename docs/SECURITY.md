@@ -141,7 +141,7 @@ x86-64 first; ARM64 and RISC-V must keep compiling and stay pending. Logic goes 
 | 3 ✅ x86-64 | integrity: application signing and log on disk | unsigned package rejected (QEMU); an edited line or a deleted log detected (QEMU) |
 | 4 ✅ x86-64 | monitor, quotas and Server profile | installing `server` brings the essentials and removing it takes them away; a process with a quota does not exceed it |
 | 5 ✅ x86-64 | ids and ips | a simulated scan and brute force raise an alert and an expiring block; normal traffic causes no block |
-| 6 | vault and web | first need encryption with a protected key, several TCP connections and a real web server |
+| 6 ✅ x86-64 | vault and web | first need encryption with a protected key, several TCP connections and a real web server |
 
 Phase 3 changes how applications are installed and needs a decision on who signs. SMEP and SMAP can go into phase 0 or 1.
 

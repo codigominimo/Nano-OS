@@ -105,9 +105,9 @@ The digests in packages and index only detect damage. Before any remote install:
 5. A downloaded package must match the size and digest of the signed index.
 6. A key is revoked by publishing a new `keys` list; changing the root key needs a new system version.
 
-Until then, installing a local file trusts whoever copied it.
+None of this catalog design exists yet. What does exist: on x86-64, an application is only installed and run if it is [signed](SECURITY.md). On ARM64 and RISC-V, installing a local file trusts whoever copied it.
 
 ## Not yet
 
-- Signatures, remote catalog and dependencies between applications.
+- Remote catalog and dependencies between applications; signatures on ARM64 and RISC-V.
 - Applications read, write and delete files, but cannot read the resources of their package.
