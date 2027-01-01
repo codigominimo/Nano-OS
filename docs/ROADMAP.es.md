@@ -2,6 +2,27 @@
 
 [English](ROADMAP.md) · **Castellano**
 
+## Camino a la 1.0
+
+Los hitos van en orden y sin fechas. Cada uno se cierra solo cuando cumple su criterio.
+
+| Hito | Objetivo | Qué incluye | Se da por hecho cuando |
+|---|---|---|---|
+| **0.3** | Se instala en un PC real | claves de firma propias, corregir lo que falle en el equipo, publicar la versión | arranca solo desde disco en un portátil, guarda archivos, se actualiza y vuelve atrás |
+| **0.4** | Servidor utilizable por cable | HTTPS en el servidor web, SSH, renovación de DHCP, control de congestión | se administra a distancia y funciona 7 días seguidos sin reiniciar |
+| **0.5** | Arranque de confianza | Secure Boot con claves propias, TPM, ancla del registro probada en hardware | un kernel modificado no arranca en un equipo real |
+| **0.6** | Aplicaciones de terceros | catálogo remoto firmado, dependencias entre paquetes, recursos del paquete, red y azar para las aplicaciones, IPC | alguien escribe una aplicación con el SDK, la publica y otro equipo la instala |
+| **0.7** | Escritorio | ventanas, inicio de sesión, portátiles (etapa 6), sonido, Wi-Fi (etapa 7) | se usa en un portátil sin cable ni consola serie |
+| **1.0** | Estable en x86-64 | ABI y formatos de disco congelados, actualizaciones compatibles, documentación completa | actualizar desde la 0.3 no pierde datos |
+| **1.x** | ARM64 y RISC-V a la par | Nano Security, pantalla y teclado para aplicaciones, prueba en una placa real | las tres arquitecturas pasan la misma batería |
+
+- **Servidor antes que escritorio:** necesita muchos menos controladores.
+- **x86-64 hasta la 1.0:** ARM64 y RISC-V siguen compilando y se completan después.
+- **Fuera de la 1.0:** más IA, el perfil `gaming` y 32 bits.
+- Si Wi-Fi bloquea la 0.7, pasa a un hito propio.
+
+## Fases
+
 Cada fase entrega código, pruebas, regresión de las anteriores e informe en `reports/`.
 
 | Fase | Entrega | Aceptación |
@@ -40,7 +61,7 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 | Pantalla, teclado, ratón y reloj para las aplicaciones (ABI 5) | hecho en x86-64; pendiente en ARM64 y RISC-V |
 | [Nano Security](SECURITY.es.md), fases 0 a 6: capacidades, auditoría, cortafuegos, aplicaciones firmadas, cuotas, bloqueo de intrusos, servidor web y almacén de secretos | hecho en x86-64, verificado en host y QEMU; ARM64 y RISC-V solo en parte |
 
-Pendiente, sin orden decidido: acceso con usuario en la terminal del escritorio, catálogo remoto firmado de aplicaciones, HTTPS en el servidor web, SSH, Nano Security en ARM64 y RISC-V y más pruebas en hardware real.
+Lo pendiente está repartido en los hitos de [Camino a la 1.0](#camino-a-la-10).
 
 El subsistema de controladores tiene su inventario y sus etapas en [Nano Hardware](HARDWARE.es.md):
 
