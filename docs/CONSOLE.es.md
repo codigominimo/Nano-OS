@@ -26,6 +26,8 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 |---|---|
 | Archivos | `edit`, `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Texto | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
+| Comparar y empaquetar | `sort [-r] [-n] [-u] [-f]`, `uniq [-c] [-d] [-u] [-i]`, `diff [-u] [-q]`, `tar -c\|-x\|-t [-v] -f archivo [-C carpeta]` |
+| Ayuda | `help`, `man <orden>` |
 | Inspección | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `ausearch` (eventos de [seguridad](SECURITY.es.md), solo administradores), `date`, `uptime` |
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
@@ -88,6 +90,7 @@ Los servicios son los programas que arrancan con el sistema (`httpd`, `logger`�
 ## Diferencias con Linux
 
 - `/` contiene los volúmenes: `/0`, `/1`… `df` los enumera.
+- `tar` no comprime (no hay `-z`) y guarda nombres y contenido, no dueños, modos ni fechas; los archivos son ustar, que Linux lee. `sort` ordena por bytes y no tiene `-k`. Las páginas de `man` son cortas y no se pasan por páginas.
 - `grep` busca texto tal cual, no expresiones regulares.
 - El shell no tiene `if`, `for`, funciones, `$(…)`, `export` ni `~`; `sh` no se puede redirigir.
 - `date` enseña el reloj de la placa como UTC y `uptime` cuánto llevan en marcha los programas. `dmesg` guarda los últimos 64 KiB.

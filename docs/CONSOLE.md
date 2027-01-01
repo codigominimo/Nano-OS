@@ -26,6 +26,8 @@ An application that computes without stopping is ended by the CPU time limit.
 |---|---|
 | Files | `edit`, `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Text | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
+| Comparing and packing | `sort [-r] [-n] [-u] [-f]`, `uniq [-c] [-d] [-u] [-i]`, `diff [-u] [-q]`, `tar -c\|-x\|-t [-v] -f archive [-C dir]` |
+| Help | `help`, `man <command>` |
 | Inspecting | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware and log | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (administrators only), `dmesg`, `ausearch` ([security](SECURITY.md) events, administrators only), `date`, `uptime` |
 | Users | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
@@ -88,6 +90,7 @@ Services are the programs that start with the system (`httpd`, `logger`…). `sy
 ## Differences from Linux
 
 - `/` holds the volumes: `/0`, `/1`… `df` lists them.
+- `tar` does not compress (no `-z`) and keeps names and contents, not owners, modes or times; archives are ustar, which Linux reads. `sort` orders by bytes and has no `-k`. `man` pages are short and not paged.
 - `grep` searches for plain text, not regular expressions.
 - The shell has no `if`, `for`, functions, `$(…)`, `export` or `~`; `sh` cannot be redirected.
 - `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
