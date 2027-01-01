@@ -21,8 +21,6 @@ const HISTORY: usize = 100;
 const PAGE: usize = 20;
 const MORE: &str = "--More--";
 const CLEAR: &str = "\x1b[2J\x1b[H";
-/// Lo que sigue a `nano` y no es un archivo.
-const PACKAGE: [&str; 5] = ["install", "list", "run", "remove", "--help"];
 
 /// Cada orden y cómo se usa.
 pub const COMMANDS: &[(&str, &str)] = &[
@@ -40,6 +38,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("dmesg", "dmesg"),
     ("du", "du [-s] [path]"),
     ("echo", "echo <text> [> file | >> file]"),
+    ("edit", "edit <file>"),
     ("exit", "exit"),
     ("find", "find [dir] [-name pattern]"),
     ("free", "free"),
@@ -66,7 +65,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("ping", "ping [-c count] <host>"),
     (
         "nano",
-        "nano <file> | install <file.nano> | list | run <id> | remove <id>",
+        "nano install <file.nano> | list | run <id> | remove <id>",
     ),
     ("poweroff", "poweroff"),
     ("ps", "ps"),
@@ -385,6 +384,26 @@ impl Shell {
         }
     }
 
+    /// `edit <archivo>`: abre el editor.
+    fn edit(
+        &mut self,
+        path: Option<&str>,
+        extra: Option<&str>,
+        out: &mut impl Write,
+        files: &mut Files,
+    ) {
+        let (Some(path), None) = (path, extra) else {
+            let _ = writeln!(out, "{}: edit <file>", tr!("usage", "uso"));
+            return;
+        };
+        match crate::editor::Editor::open(files, path) {
+            Ok(editor) => self.editing = Some(editor),
+            Err(problem) => {
+                let _ = writeln!(out, "edit: {path}: {problem}");
+            }
+        }
+    }
+
     /// Un byte tecleado. Devuelve la orden al completar su línea; tras
     /// ejecutarla hay que volver a llamar a [`Self::prompt`].
     pub fn feed(&mut self, byte: u8, out: &mut impl Write, files: &mut Files) -> Option<Command> {
@@ -483,20 +502,9 @@ impl Shell {
                     }
                     _ => None,
                 };
-                // `nano` también instala paquetes: lo demás es un archivo.
-                let edit = match text.split_ascii_whitespace().collect::<Vec<_>>()[..] {
-                    ["nano", path] if !PACKAGE.contains(&path) => Some(path),
-                    _ => None,
-                };
                 match words.next() {
-                    _ if edit.is_some() => {
-                        let path = edit.unwrap_or_default();
-                        match crate::editor::Editor::open(files, path) {
-                            Ok(editor) => self.editing = Some(editor),
-                            Err(problem) => {
-                                let _ = writeln!(out, "nano: {path}: {problem}");
-                            }
-                        }
+                    Some("edit") => {
+                        self.edit(words.next(), words.next(), out, files);
                         None
                     }
                     _ if install.is_some() => {

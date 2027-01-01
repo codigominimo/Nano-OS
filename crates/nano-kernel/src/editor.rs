@@ -1,4 +1,4 @@
-//! Editor de texto de la consola, `nano <archivo>`, con las teclas de siempre:
+//! Editor de texto de la consola, `edit <archivo>`, con las teclas de siempre:
 //! Ctrl+O guarda, Ctrl+X sale, Ctrl+K corta la línea y Ctrl+U la pega.
 //!
 //! Dibuja en 80×24 con secuencias ANSI, así vale igual por el puerto serie y en
@@ -224,7 +224,7 @@ impl Editor {
             .left
             .min(self.column)
             .max((self.column + 1).saturating_sub(COLUMNS));
-        let mut title = format!("  nano  {}", self.path);
+        let mut title = format!("  edit  {}", self.path);
         if self.modified {
             title.push_str(tr!("  (modified)", "  (modificado)"));
         }
@@ -305,7 +305,7 @@ mod tests {
         let mut editor = Editor::open(&mut files, "/0/note").unwrap();
         let mut out = String::new();
         editor.draw(&mut out);
-        assert!(out.contains("nano  /0/note") && out.contains("^X"));
+        assert!(out.contains("edit  /0/note") && out.contains("^X"));
         assert!(press(&mut editor, &mut files, &[b'\n'; 40]));
         assert!(press(&mut editor, &mut files, &[b'z'; 100]));
         out.clear();

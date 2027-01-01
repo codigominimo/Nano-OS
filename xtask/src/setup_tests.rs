@@ -144,7 +144,7 @@ fn data_partition(iso: &Path) -> Result<(), String> {
     println!("ok x86_64::keeps-files-on-the-installed-disk");
     // Lo escrito en el editor sigue ahí tras reiniciar.
     let typed = [
-        (PROMPT, "nano /0/docs/two"),
+        (PROMPT, "edit /0/docs/two"),
         // Dos líneas, Ctrl+O y Ctrl+X.
         ("^X", "first\nsecond\x0f\x18"),
         (PROMPT, "exit"),

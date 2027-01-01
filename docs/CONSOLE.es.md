@@ -24,7 +24,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 
 | Área | Órdenes |
 |---|---|
-| Archivos | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
+| Archivos | `edit`, `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Texto | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspección | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `ausearch` (eventos de [seguridad](SECURITY.es.md), solo administradores), `date`, `uptime` |
@@ -35,7 +35,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 
 ## Editor
 
-`nano archivo` abre el archivo, o lo empieza si no existe.
+`edit archivo` abre el archivo, o lo empieza si no existe.
 
 | Tecla | Hace |
 |---|---|
@@ -46,7 +46,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Ctrl+K | Cortar la línea (seguidas se juntan) |
 | Ctrl+U | Pegar lo cortado |
 
-Usa 80x24. Solo escribe ASCII (lo demás se ve como `?` y se conserva), no busca texto ni deshace, y abre hasta 512 KiB. Para editar un archivo llamado `install`, `list`, `run` o `remove`, escribe `nano ./list`: esas palabras gestionan paquetes.
+Usa 80x24. Solo escribe ASCII (lo demás se ve como `?` y se conserva), no busca texto ni deshace, y abre hasta 512 KiB.
 
 ## Tuberías y redirección
 
