@@ -581,6 +581,9 @@ fn one(
                     }
                 }
             }
+            if matches == 0 {
+                files.status = 1;
+            }
             if options.has('c') {
                 out.extend_from_slice(format!("{matches}\n").as_bytes());
             }
@@ -676,6 +679,7 @@ pub fn run(files: &mut Files, line: &str, out: &mut dyn Write) {
             (Token::Write, None) => target = Some((false, None)),
             (Token::Append, None) => target = Some((true, None)),
             _ => {
+                files.status = 1;
                 let _ = writeln!(out, "{}", tr!("syntax error", "error de sintaxis"));
                 return;
             }
@@ -690,6 +694,7 @@ pub fn run(files: &mut Files, line: &str, out: &mut dyn Write) {
         let mut produced = Vec::new();
         let order = words.first().map_or("", String::as_str);
         if let Err(problem) = one(files, words, piped.take(), &mut produced) {
+            files.status = 1;
             let _ = match problem {
                 Problem::File(path, failure) => {
                     writeln!(out, "{order}: {path}: {}", failure.explain())

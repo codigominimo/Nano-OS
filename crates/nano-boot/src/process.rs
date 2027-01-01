@@ -657,28 +657,23 @@ impl Runtime {
             if let Some(mut job) = self.reap() {
                 terminal.pending.append(&mut job.input.queue);
                 job.report(&mut Serial);
+                self.files.status = job.code();
             }
-            terminal.shell.prompt(&mut Serial, &mut self.files);
+            let next = terminal.shell.resume(&mut Serial, &mut self.files);
+            self.commands(&mut terminal, next);
         }
-        while let Some(byte) = terminal.key() {
+        while !terminal.quit
+            && self.job.is_none()
+            && let Some(byte) = terminal.key()
+        {
             let now = crate::power::clock().map_or(0, |t| {
                 let [month, day, hour] = [t.month, t.day, t.hour].map(u64::from);
                 let [minute, second] = [t.minute, t.second].map(u64::from);
                 nano_kernel::system::epoch(u64::from(t.year), month, day, hour, minute, second)
             });
             nano_kernel::system::set_clock(now, timer::ticks() / 100);
-            if let Some(command) = terminal.shell.feed(byte, &mut Serial, &mut self.files) {
-                let exit = command == Command::Exit;
-                self.execute(command, &mut Serial);
-                if exit {
-                    terminal.quit = true;
-                    break;
-                }
-                if self.job.is_some() {
-                    break;
-                }
-                terminal.shell.prompt(&mut Serial, &mut self.files);
-            }
+            let next = terminal.shell.feed(byte, &mut Serial, &mut self.files);
+            self.commands(&mut terminal, next);
         }
         self.terminal = Some(terminal);
     }
@@ -694,6 +689,22 @@ impl Runtime {
             && !net.syslog(to, &lines)
         {
             let _ = writeln!(Serial, "NANO log.remote=unreachable");
+        }
+    }
+
+    /// Ejecuta `next` y lo que quede de su línea, hasta una aplicación.
+    fn commands(&mut self, terminal: &mut Terminal, mut next: Option<Command>) {
+        while let Some(command) = next.take() {
+            let exit = command == Command::Exit;
+            self.execute(command, &mut Serial);
+            if exit {
+                terminal.quit = true;
+                break;
+            }
+            if self.job.is_some() {
+                break;
+            }
+            next = terminal.shell.resume(&mut Serial, &mut self.files);
         }
     }
 
@@ -730,7 +741,9 @@ impl Runtime {
             Command::Exit => {}
             Command::File(line) => self.files.run(line.bytes(), out),
             Command::Run(line) => {
-                self.start(line.bytes(), None, &mut Serial);
+                if !self.start(line.bytes(), None, &mut Serial) {
+                    self.files.status = 127;
+                }
             }
         }
     }

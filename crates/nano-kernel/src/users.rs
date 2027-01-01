@@ -385,6 +385,7 @@ pub(crate) fn command(
     match run(order, words, files, previous, out) {
         Ok(ask) => ask,
         Err(problem) => {
+            files.status = 1;
             let _ = if problem.is_empty() {
                 let usage = crate::shell::COMMANDS.iter().find(|c| c.0 == order);
                 writeln!(

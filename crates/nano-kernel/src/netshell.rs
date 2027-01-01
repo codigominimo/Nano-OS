@@ -180,6 +180,7 @@ pub fn run(service: Option<&mut Service>, files: &mut Files, line: &[u8], out: &
         return;
     };
     let Some(service) = service else {
+        files.status = 1;
         let _ = writeln!(out, "{order}: {}", tr!("no network", "sin red"));
         return;
     };
@@ -202,6 +203,7 @@ pub fn run(service: Option<&mut Service>, files: &mut Files, line: &[u8], out: &
         _ => Err(String::new()),
     };
     if let Err(problem) = result {
+        files.status = 1;
         let _ = if problem.is_empty() {
             let usage = crate::shell::COMMANDS.iter().find(|c| c.0 == order);
             let usage = usage.map_or(order, |c| c.1);

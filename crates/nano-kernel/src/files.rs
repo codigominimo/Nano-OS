@@ -28,6 +28,8 @@ pub struct Files {
     pub(crate) anchor: Option<Box<dyn crate::audit::Anchor>>,
     /// Líneas del registro que esperan salir hacia otra máquina.
     pub outbox: Vec<String>,
+    /// Cómo acabó la última orden: 0 bien. Es `$?`.
+    pub status: u8,
 }
 
 /// Si la firma Ed25519 es de la clave del sistema.
@@ -385,6 +387,7 @@ impl Files {
             anchor: None,
             live: false,
             outbox: Vec::new(),
+            status: 0,
         }
     }
 

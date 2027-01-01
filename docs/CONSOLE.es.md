@@ -30,7 +30,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `ausearch` (eventos de [seguridad](SECURITY.es.md), solo administradores), `date`, `uptime` |
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
-| Sistema | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| Sistema | `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
 
 ## Editor
@@ -57,11 +57,30 @@ echo "otra línea" >> notas
 
 Funcionan entre las órdenes de archivos y de texto, no con `ps`, `free` ni con las aplicaciones.
 
+## Varias órdenes, variables y scripts
+
+```
+mkdir /0/copia && cp *.txt /0/copia || echo "no se pudo"
+nombre=informe; echo $nombre $USER > /0/$nombre
+sh copia.sh hoy
+```
+
+| Se escribe | Hace |
+|---|---|
+| `a; b` | Ejecuta `a` y luego `b` |
+| `a && b`, `a \|\| b` | `b` solo si `a` fue bien, o solo si falló |
+| `*`, `?` | Los archivos que encajan, en orden; los ocultos, solo si se pide el punto. Sin ninguno, se queda como está |
+| `NOMBRE=valor`, `$NOMBRE` | Variables; además `$USER`, `$HOME`, `$PWD` y `$?` (0 si la anterior fue bien) |
+| `sh archivo [argumentos]` | Ejecuta sus líneas, con `$1`, `$2`… y `$#` |
+| `# …` | Comentario |
+
+Las comillas simples lo dejan todo tal cual; las dobles, solo sustituyen variables. Ctrl+C detiene lo que quede cuando mata una aplicación o se pulsa en una pregunta. Una línea o un script ejecutan como mucho 10 000 órdenes.
+
 ## Diferencias con Linux
 
 - `/` contiene los volúmenes: `/0`, `/1`… `df` los enumera.
 - `grep` busca texto tal cual, no expresiones regulares.
-- No hay comodines (`*`), variables ni scripts.
+- El shell no tiene `if`, `for`, funciones, `$(…)`, `export` ni `~`; `sh` no se puede redirigir.
 - `date` enseña el reloj de la placa como UTC y `uptime` cuánto llevan en marcha los programas. `dmesg` guarda los últimos 64 KiB.
 - `lshw` enumera cada dispositivo PCI con el controlador que se lo quedó, o `-` si ninguno; `lshw -v` añade dónde están sus registros. También lista los dispositivos USB, I2C y SPI, sin decir quién los lleva. Ver [Nano Hardware](HARDWARE.es.md).
 - `lspci` y `lsusb` enseñan números, no nombres: lo que había al arrancar o se ha conectado después.
