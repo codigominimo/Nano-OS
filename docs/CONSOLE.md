@@ -30,6 +30,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Hardware and log | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (administrators only), `dmesg`, `ausearch` ([security](SECURITY.md) events, administrators only), `date`, `uptime` |
 | Users | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
+| Services | `systemctl [status|start|stop|restart name]`, `kill <pid>` (administrators only, except to look) |
 | System | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
 
@@ -76,6 +77,10 @@ sh backup.sh today
 
 Single quotes keep everything as typed; double quotes only replace variables. Ctrl+C stops what is left when it kills an application or is pressed at a question. A line or script runs at most 10,000 commands.
 
+## Services
+
+Services are the programs that start with the system (`httpd`, `logger`…). `systemctl` lists them with their state, `ps` shows their number, and `systemctl stop`, `start` and `restart` (or `kill`) stop and reopen them; rebooting brings them all back. `systemctl status` leaves `True` at 3 if it is stopped. x86-64 only.
+
 ## Keyboard
 
 `loadkeys es` or `loadkeys us` changes the layout at once and saves it in `/0/etc/keyboard`; `loadkeys` alone says which is set. The screen draws the Spanish letters; other non-ASCII signs show as `?`. FAT32 does not take names with ñ or accents.
@@ -88,7 +93,7 @@ Single quotes keep everything as typed; double quotes only replace variables. Ct
 - `date` shows the board clock as UTC and `uptime` how long programs have been running. `dmesg` keeps the last 64 KiB.
 - `lshw` lists each PCI device with the driver that took it, `-` when none did; `lshw -v` adds where its registers are. USB, I2C and SPI devices are listed too, without saying who drives them. See [Nano Hardware](HARDWARE.md).
 - `lspci` and `lsusb` show numbers, not names, and what was there at boot or plugged in since.
-- Network commands block the machine until they end and Ctrl+C does not stop them. `wget` speaks plain HTTP only, and the file goes to the current folder (`-O -` shows it).
+- Network commands block the machine until they end; Ctrl+C stops them (not on ARM64 or RISC-V). There are no background jobs (`&`). `wget` speaks plain HTTP only, and the file goes to the current folder (`-O -` shows it).
 - `less` goes forward only: space for more, `q` to leave.
 
 ## Users
