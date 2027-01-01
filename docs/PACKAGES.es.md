@@ -105,9 +105,9 @@ Los resúmenes de paquetes e índice solo detectan daños. Antes de instalar nad
 5. Un paquete descargado debe coincidir en tamaño y resumen con el índice firmado.
 6. Una clave se revoca publicando una lista `keys` nueva; cambiar la clave raíz exige una versión nueva del sistema.
 
-Hasta entonces, instalar un archivo local es confiar en quien lo copió.
+Nada de este diseño de catálogo existe todavía. Lo que sí hay: en x86-64, una aplicación solo se instala y ejecuta si está [firmada](SECURITY.es.md). En ARM64 y RISC-V, instalar un archivo local es confiar en quien lo copió.
 
 ## Todavía no
 
-- Firmas, catálogo remoto y dependencias entre aplicaciones.
+- Catálogo remoto y dependencias entre aplicaciones; firmas en ARM64 y RISC-V.
 - Las aplicaciones leen, escriben y borran archivos, pero no leen los recursos de su paquete.

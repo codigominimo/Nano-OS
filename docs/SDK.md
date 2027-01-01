@@ -97,7 +97,7 @@ and asks for confirmation.
 deletes a file or an empty folder and `create_dir` makes a folder.
 
 Pending: package resources, child processes, IPC, background execution, windows,
-audio, network, clock and randomness.
+audio, network and randomness. Screen, input and clock exist on x86-64 (ABI 5); windows do not.
 
 ## Architectures
 

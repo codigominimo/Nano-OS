@@ -141,7 +141,7 @@ Primero x86-64; ARM64 y RISC-V deben seguir compilando y quedan pendientes. La l
 | 3 ✅ x86-64 | integrity: firma de aplicaciones y registro en disco | paquete sin firma rechazado (QEMU); línea cambiada o registro borrado (QEMU), detectado |
 | 4 ✅ x86-64 | monitor, cuotas y perfil Server | instalar `server` trae lo esencial y quitarlo lo retira; un proceso con cuota no la supera |
 | 5 ✅ x86-64 | ids e ips | un escaneo y una fuerza bruta simulados generan alerta y bloqueo que caduca; tráfico normal, ningún bloqueo |
-| 6 | vault y web | requieren antes cifrado con clave protegida, varias conexiones TCP y un servidor web real |
+| 6 ✅ x86-64 | vault y web | requieren antes cifrado con clave protegida, varias conexiones TCP y un servidor web real |
 
 La fase 3 cambia el formato de instalación de aplicaciones y necesita decidir quién firma. SMEP y SMAP pueden entrar en la fase 0 o 1.
 

@@ -130,7 +130,7 @@ borra un archivo o una carpeta vacía y `create_dir` crea una carpeta.
 
 Sin módulo en el SDK hasta que exista en el sistema: los recursos del paquete, procesos
  hijos, IPC, segundo plano, ventanas,
-audio, red, reloj y azar.
+audio, red y azar. Pantalla, entrada y reloj existen en x86-64 (ABI 5); las ventanas no.
 
 ## Compilar para cada arquitectura
 

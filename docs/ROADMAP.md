@@ -25,7 +25,7 @@ Run-time loadable modules are decided after phase 5, with cost data.
 
 | Deliverable | State |
 |---|---|
-| Application SDK and `.nano` packages | done; signatures and remote catalog pending |
+| Application SDK and `.nano` packages | done; application signatures on x86-64 (on ARM64 and RISC-V pending); remote application catalog pending |
 | [Console](CONSOLE.md): line editing, file and text commands, pipes, hardware and network commands | done; `cargo xtask console` passes on x86-64, ARM64 and RISC-V |
 | Users and file permissions | done; verified in QEMU on x86-64, ARM64 and RISC-V |
 | Reading, writing, deleting and creating files from applications (ABI 3) | done; verified in QEMU on all three |
@@ -38,8 +38,9 @@ Run-time loadable modules are decided after phase 5, with cost data.
 | Dynamic memory for applications (ABI 4) | done; verified on host and QEMU on all three |
 | No CPU time limit for console applications; `Ctrl+C` stops them | done; verified on host and QEMU on all three |
 | Screen, keyboard, mouse and clock for applications (ABI 5) | done on x86-64; pending on ARM64 and RISC-V |
+| [Nano Security](SECURITY.md), phases 0 to 6: capabilities, audit, firewall, signed applications, quotas, intrusion blocking, web server and secrets vault | done on x86-64, verified on host and QEMU; ARM64 and RISC-V only partly |
 
-Pending, with no order decided: login in the desktop terminal, signed remote catalog, more testing on real hardware.
+Pending, with no order decided: login in the desktop terminal, signed remote application catalog, HTTPS in the web server, SSH, Nano Security on ARM64 and RISC-V, more testing on real hardware.
 
 The driver subsystem has its inventory and stages in [Nano Hardware](HARDWARE.md):
 

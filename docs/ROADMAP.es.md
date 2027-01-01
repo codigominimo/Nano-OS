@@ -25,7 +25,7 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 
 | Entrega | Estado |
 |---|---|
-| SDK de aplicaciones y paquetes `.nano` | hecho; faltan las firmas y el catálogo remoto |
+| SDK de aplicaciones y paquetes `.nano` | hecho; firmas de aplicaciones en x86-64 (pendientes en ARM64 y RISC-V); falta el catálogo remoto de aplicaciones |
 | [Consola](CONSOLE.es.md): edición de línea, órdenes de archivos y texto, tuberías, órdenes de hardware y de red | hecho; `cargo xtask console` pasa en x86-64, ARM64 y RISC-V |
 | Usuarios y permisos de archivos | hecho; verificado en QEMU en x86-64, ARM64 y RISC-V |
 | Leer, escribir, borrar y crear archivos desde las aplicaciones (ABI 3) | hecho; verificado en QEMU en las tres |
@@ -38,8 +38,9 @@ Los módulos cargables en tiempo de ejecución se deciden tras la fase 5, con da
 | Memoria dinámica para las aplicaciones (ABI 4) | hecho; verificado en host y QEMU en las tres |
 | Sin límite de CPU para las aplicaciones de consola; `Ctrl+C` las para | hecho; verificado en host y QEMU en las tres |
 | Pantalla, teclado, ratón y reloj para las aplicaciones (ABI 5) | hecho en x86-64; pendiente en ARM64 y RISC-V |
+| [Nano Security](SECURITY.es.md), fases 0 a 6: capacidades, auditoría, cortafuegos, aplicaciones firmadas, cuotas, bloqueo de intrusos, servidor web y almacén de secretos | hecho en x86-64, verificado en host y QEMU; ARM64 y RISC-V solo en parte |
 
-Pendiente, sin orden decidido: acceso con usuario en la terminal del escritorio, catálogo remoto firmado y más pruebas en hardware real.
+Pendiente, sin orden decidido: acceso con usuario en la terminal del escritorio, catálogo remoto firmado de aplicaciones, HTTPS en el servidor web, SSH, Nano Security en ARM64 y RISC-V y más pruebas en hardware real.
 
 El subsistema de controladores tiene su inventario y sus etapas en [Nano Hardware](HARDWARE.es.md):
 
