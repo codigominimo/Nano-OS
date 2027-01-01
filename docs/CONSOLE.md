@@ -24,7 +24,7 @@ An application that computes without stopping is ended by the CPU time limit.
 
 | Area | Commands |
 |---|---|
-| Files | `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
+| Files | `edit`, `ls [-l] [-a]`, `cd`, `pwd`, `cat`, `cp [-r]`, `mv`, `rm [-r] [-f]`, `mkdir [-p]`, `rmdir`, `touch`, `df`, `lsblk` |
 | Text | `echo`, `head [-n N]`, `tail [-n N]`, `grep [-i] [-v] [-n] [-c]`, `wc [-l] [-w] [-c]`, `less` |
 | Inspecting | `find [-name]`, `du [-s]`, `stat`, `hexdump`, `sha256sum` |
 | Hardware and log | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (administrators only), `dmesg`, `ausearch` ([security](SECURITY.md) events, administrators only), `date`, `uptime` |
@@ -32,6 +32,21 @@ An application that computes without stopping is ended by the CPU time limit.
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
 | System | `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
+
+## Editor
+
+`edit file` opens the file, or starts it if it does not exist.
+
+| Key | Does |
+|---|---|
+| Arrows, Home, End | Move |
+| Backspace, Delete | Erase |
+| Ctrl+O | Save |
+| Ctrl+X | Exit; asks if there are changes |
+| Ctrl+K | Cut the line (consecutive cuts add up) |
+| Ctrl+U | Paste what was cut |
+
+It uses 80x24. It only types ASCII (anything else shows as `?` and is kept), has no search or undo, and opens up to 512 KiB.
 
 ## Pipes and redirection
 

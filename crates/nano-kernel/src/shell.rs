@@ -38,6 +38,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("dmesg", "dmesg"),
     ("du", "du [-s] [path]"),
     ("echo", "echo <text> [> file | >> file]"),
+    ("edit", "edit <file>"),
     ("exit", "exit"),
     ("find", "find [dir] [-name pattern]"),
     ("free", "free"),
@@ -167,6 +168,8 @@ pub struct Shell {
     pages: VecDeque<String>,
     /// Lo que se está preguntando, en vez de leer una orden.
     asking: Option<Ask>,
+    /// El editor, mientras está abierto: el teclado es suyo.
+    editing: Option<crate::editor::Editor>,
     /// Los usuarios de antes de cada `su`.
     previous: Vec<String>,
     started: bool,
@@ -189,6 +192,10 @@ fn show(out: &mut impl Write, bytes: &[u8]) {
 impl Shell {
     /// Una línea nueva o, con `less` a medias, la página siguiente.
     pub fn prompt(&mut self, out: &mut impl Write, files: &mut Files) {
+        if let Some(editor) = &mut self.editing {
+            editor.draw(out);
+            return;
+        }
         if let Some(text) = files.take_page() {
             self.pages = text.lines().map(String::from).collect();
         }
@@ -377,6 +384,26 @@ impl Shell {
         }
     }
 
+    /// `edit <archivo>`: abre el editor.
+    fn edit(
+        &mut self,
+        path: Option<&str>,
+        extra: Option<&str>,
+        out: &mut impl Write,
+        files: &mut Files,
+    ) {
+        let (Some(path), None) = (path, extra) else {
+            let _ = writeln!(out, "{}: edit <file>", tr!("usage", "uso"));
+            return;
+        };
+        match crate::editor::Editor::open(files, path) {
+            Ok(editor) => self.editing = Some(editor),
+            Err(problem) => {
+                let _ = writeln!(out, "edit: {path}: {problem}");
+            }
+        }
+    }
+
     /// Un byte tecleado. Devuelve la orden al completar su línea; tras
     /// ejecutarla hay que volver a llamar a [`Self::prompt`].
     pub fn feed(&mut self, byte: u8, out: &mut impl Write, files: &mut Files) -> Option<Command> {
@@ -396,6 +423,18 @@ impl Shell {
             true => byte,
             false => self.sequence(byte)?,
         };
+        if let Some(editor) = &mut self.editing {
+            if byte == 0x1B {
+                self.escape.push(byte);
+            } else if editor.key(byte, files) {
+                editor.draw(out);
+            } else {
+                self.editing = None;
+                let _ = out.write_str(CLEAR);
+                self.prompt(out, files);
+            }
+            return None;
+        }
         match byte {
             0x1B => self.escape.push(byte),
             b'\r' | b'\n' => {
@@ -464,6 +503,10 @@ impl Shell {
                     _ => None,
                 };
                 match words.next() {
+                    Some("edit") => {
+                        self.edit(words.next(), words.next(), out, files);
+                        None
+                    }
                     _ if install.is_some() => {
                         self.asking = install.map(|source| Ask::Install(source.into()));
                         None
