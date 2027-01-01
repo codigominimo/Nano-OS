@@ -33,7 +33,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Users | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
 | Services | `systemctl [status|start|stop|restart name]`, `kill <pid>` (administrators only, except to look) |
-| System | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| System | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `setup-nano` (live session only), `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
 
 ## Editor

@@ -43,6 +43,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("echo", "echo <text> [> file | >> file]"),
     ("edit", "edit <file>"),
     ("exit", "exit"),
+    ("setup-nano", "setup-nano"),
     ("find", "find [dir] [-name pattern]"),
     ("free", "free"),
     ("grep", "grep [-i] [-v] [-n] [-c] <text> [file]"),
@@ -155,6 +156,8 @@ pub enum Command {
     File(Line),
     /// `kill` o `systemctl`, entera: ver [`crate::services`].
     Service(Line),
+    /// Instalar desde la sesión live.
+    Setup,
     /// Una orden de red, entera: la ejecuta [crate::network_command].
     Network(Line),
     /// Retirar un controlador cargado.
@@ -831,6 +834,7 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
         b"reboot" => Some(Command::Reboot),
         b"poweroff" | b"shutdown" | b"halt" => Some(Command::Poweroff),
         b"exit" | b"logout" => Some(Command::Exit),
+        b"setup-nano" => Some(Command::Setup),
         b"" => None,
         b"uname" | b"uname -a" => {
             let _ = writeln!(out, "Nano OS {}", env!("CARGO_PKG_VERSION"));

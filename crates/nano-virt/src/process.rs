@@ -907,7 +907,7 @@ impl Runtime<'_, '_> {
                 // Aquí Ctrl+C todavía no las corta.
                 nano_kernel::network_command(net, files, line.bytes(), &mut || false, out);
             }
-            Command::Service(_) => {
+            Command::Service(_) | Command::Setup => {
                 self.files.status = 1;
                 let _ = writeln!(out, "not available on this platform");
             }

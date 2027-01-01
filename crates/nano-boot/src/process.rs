@@ -193,6 +193,8 @@ struct Runtime {
     typed_ahead: VecDeque<u8>,
     /// Archivos que se están enviando: respuesta, ruta, enviado y tamaño.
     transfers: Vec<(u32, String, u64, u64)>,
+    /// Se pidió `setup-nano`: al cerrar la sesión se abre el instalador.
+    setup: bool,
 }
 
 static RUNTIME: Exclusive<*mut Runtime> = Exclusive(UnsafeCell::new(core::ptr::null_mut()));
@@ -250,7 +252,8 @@ pub unsafe fn run(
     model: Option<&'static [u8]>,
     console: bool,
     disks: Vec<Box<dyn Disk>>,
-) {
+) -> Option<Vec<Box<dyn Disk>>> {
+    let mut setup = None;
     let live = crate::cpu::LIVE.load(core::sync::atomic::Ordering::Relaxed);
     // Antes de medir: el volumen de la sesión live no se devuelve.
     let memory = live.then(|| session_volume(frames)).flatten();
@@ -305,6 +308,7 @@ pub unsafe fn run(
             detector: None,
             detected: 0,
             transfers: Vec::new(),
+            setup: false,
         });
         for &(program, image) in programs {
             let mut owned = Vec::new();
@@ -387,10 +391,15 @@ pub unsafe fn run(
             "NANO processes exited={} killed={}",
             runtime.exited, runtime.killed
         );
+        if runtime.setup {
+            let files = core::mem::replace(&mut runtime.files, Files::new(Vec::new()));
+            setup = Some(files.into_disks());
+        }
     }
     let leaked =
         free_before - frames.free_bytes() + heap::used_bytes().saturating_sub(heap_before) as u64;
     let _ = writeln!(Serial, "NANO processes.leaked_bytes={leaked}");
+    setup
 }
 
 fn release(frames: &mut FrameAllocator, owned: &[u64]) {
@@ -731,7 +740,7 @@ impl Runtime {
         while let Some(command) = next.take() {
             let exit = command == Command::Exit;
             self.execute(command, &mut Serial);
-            if exit {
+            if exit || self.setup {
                 terminal.quit = true;
                 break;
             }
@@ -906,6 +915,19 @@ impl Runtime {
                 crate::hardware::remove(line.bytes(), admin, out);
             }
             Command::Exit => {}
+            Command::Setup => {
+                let admin = nano_kernel::is_admin(&mut self.files);
+                let live = crate::cpu::LIVE.load(core::sync::atomic::Ordering::Relaxed);
+                self.setup = live && admin;
+                if !self.setup {
+                    self.files.status = 1;
+                    let why = match live {
+                        true => tr!("permission denied", "permiso denegado"),
+                        false => tr!("only in the live session", "solo en la sesión live"),
+                    };
+                    let _ = writeln!(out, "setup-nano: {why}");
+                }
+            }
             Command::File(line) => self.files.run(line.bytes(), out),
             Command::Run(line) => {
                 if !self.start(line.bytes(), None, &mut Serial) {

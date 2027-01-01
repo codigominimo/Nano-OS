@@ -53,6 +53,10 @@ fn about(name: &str) -> Option<&'static str> {
             "Edita un archivo de texto en pantalla."
         ),
         "exit" | "logout" => tr!("Leave the session.", "Sale de la sesión."),
+        "setup-nano" => tr!(
+            "Install Nano OS on a disk, from the live session.",
+            "Instala Nano OS en un disco, desde la sesión live."
+        ),
         "find" => tr!(
             "List a folder and what it holds. -name takes * and ?.",
             "Lista una carpeta y lo que contiene. -name admite * y ?."

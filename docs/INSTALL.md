@@ -249,6 +249,22 @@ which needs a virtio-gpu screen; without one you get the serial console.
 On x86-64 the live session has a volume in memory, `/0`, with an eighth of the
 free memory: files, scripts and users live there and are lost on power off. The
 machine's disks follow as `/1`, `/2`…, and you can write to them yourself.
+
+The x86-64 image also carries the `server` profile: `httpd` and `secmon` run
+from boot (without a network `httpd` says so).
+
+### Installing from the live session
+
+As an administrator, type `setup-nano`. It ends the session and opens the
+installer on the same medium, without a network: choose what to install
+(`server`, or `core` for the console alone), the disk and the format, and
+confirm with `YES` (`ERASE` if the disk has data). The disk holding the live
+medium is pointed out and refused. The desktop is not on this medium.
+
+To boot it from a USB stick, copy the contents of `build/usb-live` to one
+formatted as FAT32. Installing from the live session has only been tested in
+QEMU, from the CD image.
+
 ## Data partition
 
 If the disk has room (about 50 MiB or more in all), the installer formats what is left after the

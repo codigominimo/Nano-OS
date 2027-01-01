@@ -24,6 +24,8 @@ pub struct Files {
     pub(crate) verify: Option<Verify>,
     /// Sesión live: los discos son del equipo y el sistema no escribe en ellos.
     pub(crate) live: bool,
+    /// Si el primer disco es el volumen en memoria.
+    in_memory: bool,
     /// Donde se ancla el registro de seguridad.
     pub(crate) anchor: Option<Box<dyn crate::audit::Anchor>>,
     /// Líneas del registro que esperan salir hacia otra máquina.
@@ -289,6 +291,13 @@ impl Volume {
     }
 }
 
+/// Si `disk` es el medio del que arranca la sesión live.
+pub fn holds_live(disk: &mut dyn Disk) -> bool {
+    partitions(disk).into_iter().any(|start| {
+        fat32::open(disk, start).is_some_and(|v| v.read(disk, b"EFI/NANO/LIVE", 8).is_ok())
+    })
+}
+
 /// Dónde puede empezar un volumen: el disco entero y sus particiones MBR o GPT.
 pub(crate) fn partitions(disk: &mut dyn Disk) -> Vec<u64> {
     let mut found = alloc::vec![0];
@@ -415,6 +424,7 @@ impl Files {
             verify: None,
             anchor: None,
             live: false,
+            in_memory: false,
             outbox: Vec::new(),
             status: 0,
         }
@@ -423,6 +433,14 @@ impl Files {
     /// En una sesión live el registro de seguridad solo queda en memoria.
     pub fn live(&mut self) {
         self.live = true;
+    }
+
+    /// Los discos del equipo, sin el volumen en memoria.
+    pub fn into_disks(mut self) -> Vec<Box<dyn Disk>> {
+        if self.in_memory {
+            self.disks.remove(0);
+        }
+        self.disks
     }
 
     /// Formatea `memory` y la pone como volumen `/0`, por delante de los
@@ -435,6 +453,7 @@ impl Files {
         let made = exfat::create(&mut disk, 0, sectors).is_ok();
         if made {
             self.disks.insert(0, Box::new(disk));
+            self.in_memory = true;
         }
         made
     }
@@ -769,6 +788,14 @@ mod tests {
         assert_eq!(run("echo ñandú > /0/etc/año"), "");
         assert_eq!(run("cat /0/etc/año"), "ñandú\n");
         assert_eq!(run("ls /1"), "");
+        let mut disks = files.into_disks();
+        assert_eq!(disks.len(), 1);
+        assert!(!holds_live(disks[0].as_mut()));
+        let mut files = Files::new(disks);
+        for line in ["mkdir -p /0/EFI/NANO", "echo 1 > /0/EFI/NANO/LIVE"] {
+            files.run(line.as_bytes(), &mut String::new());
+        }
+        assert!(holds_live(files.into_disks()[0].as_mut()));
     }
 
     #[test]

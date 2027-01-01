@@ -252,6 +252,22 @@ parte de la memoria libre: ahí quedan archivos, scripts y usuarios, que se
 pierden al apagar. Los discos del equipo van detrás, como `/1`, `/2`..., y
 tú puedes escribir en ellos.
 
+La imagen de x86-64 lleva además el perfil `server`: `httpd` y `secmon` corren
+desde el arranque (sin red, `httpd` lo dice).
+
+### Instalar desde la sesión live
+
+Como administrador, escribe `setup-nano`. Cierra la sesión y abre el
+instalador del mismo medio, sin red: elige qué instalar (`server`, o `core`
+para la consola sola), el disco y el formato, y confirma con `SI` en
+castellano o `YES` en inglés (`BORRAR` o `ERASE` si el disco tiene datos).
+El disco del medio live se señala y se rechaza. El escritorio no va en este
+medio.
+
+Para arrancarlo desde una memoria USB, copia el contenido de `build/usb-live`
+a una formateada en FAT32. Instalar desde la live solo se ha probado en QEMU,
+con la imagen de CD.
+
 ## Partición de datos
 
 Si el disco tiene sitio (unos 50 MiB o más en total), el instalador formatea lo que queda tras el
