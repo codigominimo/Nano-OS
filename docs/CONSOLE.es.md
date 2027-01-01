@@ -30,6 +30,7 @@ A una aplicación que calcula sin parar la detiene el límite de tiempo de CPU.
 | Hardware y registro | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (solo administradores), `dmesg`, `ausearch` (eventos de [seguridad](SECURITY.es.md), solo administradores), `date`, `uptime` |
 | Usuarios | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Red | `ip`, `ping [-c N]`, `nslookup`, `wget [-O archivo]` |
+| Servicios | `systemctl [status|start|stop|restart nombre]`, `kill <pid>` (solo administradores, salvo consultar) |
 | Sistema | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Aplicaciones | `nano install`, `list`, `run`, `remove` |
 
@@ -76,6 +77,10 @@ sh copia.sh hoy
 
 Las comillas simples lo dejan todo tal cual; las dobles, solo sustituyen variables. Ctrl+C detiene lo que quede cuando mata una aplicación o se pulsa en una pregunta. Una línea o un script ejecutan como mucho 10 000 órdenes.
 
+## Servicios
+
+Los servicios son los programas que arrancan con el sistema (`httpd`, `logger`…). `systemctl` los enumera con su estado, `ps` enseña su número, y `systemctl stop`, `start` y `restart` (o `kill`) los paran y vuelven a abrir; al reiniciar el equipo vuelven todos. `systemctl status` deja `True` en 3 si está parado. Solo en x86-64.
+
 ## Teclado
 
 `loadkeys es` o `loadkeys us` cambia la distribución al momento y la guarda en `/0/etc/keyboard`; `loadkeys` sola dice cuál está puesta. La pantalla dibuja las letras del español; los demás signos que no sean ASCII salen como `?`. Los nombres con ñ o tildes no caben en FAT32.
@@ -88,7 +93,7 @@ Las comillas simples lo dejan todo tal cual; las dobles, solo sustituyen variabl
 - `date` enseña el reloj de la placa como UTC y `uptime` cuánto llevan en marcha los programas. `dmesg` guarda los últimos 64 KiB.
 - `lshw` enumera cada dispositivo PCI con el controlador que se lo quedó, o `-` si ninguno; `lshw -v` añade dónde están sus registros. También lista los dispositivos USB, I2C y SPI, sin decir quién los lleva. Ver [Nano Hardware](HARDWARE.es.md).
 - `lspci` y `lsusb` enseñan números, no nombres: lo que había al arrancar o se ha conectado después.
-- Las órdenes de red ocupan la máquina hasta que acaban y Ctrl+C no las corta. `wget` solo habla HTTP sin cifrar y deja el archivo en la carpeta actual (`-O -` lo enseña).
+- Las órdenes de red ocupan la máquina hasta que acaban; Ctrl+C las corta (en ARM64 y RISC-V, no). No hay trabajos en segundo plano (`&`). `wget` solo habla HTTP sin cifrar y deja el archivo en la carpeta actual (`-O -` lo enseña).
 - `less` solo avanza: espacio para seguir, `q` para salir.
 
 ## Usuarios

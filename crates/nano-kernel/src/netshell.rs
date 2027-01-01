@@ -10,6 +10,25 @@ use core::fmt::Write;
 use embedded_io::{Read, Write as _};
 use nano_abi::tr;
 
+/// Ctrl+C a mitad de una orden: el reloj salta y todos los plazos vencen.
+struct Stop<'a> {
+    asked: &'a mut dyn FnMut() -> bool,
+    /// Lecturas del reloj desde que se pidió; 0, no se ha pedido.
+    since: u64,
+}
+
+impl Stop<'_> {
+    fn clock<'a>(&'a mut self, real: &'a mut dyn FnMut() -> u64) -> impl FnMut() -> u64 + 'a {
+        move || {
+            if self.since > 0 || (self.asked)() {
+                self.since += 1;
+            }
+            // Cada vez más tarde: ni los datos que sigan llegando lo alargan.
+            real() + (self.since << 32)
+        }
+    }
+}
+
 fn address(ip: [u8; 4]) -> String {
     let [a, b, c, d] = ip;
     alloc::format!("{a}.{b}.{c}.{d}")
@@ -54,13 +73,19 @@ fn body(response: &[u8]) -> Result<&[u8], String> {
     }
 }
 
-fn lookup(service: &mut Service, config: &Config, host: &str) -> Result<[u8; 4], String> {
+fn lookup(
+    service: &mut Service,
+    stop: &mut Stop,
+    config: &Config,
+    host: &str,
+) -> Result<[u8; 4], String> {
     if let Some(ip) = literal(host) {
         return Ok(ip);
     }
     let (nic, clock) = service.parts();
+    let mut clock = stop.clock(clock);
     let id = clock() as u16;
-    netcfg::resolve(nic, config, host, id, clock)
+    netcfg::resolve(nic, config, host, id, &mut clock)
         .map_err(|_| alloc::format!("{host}: {}", tr!("unknown host", "nombre desconocido")))
 }
 
@@ -81,19 +106,30 @@ fn ip(service: &mut Service, out: &mut dyn Write) {
     }
 }
 
-fn ping(service: &mut Service, words: &[&str], out: &mut dyn Write) -> Result<(), String> {
+fn ping(
+    service: &mut Service,
+    stop: &mut Stop,
+    words: &[&str],
+    out: &mut dyn Write,
+) -> Result<(), String> {
     let (count, host) = match words {
         [host] => (4, *host),
         ["-c", count, host] => (count.parse().map_err(|_| String::new())?, *host),
         _ => return Err(String::new()),
     };
     let config = service.config();
-    let target = lookup(service, &config, host)?;
+    let target = lookup(service, stop, &config, host)?;
     let _ = writeln!(out, "PING {host} ({})", address(target));
     let mut answered = 0;
     for sequence in 1..=count {
         let (nic, clock) = service.parts();
-        match netcfg::ping(nic, &config, target, sequence, clock) {
+        let mut clock = stop.clock(clock);
+        let answer = netcfg::ping(nic, &config, target, sequence, &mut clock);
+        drop(clock);
+        if stop.since > 0 {
+            return Ok(());
+        }
+        match answer {
             Ok(ms) => {
                 answered += 1;
                 let from = address(target);
@@ -113,6 +149,7 @@ fn ping(service: &mut Service, words: &[&str], out: &mut dyn Write) -> Result<()
 
 fn wget(
     service: &mut Service,
+    stop: &mut Stop,
     files: &mut Files,
     words: &[&str],
     out: &mut dyn Write,
@@ -125,7 +162,7 @@ fn wget(
     let (host, port, path) = url(source)
         .ok_or_else(|| String::from(tr!("only http:// addresses", "solo direcciones http://")))?;
     let config = service.config();
-    let server = lookup(service, &config, host)?;
+    let server = lookup(service, stop, &config, host)?;
     let endpoint = Endpoint {
         network: config,
         server,
@@ -133,8 +170,9 @@ fn wget(
     };
     let local_port = service.local_port();
     let (nic, clock) = service.parts();
+    let mut clock = stop.clock(clock);
     let failed = |e: net_client::FetchError| alloc::format!("{host}: {e}");
-    let mut stream = net_client::connect(nic, &endpoint, local_port, clock).map_err(failed)?;
+    let mut stream = net_client::connect(nic, &endpoint, local_port, &mut clock).map_err(failed)?;
     let request = alloc::format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(failed)?;
     stream.flush().map_err(failed)?;
@@ -173,7 +211,13 @@ fn wget(
 }
 
 /// Ejecuta `line`; sin tarjeta con dirección, lo dice.
-pub fn run(service: Option<&mut Service>, files: &mut Files, line: &[u8], out: &mut dyn Write) {
+pub fn run(
+    service: Option<&mut Service>,
+    files: &mut Files,
+    line: &[u8],
+    interrupted: &mut dyn FnMut() -> bool,
+    out: &mut dyn Write,
+) {
     let line = core::str::from_utf8(line).unwrap_or_default();
     let words: Vec<&str> = line.split_ascii_whitespace().collect();
     let Some((&order, words)) = words.split_first() else {
@@ -184,6 +228,11 @@ pub fn run(service: Option<&mut Service>, files: &mut Files, line: &[u8], out: &
         let _ = writeln!(out, "{order}: {}", tr!("no network", "sin red"));
         return;
     };
+    let mut stop = Stop {
+        asked: interrupted,
+        since: 0,
+    };
+    let stop = &mut stop;
     let result = match order {
         "ip" => {
             ip(service, out);
@@ -192,16 +241,22 @@ pub fn run(service: Option<&mut Service>, files: &mut Files, line: &[u8], out: &
         "nslookup" => match words {
             [host] => {
                 let config = service.config();
-                lookup(service, &config, host).map(|found| {
+                lookup(service, stop, &config, host).map(|found| {
                     let _ = writeln!(out, "Name: {host}\nAddress: {}", address(found));
                 })
             }
             _ => Err(String::new()),
         },
-        "ping" => ping(service, words, out),
-        "wget" => wget(service, files, words, out),
+        "ping" => ping(service, stop, words, out),
+        "wget" => wget(service, stop, files, words, out),
         _ => Err(String::new()),
     };
+    // Detenida: lo que fallase al cortar no se cuenta.
+    if stop.since > 0 {
+        files.status = 130;
+        let _ = writeln!(out, "^C");
+        return;
+    }
     if let Err(problem) = result {
         files.status = 1;
         let _ = if problem.is_empty() {

@@ -20,6 +20,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use nano_abi::OUTPUT_BYTES;
 use nano_abi::input::{self, pack};
+use nano_abi::tr;
 use nano_abi::{DISPLAY_BASE, MESSAGE_BYTES, MODEL_BASE, REQUEST_BYTES, RESPONSE_BYTES};
 use nano_abi::{HEAP_BASE, STACK_ROOM};
 use nano_abi::{USER_BASE, USER_END, call, error};
@@ -184,6 +185,12 @@ struct Runtime {
     /// El detector y por dónde va.
     detector: Option<usize>,
     detected: u64,
+    /// Los programas del arranque: los servicios que se pueden volver a abrir.
+    images: Vec<(&'static str, &'static [u8])>,
+    /// El teclado mientras dura una orden de red, y lo tecleado que no era
+    /// Ctrl+C.
+    watching: Keys,
+    typed_ahead: VecDeque<u8>,
     /// Archivos que se están enviando: respuesta, ruta, enviado y tamaño.
     transfers: Vec<(u32, String, u64, u64)>,
 }
@@ -233,6 +240,9 @@ pub unsafe fn run(
     {
         let mut runtime = Box::new(Runtime {
             processes: Vec::new(),
+            images: programs.to_vec(),
+            typed_ahead: VecDeque::new(),
+            watching: Keys::default(),
             scheduler: Scheduler::default(),
             kernel: None,
             kernel_root: paging.root(),
@@ -706,6 +716,127 @@ impl Runtime {
             }
             next = terminal.shell.resume(&mut Serial, &mut self.files);
         }
+        // Lo que se tecleó mientras duraba una orden de red.
+        terminal.pending.append(&mut self.typed_ahead);
+    }
+
+    fn running(&self, pid: usize) -> bool {
+        self.scheduler.state(pid) != Some(State::Finished)
+    }
+
+    /// El pid del servicio `name`.
+    fn named(&self, name: &str) -> Option<usize> {
+        self.images.iter().find(|i| i.0 == name)?;
+        let found = self.processes.iter().position(|p| p.name == name);
+        found.map(|at| at + 1)
+    }
+
+    /// Para un servicio y devuelve su memoria.
+    fn stop(&mut self, pid: usize) {
+        self.scheduler.finish(pid);
+        for waiting in [&mut self.listener, &mut self.watcher, &mut self.detector] {
+            if *waiting == Some(pid) {
+                *waiting = None;
+            }
+        }
+        // SAFETY: como en `reap`; la consola corre con las tablas del kernel.
+        let frames = unsafe { &mut *self.frame_allocator };
+        release(
+            frames,
+            &core::mem::take(&mut self.processes[pid - 1].frames),
+        );
+        let name = &self.processes[pid - 1].name;
+        let _ = writeln!(Serial, "NANO process.stopped pid={pid} name={name}");
+    }
+
+    /// Vuelve a abrir el servicio parado `pid`, con el mismo número.
+    fn restart(&mut self, pid: usize) -> Result<(), &'static str> {
+        let name = self.processes[pid - 1].name.clone();
+        let found = self.images.iter().find(|i| i.0 == name);
+        let image = found.ok_or("not a service")?.1;
+        // SAFETY: como en `stop`.
+        let (frames, paging) = unsafe { (&mut *self.frame_allocator, &*self.paging) };
+        // Lo que dejó al terminar solo.
+        release(
+            frames,
+            &core::mem::take(&mut self.processes[pid - 1].frames),
+        );
+        let mut owned = Vec::new();
+        let (root, entry, stack) = match load(frames, paging, &mut owned, image) {
+            Ok(loaded) => loaded,
+            Err(reason) => {
+                release(frames, &owned);
+                return Err(reason);
+            }
+        };
+        self.processes[pid - 1] = Process {
+            name,
+            root,
+            frames: owned,
+            context: Box::new(Frame::user(entry, stack, pid as u64)),
+            pager: None,
+        };
+        self.scheduler.reuse(pid);
+        Ok(())
+    }
+
+    fn service(&mut self, line: &[u8], out: &mut impl Write) {
+        use nano_kernel::services::Action;
+        let Some(action) = nano_kernel::services::parse(line) else {
+            return;
+        };
+        let changes = !matches!(action, Action::List | Action::Status(_));
+        if changes && !nano_kernel::is_admin(&mut self.files) {
+            self.files.status = 1;
+            let _ = writeln!(out, "{}", tr!("permission denied", "permiso denegado"));
+            return;
+        }
+        let state = |running| if running { "running" } else { "stopped" };
+        let (pid, action) = match action {
+            Action::List => {
+                for &(name, _) in &self.images {
+                    if let Some(pid) = self.named(name) {
+                        let _ = writeln!(out, "  {name} {}", state(self.running(pid)));
+                    }
+                }
+                return;
+            }
+            Action::Kill(pid) => {
+                let found = (1..=self.processes.len()).contains(&pid) && self.running(pid);
+                (found.then_some(pid), action)
+            }
+            Action::Status(name)
+            | Action::Start(name)
+            | Action::Stop(name)
+            | Action::Restart(name) => (self.named(name), action),
+        };
+        let Some(pid) = pid else {
+            self.files.status = 1;
+            let _ = writeln!(out, "{}", tr!("no such process", "no existe ese proceso"));
+            return;
+        };
+        match action {
+            Action::Kill(_) => self.stop(pid),
+            Action::Stop(_) if self.running(pid) => self.stop(pid),
+            Action::Restart(_) | Action::Start(_) => {
+                if matches!(action, Action::Restart(_)) && self.running(pid) {
+                    self.stop(pid);
+                }
+                if !self.running(pid)
+                    && let Err(reason) = self.restart(pid)
+                {
+                    self.files.status = 1;
+                    let _ = writeln!(out, "systemctl: {reason}");
+                }
+            }
+            Action::Status(name) => {
+                let running = self.running(pid);
+                // Como en Linux: 3 si está parado.
+                self.files.status = if running { 0 } else { 3 };
+                let _ = writeln!(out, "{name} pid={pid} {}", state(running));
+            }
+            _ => {}
+        }
     }
 
     fn execute(&mut self, command: Command, out: &mut impl Write) {
@@ -720,8 +851,20 @@ impl Runtime {
             }
             Command::Network(line) => {
                 let net = self.net.as_deref_mut();
-                nano_kernel::network_command(net, &mut self.files, line.bytes(), out);
+                let (keys, ahead) = (&mut self.watching, &mut self.typed_ahead);
+                let mut interrupted = || {
+                    while let Some(byte) = keys.key() {
+                        if byte == 3 {
+                            return true;
+                        }
+                        ahead.push_back(byte);
+                    }
+                    false
+                };
+                let files = &mut self.files;
+                nano_kernel::network_command(net, files, line.bytes(), &mut interrupted, out);
             }
+            Command::Service(line) => self.service(line.bytes(), out),
             Command::Services => {
                 let running = |pid: &usize| self.scheduler.state(*pid) != Some(State::Finished);
                 for pid in (1..=self.processes.len()).filter(running) {

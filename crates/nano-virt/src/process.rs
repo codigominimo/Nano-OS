@@ -903,7 +903,13 @@ impl Runtime<'_, '_> {
             }
             Command::Network(line) => {
                 let net = self.net.as_mut();
-                nano_kernel::network_command(net, &mut self.files, line.bytes(), out);
+                let files = &mut self.files;
+                // Aquí Ctrl+C todavía no las corta.
+                nano_kernel::network_command(net, files, line.bytes(), &mut || false, out);
+            }
+            Command::Service(_) => {
+                self.files.status = 1;
+                let _ = writeln!(out, "not available on this platform");
             }
             Command::Services => {
                 for pid in 1..=self.processes.len() {

@@ -79,6 +79,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rmmod", "rmmod <module>"),
     ("sha256sum", "sha256sum [file]..."),
     ("loadkeys", "loadkeys [es|us]"),
+    ("kill", "kill <pid>"),
+    ("systemctl", "systemctl [status|start|stop|restart <name>]"),
     ("sh", "sh <file> [args]"),
     ("stat", "stat <path>..."),
     ("su", "su [name]"),
@@ -141,6 +143,8 @@ pub enum Command {
     Exit,
     /// Una orden de archivos, entera: la ejecuta [crate::files::run].
     File(Line),
+    /// `kill` o `systemctl`, entera: ver [`crate::services`].
+    Service(Line),
     /// Una orden de red, entera: la ejecuta [crate::network_command].
     Network(Line),
     /// Retirar un controlador cargado.
@@ -574,17 +578,21 @@ impl Shell {
                 let _ = writeln!(out, "{}", tr!("syntax error", "error de sintaxis"));
             }
         }
-        self.resume(out, files)
+        self.advance(out, files)
     }
 
     /// Sigue con lo que falte de la línea o del script. La plataforma la llama
     /// tras ejecutar cada orden; sin nada pendiente, pide la siguiente.
     pub fn resume(&mut self, out: &mut impl Write, files: &mut Files) -> Option<Command> {
+        // Detenida con Ctrl+C: no se sigue.
+        if files.status == 130 {
+            self.queue.clear();
+        }
+        self.advance(out, files)
+    }
+
+    fn advance(&mut self, out: &mut impl Write, files: &mut Files) -> Option<Command> {
         loop {
-            // Detenida con Ctrl+C: no se sigue.
-            if files.status == 130 {
-                self.queue.clear();
-            }
             if self.asking.is_some() || self.editing.is_some() || !self.pages.is_empty() {
                 break;
             }
@@ -794,6 +802,19 @@ pub fn parse(line: &[u8], out: &mut impl Write) -> Option<Command> {
     if [&b"ip"[..], b"ping", b"nslookup", b"wget"].contains(&order) {
         return Some(Command::Network(Line(kept.to_vec())));
     }
+    if [&b"kill"[..], b"systemctl"].contains(&order) {
+        if crate::services::parse(line).is_some() {
+            return Some(Command::Service(Line(kept.to_vec())));
+        }
+        let usage = COMMANDS.iter().find(|c| c.0.as_bytes() == order);
+        let _ = writeln!(
+            out,
+            "{}: {}",
+            tr!("usage", "uso"),
+            usage.map_or("", |c| c.1)
+        );
+        return None;
+    }
     match line {
         b"free" | b"memory" => Some(Command::Memory),
         b"ps" | b"services" => Some(Command::Services),
@@ -944,6 +965,9 @@ mod tests {
         step(&mut console, "cd /\n");
         assert!(!step(&mut console, "loadkeys es\n").contains("loadkeys:"));
         assert!(step(&mut console, "cat /0/etc/keyboard\n").contains("es\n"));
+        // Tras detener algo con Ctrl+C la consola sigue atendiendo.
+        console.files.status = 130;
+        assert!(step(&mut console, "echo status=$?\n").contains("status=130\n"));
         // La ñ y los acentos son un solo signo: se borran y se recorren así.
         step(
             &mut console,

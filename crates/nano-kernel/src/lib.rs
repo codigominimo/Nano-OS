@@ -57,6 +57,7 @@ pub mod rndis;
 pub mod rtc;
 pub mod script;
 pub mod security;
+pub mod services;
 pub mod shell;
 pub mod smmu;
 pub mod system;

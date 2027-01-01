@@ -425,6 +425,42 @@ pub fn run() -> Result<(), String> {
     )?;
     println!("ok setup::boots-from-disk-offline");
 
+    // Parar y volver a abrir un servicio, y cortar con Ctrl+C un `ping`.
+    let args = disk_args(&disk, "").to_vec();
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(NETWORK);
+    let prompt = "nano> ";
+    let typed = [
+        (
+            prompt,
+            "systemctl stop httpd; systemctl status httpd || echo down=$?",
+        ),
+        (prompt, "systemctl start httpd && systemctl status httpd"),
+        (prompt, "ps; kill 99 || echo none"),
+        (prompt, "ping -c 60000 10.0.2.2 && echo finished"),
+        ("icmp_seq=3 ", "\x03"),
+        (prompt, "echo status=$?"),
+        (prompt, "exit"),
+    ];
+    let run = qemu::answer(&extra, &typed, TIMEOUT)?;
+    let shown = run.serial.replace('\r', "");
+    contains(
+        &shown,
+        &[
+            "NANO process.stopped",
+            "\ndown=3\n",
+            " running\n",
+            " httpd\n",
+            "\nnone\n",
+            "^C\n",
+            "\nstatus=130\n",
+        ],
+    )?;
+    if shown.contains("\nfinished") {
+        return Err(format!("el ping no se cortó:\n{shown}"));
+    }
+    println!("ok x86_64::controls-services-and-interrupts");
+
     let update = [
         ("What to install", "update"),
         ("to continue:", "YES"),
