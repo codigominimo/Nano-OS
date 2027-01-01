@@ -631,6 +631,7 @@ impl Runtime {
             self.log_due = timer::ticks() + 60 * timer::HZ;
             audit::save(&mut self.files);
         }
+        self.ship();
         let Some(mut terminal) = self.terminal.take() else {
             return;
         };
@@ -682,9 +683,24 @@ impl Runtime {
         self.terminal = Some(terminal);
     }
 
+    /// Copia en otra máquina lo que se acaba de anotar, si la política lo pide.
+    fn ship(&mut self) {
+        if self.files.outbox.is_empty() {
+            return;
+        }
+        let lines = core::mem::take(&mut self.files.outbox);
+        if let Some(net) = &mut self.net
+            && let Some(to) = audit::remote(&mut self.files)
+            && !net.syslog(to, &lines)
+        {
+            let _ = writeln!(Serial, "NANO log.remote=unreachable");
+        }
+    }
+
     fn execute(&mut self, command: Command, out: &mut impl Write) {
         // Antes de cada orden, y así antes de apagar: que no se pierda nada.
         audit::save(&mut self.files);
+        self.ship();
         match command {
             Command::Memory => {
                 // SAFETY: solo se lee; las llamadas no corren a la vez.

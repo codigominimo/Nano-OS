@@ -137,7 +137,7 @@ pub(crate) fn mac_of(
 }
 
 /// Trama Ethernet + IPv4 + UDP. La suma UDP es opcional en IPv4 y va a cero.
-fn udp(
+pub(crate) fn udp(
     macs: ([u8; 6], [u8; 6]),
     addresses: ([u8; 4], [u8; 4]),
     ports: (u16, u16),

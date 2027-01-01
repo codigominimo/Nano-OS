@@ -386,6 +386,10 @@ pub fn save(files: &mut Files) {
             .take_unsaved()
             .map(|event| chained(&mut previous, &format!("{event}")))
             .collect();
+        // Sale hacia fuera aunque el disco falle.
+        if !new.is_empty() {
+            files.outbox.push(new.clone());
+        }
         if !new.is_empty() && files.add(&path, new.as_bytes()).is_err() {
             return;
         }
@@ -393,6 +397,30 @@ pub fn save(files: &mut Files) {
             anchor(files, &text);
         }
     });
+}
+
+/// A dónde copiar el registro: `log.remote = a.b.c.d[:puerto]` en
+/// `/N/etc/security`. El puerto es el de syslog si no se dice.
+pub fn remote(files: &mut Files) -> Option<([u8; 4], u16)> {
+    let volume = (0..files.volume_count()).find(|&n| files.holds_system(n))?;
+    let path = format!("/{volume}/etc/security");
+    let data = files.as_root(|files| files.whole(&path)).ok()?;
+    let policy = String::from_utf8_lossy(&data);
+    let value = policy
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| key.trim() == "log.remote")
+        .map(|(_, value)| value.trim())
+        .next_back()?;
+    let (ip, port) = value.split_once(':').unwrap_or((value, "514"));
+    let mut parts = ip.split('.').map(|part| part.parse::<u8>().ok());
+    let ip = [
+        parts.next()??,
+        parts.next()??,
+        parts.next()??,
+        parts.next()??,
+    ];
+    parts.next().is_none().then_some((ip, port.parse().ok()?))
 }
 
 /// Si el registro en disco está entero.
@@ -430,6 +458,24 @@ mod tests {
     use super::*;
     use alloc::{boxed::Box, rc::Rc, string::String, vec, vec::Vec};
     use core::cell::Cell;
+
+    #[test]
+    fn the_remote_log_address_is_read_from_the_policy() {
+        let mut disk = crate::fat32::tests::Ram(vec![0; 4 << 20]);
+        crate::exfat::create(&mut disk, 0, 8 << 10).unwrap();
+        let mut files = Files::new(vec![Box::new(disk)]);
+        assert_eq!(remote(&mut files), None);
+        files.mkdir("/0/etc").unwrap();
+        for (line, wanted) in [
+            ("log.remote = 10.0.2.2", Some(([10, 0, 2, 2], 514))),
+            ("log.remote=10.0.2.2:6000", Some(([10, 0, 2, 2], 6000))),
+            ("log.remote = 10.0.2", None),
+            ("log.remote = host", None),
+        ] {
+            files.save("/0/etc/security", line.as_bytes()).unwrap();
+            assert_eq!(remote(&mut files), wanted, "{line}");
+        }
+    }
 
     #[test]
     fn an_edited_or_deleted_line_breaks_the_chain() {

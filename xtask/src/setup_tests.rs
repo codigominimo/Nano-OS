@@ -9,7 +9,7 @@ use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, compile, expect};
 use crate::{net_tests, qemu, repo, root, tls};
 use nano_kernel::module::Version;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 
 /// Dirección del anfitrión vista desde la red de usuario de QEMU.
@@ -167,6 +167,35 @@ fn data_partition(iso: &Path) -> Result<(), String> {
         contains(&run.serial, &[wanted])?;
     }
     println!("ok x86_64::keeps-secrets-encrypted");
+    // El registro llega a otra máquina, que aquí es esta.
+    let remote = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+    let port = remote.local_addr().map_err(|e| e.to_string())?.port();
+    let policy = format!("echo log.remote = 10.0.2.2:{port} > /0/etc/security");
+    let typed = [
+        (PROMPT, "mkdir -p /0/etc"),
+        (PROMPT, policy.as_str()),
+        (PROMPT, "vault get wifi"),
+        ("Vault password: ", "wrong horse"),
+        (PROMPT, "echo sent"),
+        (PROMPT, "exit"),
+    ];
+    let mut with_network = extra.clone();
+    with_network.extend(NETWORK);
+    qemu::answer(&with_network, &typed, TIMEOUT)?;
+    remote
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    let mut datagram = [0; 1500];
+    loop {
+        let length = remote
+            .recv(&mut datagram)
+            .map_err(|e| format!("no llegó el registro: {e}"))?;
+        let line = String::from_utf8_lossy(&datagram[..length]);
+        if line.starts_with("<134>nano: ") && line.contains("type=vault-failed") {
+            break;
+        }
+    }
+    println!("ok x86_64::sends-the-log-elsewhere");
     Ok(())
 }
 
