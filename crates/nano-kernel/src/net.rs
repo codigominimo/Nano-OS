@@ -10,8 +10,10 @@
 //! respuestas son de [`RESPONSE_MAX`] bytes como mucho.
 
 use crate::audit::{self, Kind};
-use crate::netcfg::Config;
+use crate::netcfg::{Config, mac_of, udp};
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -657,6 +659,9 @@ pub struct Service {
     /// Milisegundos crecientes.
     clock: Box<dyn FnMut() -> u64>,
     ports: u16,
+    /// La MAC del siguiente salto hacia el último destino, o hasta cuándo no
+    /// volver a preguntarla.
+    hop: ([u8; 4], Result<[u8; 6], u64>),
 }
 
 impl Service {
@@ -670,6 +675,7 @@ impl Service {
             config,
             clock,
             ports: 0,
+            hop: ([0; 4], Err(0)),
         }
     }
 
@@ -704,6 +710,37 @@ impl Service {
     pub(crate) fn local_port(&mut self) -> u16 {
         self.ports = self.ports.wrapping_add(1);
         49152 + (((self.clock)() as u16).wrapping_add(self.ports) % 16000)
+    }
+
+    /// Envía cada línea en un datagrama de syslog, sin confirmación: pueden
+    /// perderse. alse si no se llega al destino.
+    pub fn syslog(&mut self, to: ([u8; 4], u16), lines: &[String]) -> bool {
+        let (ip, port) = to;
+        let now = (self.clock)();
+        let mac = match self.hop {
+            (known, Ok(mac)) if known == ip => mac,
+            (known, Err(until)) if known == ip && now < until => return false,
+            _ => {
+                let hop = self.config.next_hop(ip);
+                let found = mac_of(self.nic.as_mut(), self.config.ip, hop, self.clock.as_mut());
+                // Sin respuesta no se insiste en un minuto: la espera para todo.
+                self.hop = (ip, found.map_err(|_| (self.clock)() + 60_000));
+                let Ok(mac) = self.hop.1 else {
+                    return false;
+                };
+                mac
+            }
+        };
+        let macs = (self.nic.mac(), mac);
+        let source = self.local_port();
+        for line in lines.iter().flat_map(|batch| batch.lines()) {
+            // Prioridad 134: aviso informativo de uso local.
+            let mut data = format!("<134>nano: {line}").into_bytes();
+            data.truncate(1024);
+            let frame = udp(macs, (self.config.ip, ip), (source, port), &data);
+            self.nic.send(&frame);
+        }
+        true
     }
 
     /// Abre el puerto: lo pide quien tiene declarada la red.

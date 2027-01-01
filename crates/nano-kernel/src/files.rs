@@ -26,6 +26,8 @@ pub struct Files {
     pub(crate) live: bool,
     /// Donde se ancla el registro de seguridad.
     pub(crate) anchor: Option<Box<dyn crate::audit::Anchor>>,
+    /// Líneas del registro que esperan salir hacia otra máquina.
+    pub outbox: Vec<String>,
 }
 
 /// Si la firma Ed25519 es de la clave del sistema.
@@ -382,6 +384,7 @@ impl Files {
             verify: None,
             anchor: None,
             live: false,
+            outbox: Vec::new(),
         }
     }
 
