@@ -29,6 +29,8 @@ pub struct Term {
     numbers: [u32; 2],
     /// Vídeo inverso: así se ve el cursor de un editor.
     inverse: bool,
+    /// Un signo UTF-8 a medias: lo leído y los bytes que faltan.
+    partial: (u32, u8),
 }
 
 impl Term {
@@ -43,6 +45,7 @@ impl Term {
             escape: 0,
             numbers: [0; 2],
             inverse: false,
+            partial: (0, 0),
         };
         term.clear(paint);
         term
@@ -60,7 +63,30 @@ impl Term {
         (self.column, self.row) = (0, 0);
     }
 
-    /// Dibuja un byte ASCII. El retroceso solo mueve: el espacio que le sigue
+    /// Junta los bytes UTF-8; `None` hasta tener el signo entero.
+    fn decode(&mut self, byte: u8) -> Option<char> {
+        let (code, missing) = self.partial;
+        self.partial = match byte {
+            0x80..=0xBF if missing > 0 => (code << 6 | u32::from(byte & 0x3F), missing - 1),
+            0xC2..=0xDF => (u32::from(byte & 0x1F), 1),
+            0xE0..=0xEF => (u32::from(byte & 0x0F), 2),
+            0xF0..=0xF4 => (u32::from(byte & 0x07), 3),
+            _ => {
+                self.partial = (0, 0);
+                return Some(if byte.is_ascii() {
+                    char::from(byte)
+                } else {
+                    '?'
+                });
+            }
+        };
+        match self.partial {
+            (code, 0) => Some(char::from_u32(code).unwrap_or('?')),
+            _ => None,
+        }
+    }
+
+    /// Dibuja un byte de un texto UTF-8. El retroceso solo mueve: el espacio que le sigue
     /// borra el signo.
     pub fn put(&mut self, byte: u8, paint: Paint) {
         let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
@@ -92,6 +118,9 @@ impl Term {
                 return;
             }
         }
+        let Some(sign) = self.decode(byte) else {
+            return;
+        };
         if byte == 8 {
             // Desde el principio de una línea, al final de la anterior.
             if self.column == 0 && self.row > 0 {
@@ -119,7 +148,7 @@ impl Term {
         self.fill(x, y, cell_x, cell_y, paper, paint);
         let scale = self.scale;
         for line in 0..font::HEIGHT {
-            let bits = font::row(byte, line);
+            let bits = font::row(sign, line);
             for dot in 0..font::WIDTH {
                 if bits & (0x80 >> dot) != 0 {
                     let (x, y) = (x + dot * scale, y + line * scale);

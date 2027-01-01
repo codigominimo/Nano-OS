@@ -1,6 +1,7 @@
 //! Teclado y ratón (PS/2 y USB): bytes a eventos, y la cola que los guarda.
 
 use alloc::collections::VecDeque;
+use core::sync::atomic::{AtomicU8, Ordering};
 use nano_abi::input::Event;
 
 const CAPACITY: usize = 64;
@@ -13,73 +14,145 @@ const KEYS: &[u8; 58] =
 const PLAIN: &[u8; 21] = b"1234567890-=[]\\;'`,./";
 const SHIFTED: &[u8; 21] = b"!@#$%^&*()_+{}|:\"~<>?";
 
-/// Distribución del teclado. La española salvo que se compile con
-/// `NANO_KEYBOARD=es`.
+/// Distribución del teclado. La estadounidense salvo que se compile con
+/// `NANO_KEYBOARD=es` o se cambie en marcha con [`set_layout`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
     Es,
     Us,
 }
 
-impl Default for Layout {
-    fn default() -> Self {
-        match option_env!("NANO_KEYBOARD") {
-            Some("es") => Layout::Es,
-            _ => Layout::Us,
-        }
+/// La elegida en marcha: 0 ninguna, 1 española, 2 estadounidense.
+static CHOSEN: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_layout(layout: Layout) {
+    CHOSEN.store(1 + u8::from(layout == Layout::Us), Ordering::Relaxed);
+}
+
+pub fn layout() -> Layout {
+    match (CHOSEN.load(Ordering::Relaxed), option_env!("NANO_KEYBOARD")) {
+        (1, _) | (0, Some("es")) => Layout::Es,
+        _ => Layout::Us,
     }
 }
 
+/// Las teclas muertas, como signos combinantes: no se escriben solas.
+const GRAVE: char = '\u{300}';
+const ACUTE: char = '\u{301}';
+const CIRCUMFLEX: char = '\u{302}';
+const DIAERESIS: char = '\u{308}';
+const NONE: char = '\0';
+
 /// Teclas de la distribución española, nombradas por el signo estadounidense de
 /// su posición (`<` es la tecla de más de los teclados europeos): sola, con
-/// Mayús y con AltGr. 0: el signo no es ASCII y no se escribe.
-#[allow(clippy::byte_char_slices, reason = "en columnas se comprueba mejor")]
-const SPANISH: &[[u8; 4]; 22] = &[
-    [b'1', b'1', b'!', b'|'],
-    [b'2', b'2', b'"', b'@'],
-    [b'3', b'3', 0, b'#'],
-    [b'4', b'4', b'$', b'~'],
-    [b'5', b'5', b'%', 0],
-    [b'6', b'6', b'&', 0],
-    [b'7', b'7', b'/', 0],
-    [b'8', b'8', b'(', 0],
-    [b'9', b'9', b')', 0],
-    [b'0', b'0', b'=', 0],
-    [b'-', b'\'', b'?', 0],
-    [b'=', 0, 0, 0],
-    [b'[', b'`', b'^', b'['],
-    [b']', b'+', b'*', b']'],
-    [b';', 0, 0, 0],
-    [b'\'', 0, 0, b'{'],
-    [b'`', 0, 0, b'\\'],
-    [b'\\', 0, 0, b'}'],
-    [b',', b',', b';', 0],
-    [b'.', b'.', b':', 0],
-    [b'/', b'-', b'_', 0],
-    [b'<', b'<', b'>', 0],
+/// Mayús y con AltGr.
+const SPANISH: &[(u8, [char; 3])] = &[
+    (b'1', ['1', '!', '|']),
+    (b'2', ['2', '"', '@']),
+    (b'3', ['3', '·', '#']),
+    (b'4', ['4', '$', '~']),
+    (b'5', ['5', '%', NONE]),
+    (b'6', ['6', '&', '¬']),
+    (b'7', ['7', '/', NONE]),
+    (b'8', ['8', '(', NONE]),
+    (b'9', ['9', ')', NONE]),
+    (b'0', ['0', '=', NONE]),
+    (b'-', ['\'', '?', NONE]),
+    (b'=', ['¡', '¿', NONE]),
+    (b'[', [GRAVE, CIRCUMFLEX, '[']),
+    (b']', ['+', '*', ']']),
+    (b';', ['ñ', 'Ñ', NONE]),
+    (b'\'', [ACUTE, DIAERESIS, '{']),
+    (b'`', ['º', 'ª', '\\']),
+    (b'\\', ['ç', 'Ç', '}']),
+    (b',', [',', ';', NONE]),
+    (b'.', ['.', ':', NONE]),
+    (b'/', ['-', '_', NONE]),
+    (b'<', ['<', '>', NONE]),
 ];
 
-/// Mayús, Bloq Mayús (solo letras) y AltGr sobre la tecla `key`; 0 si esa
-/// combinación no da ningún signo.
-fn typed(layout: Layout, key: u8, shift: bool, caps: bool, altgr: bool) -> u8 {
+/// Mayús, Bloq Mayús (solo letras) y AltGr sobre la tecla `key`; [`NONE`] si
+/// esa combinación no da ningún signo.
+fn typed(layout: Layout, key: u8, shift: bool, caps: bool, altgr: bool) -> char {
     let altgr = altgr && layout == Layout::Es;
+    let upper = shift != caps;
     if key.is_ascii_lowercase() {
-        return match shift != caps {
-            _ if altgr => 0,
-            true => key.to_ascii_uppercase(),
-            false => key,
+        return match upper {
+            _ if altgr => NONE,
+            true => char::from(key.to_ascii_uppercase()),
+            false => char::from(key),
         };
     }
     match layout {
-        Layout::Es => match SPANISH.iter().find(|entry| entry[0] == key) {
-            Some(entry) => entry[if altgr { 3 } else { 1 + usize::from(shift) }],
-            None if altgr => 0,
-            None => key,
+        Layout::Es => match SPANISH.iter().find(|entry| entry.0 == key) {
+            // Bloq Mayús también sube la ñ y la ç.
+            Some((b';' | b'\\', signs)) if !altgr => signs[usize::from(upper)],
+            Some((_, signs)) => signs[if altgr { 2 } else { usize::from(shift) }],
+            None if altgr => NONE,
+            None => char::from(key),
         },
         Layout::Us => match PLAIN.iter().position(|&plain| plain == key) {
-            Some(at) if shift => SHIFTED[at],
-            _ => key,
+            Some(at) if shift => char::from(SHIFTED[at]),
+            _ => char::from(key),
         },
+    }
+}
+
+/// La letra que da una tecla muerta seguida de `letter`.
+fn accented(dead: char, letter: char) -> Option<char> {
+    let (plain, marked) = match dead {
+        GRAVE => ("aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+        ACUTE => ("aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+        CIRCUMFLEX => ("aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+        _ => ("aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
+    };
+    let at = plain.chars().position(|c| c == letter)?;
+    marked.chars().nth(at)
+}
+
+/// Cómo se escribe sola una tecla muerta.
+fn alone(dead: char) -> char {
+    match dead {
+        GRAVE => '`',
+        ACUTE => '´',
+        CIRCUMFLEX => '^',
+        _ => '¨',
+    }
+}
+
+/// Junta las teclas muertas con la letra que les sigue y entrega UTF-8.
+#[derive(Default)]
+struct Composer {
+    dead: Option<char>,
+}
+
+impl Composer {
+    fn push(&mut self, sign: char, ctrl: bool, mut byte: impl FnMut(u8)) {
+        if sign == NONE {
+            return;
+        }
+        let dead = matches!(sign, GRAVE | ACUTE | CIRCUMFLEX | DIAERESIS);
+        let mut write = |c: char| {
+            let mut bytes = [0; 4];
+            c.encode_utf8(&mut bytes).bytes().for_each(&mut byte);
+        };
+        match self.dead.take() {
+            // Dos veces la misma: el signo suelto.
+            Some(before) if before == sign => write(alone(sign)),
+            _ if dead => self.dead = Some(sign),
+            Some(before) => match accented(before, sign) {
+                Some(letter) => write(letter),
+                None if sign == ' ' => write(alone(before)),
+                None => {
+                    write(alone(before));
+                    write(sign);
+                }
+            },
+            None => match u8::try_from(sign) {
+                Ok(key) if key.is_ascii() => byte(control(key, ctrl)),
+                _ => write(sign),
+            },
+        }
     }
 }
 /// Los controles que dan las teclas de edición, como en la consola de Linux.
@@ -128,12 +201,21 @@ pub struct Decoder {
     shift: u8,
     caps: bool,
     altgr: bool,
-    layout: Layout,
+    /// Solo para las pruebas: la que no sigue a la del sistema.
+    layout: Option<Layout>,
+    composer: Composer,
+    /// Bytes que faltan por entregar del último signo.
+    rest: VecDeque<u8>,
     packet: [u8; 3],
     received: usize,
 }
 
 impl Decoder {
+    /// El resto de un signo de varios bytes: tras [Self::keyboard], hasta None.
+    pub fn more(&mut self) -> Option<Event> {
+        self.rest.pop_front().map(Event::Key)
+    }
+
     /// Solo pulsaciones (y soltar Mayús y Ctrl).
     pub fn keyboard(&mut self, code: u8) -> Option<Event> {
         if code == 0xE0 {
@@ -166,17 +248,20 @@ impl Decoder {
             0x3A => self.caps = !self.caps,
             _ => {}
         }
+        let layout = self.layout.unwrap_or_else(layout);
         let key = match code {
-            0x56 if self.layout == Layout::Es => b'<',
+            0x56 if layout == Layout::Es => b'<',
             _ => *KEYS.get(usize::from(code))?,
         };
         if key == 0 {
             return None;
         }
-        let key = typed(self.layout, key, self.shift != 0, self.caps, self.altgr);
-        (key != 0).then_some(Event::Key(control(key, self.ctrl != 0)))
+        let sign = typed(layout, key, self.shift != 0, self.caps, self.altgr);
+        let rest = &mut self.rest;
+        self.composer
+            .push(sign, self.ctrl != 0, |byte| rest.push_back(byte));
+        self.more()
     }
-
     /// Paquetes de tres bytes. El primero siempre tiene el bit 3.
     pub fn mouse(&mut self, byte: u8) -> Option<Event> {
         if self.received == 0 && byte & 0x08 == 0 {
@@ -213,7 +298,8 @@ pub struct Hid {
     /// Teclas del informe anterior: una tecla mantenida no se repite.
     held: [u8; 6],
     caps: bool,
-    layout: Layout,
+    layout: Option<Layout>,
+    composer: Composer,
 }
 
 impl Hid {
@@ -230,6 +316,7 @@ impl Hid {
         let shift = report[0] & 0x22 != 0;
         // Bit 6: Alt derecha.
         let altgr = report[0] & 0x40 != 0;
+        let layout = self.layout.unwrap_or_else(layout);
         for &usage in keys.iter().filter(|u| !self.held.contains(u)) {
             if usage == 0x39 {
                 self.caps = !self.caps;
@@ -250,18 +337,18 @@ impl Hid {
             }
             let key = match usage {
                 // Las dos teclas que no tiene un teclado estadounidense.
-                0x32 if self.layout == Layout::Es => Some(b'\\'),
-                0x64 if self.layout == Layout::Es => Some(b'<'),
+                0x32 if layout == Layout::Es => Some(b'\\'),
+                0x64 if layout == Layout::Es => Some(b'<'),
                 _ => usage
                     .checked_sub(4)
                     .and_then(|i| USAGES.get(usize::from(i)).copied()),
             };
             if let Some(key) = key.filter(|&k| k != 0) {
-                let key = typed(self.layout, key, shift, self.caps, altgr);
-                if key != 0 {
-                    // Bits 0 y 4: los dos Ctrl.
-                    event(Event::Key(control(key, report[0] & 0x11 != 0)));
-                }
+                let sign = typed(layout, key, shift, self.caps, altgr);
+                // Bits 0 y 4: los dos Ctrl.
+                let ctrl = report[0] & 0x11 != 0;
+                self.composer
+                    .push(sign, ctrl, |byte| event(Event::Key(byte)));
             }
         }
         self.held.copy_from_slice(keys);
@@ -353,7 +440,7 @@ mod tests {
     #[test]
     fn hid_reports_become_events_once() {
         let mut hid = Hid {
-            layout: Layout::Us,
+            layout: Some(Layout::Us),
             ..Hid::default()
         };
         let mut keys = alloc::vec::Vec::new();
@@ -382,7 +469,7 @@ mod tests {
     #[test]
     fn shift_and_caps_lock() {
         let mut d = Decoder {
-            layout: Layout::Us,
+            layout: Some(Layout::Us),
             ..Decoder::default()
         };
         // Mayús+a, Mayús+2, soltar, Bloq Mayús, a, 2.
@@ -390,7 +477,7 @@ mod tests {
         let typed: alloc::vec::Vec<_> = codes.iter().filter_map(|&c| d.keyboard(c)).collect();
         assert_eq!(typed, (*b"A@A2").map(Event::Key));
         let mut hid = Hid {
-            layout: Layout::Us,
+            layout: Some(Layout::Us),
             ..Hid::default()
         };
         let mut keys = alloc::vec::Vec::new();
@@ -403,17 +490,17 @@ mod tests {
     #[test]
     fn spanish_layout() {
         let mut d = Decoder {
-            layout: Layout::Es,
+            layout: Some(Layout::Es),
             ..Decoder::default()
         };
-        // -, Mayús+7, Mayús+., la tecla de más, AltGr+2, soltar y 2; la ñ.
+        // -, Mayús+7, Mayús+., la tecla de más, AltGr+2, soltar y 2.
         let codes = [
-            0x35, 0x2A, 0x08, 0x34, 0xAA, 0x56, 0xE0, 0x38, 0x03, 0xE0, 0xB8, 0x03, 0x27,
+            0x35, 0x2A, 0x08, 0x34, 0xAA, 0x56, 0xE0, 0x38, 0x03, 0xE0, 0xB8, 0x03,
         ];
         let typed: alloc::vec::Vec<_> = codes.iter().filter_map(|&c| d.keyboard(c)).collect();
         assert_eq!(typed, (*b"-/:<@2").map(Event::Key));
         let mut hid = Hid {
-            layout: Layout::Es,
+            layout: Some(Layout::Es),
             ..Hid::default()
         };
         let mut keys = alloc::vec::Vec::new();
@@ -426,13 +513,38 @@ mod tests {
         ] {
             hid.keyboard(&[modifiers, 0, usage, 0, 0, 0, 0, 0], |e| keys.push(e));
         }
-        assert_eq!(keys, (*b"-[*}").map(Event::Key));
+        let wanted: alloc::vec::Vec<_> = "-[*ñ}".bytes().map(Event::Key).collect();
+        assert_eq!(keys, wanted);
+    }
+
+    #[test]
+    fn spanish_letters_and_dead_keys() {
+        let mut d = Decoder {
+            layout: Some(Layout::Es),
+            ..Decoder::default()
+        };
+        let mut typed = alloc::vec::Vec::new();
+        // ñ; ´ a; Mayús+´ (¨) Mayús+u; ` espacio; ´ ´; ´ z.
+        for code in [
+            0x27, 0x28, 0x1E, 0x2A, 0x28, 0x16, 0xAA, 0x1A, 0x39, 0x28, 0x28, 0x28, 0x2C,
+        ] {
+            let first = d.keyboard(code);
+            typed.extend(first.into_iter().chain(core::iter::from_fn(|| d.more())));
+        }
+        let bytes: alloc::vec::Vec<u8> = typed
+            .iter()
+            .filter_map(|e| match e {
+                Event::Key(byte) => Some(*byte),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(core::str::from_utf8(&bytes), Ok("ñáÜ`´´z"));
     }
 
     #[test]
     fn decodes_keys() {
         let mut d = Decoder {
-            layout: Layout::Us,
+            layout: Some(Layout::Us),
             ..Decoder::default()
         };
         for (code, key) in [
@@ -453,7 +565,7 @@ mod tests {
     #[test]
     fn decodes_mouse_packets_and_resynchronizes() {
         let mut d = Decoder {
-            layout: Layout::Us,
+            layout: Some(Layout::Us),
             ..Decoder::default()
         };
         assert_eq!(d.mouse(0), None, "no es un primer byte");

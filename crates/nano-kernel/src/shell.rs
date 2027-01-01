@@ -8,7 +8,7 @@
 //! serie) o como sus controles equivalentes (teclado, ver [`crate::input`]).
 
 use crate::files::Files;
-use crate::input::key;
+use crate::input::{self, Layout, key};
 use crate::script::{self, Join, Variables};
 use crate::users::{self, Ask};
 use alloc::collections::VecDeque;
@@ -78,6 +78,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rmdir", "rmdir <dir>..."),
     ("rmmod", "rmmod <module>"),
     ("sha256sum", "sha256sum [file]..."),
+    ("loadkeys", "loadkeys [es|us]"),
     ("sh", "sh <file> [args]"),
     ("stat", "stat <path>..."),
     ("su", "su [name]"),
@@ -182,6 +183,9 @@ pub struct Shell {
     variables: Variables,
     /// Cuántas se han ejecutado desde la última línea tecleada.
     ran: usize,
+    partial: Vec<u8>,
+    /// Ya se ha leído el teclado guardado.
+    keyboard_read: bool,
     /// `nano> `, con el nombre delante si no es el usuario de siempre.
     shown: String,
 }
@@ -193,14 +197,35 @@ fn back(out: &mut impl Write, count: usize) {
 }
 
 fn show(out: &mut impl Write, bytes: &[u8]) {
-    for &byte in bytes {
-        let _ = out.write_char(char::from(byte));
-    }
+    let _ = out.write_str(&String::from_utf8_lossy(bytes));
+}
+
+/// Cuántos signos hay: los bytes que no continúan uno.
+pub(crate) fn signs(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| !continues(b)).count()
+}
+
+pub(crate) fn continues(byte: u8) -> bool {
+    byte & 0xC0 == 0x80
+}
+
+/// Dónde empieza el signo anterior a `at` y dónde el siguiente.
+pub(crate) fn before(line: &[u8], at: usize) -> usize {
+    let found = line[..at].iter().rposition(|&b| !continues(b));
+    found.unwrap_or(0)
+}
+
+pub(crate) fn after(line: &[u8], at: usize) -> usize {
+    let next = line.iter().skip(at + 1).position(|&b| !continues(b));
+    next.map_or(line.len(), |n| at + 1 + n)
 }
 
 impl Shell {
     /// Una línea nueva o, con `less` a medias, la página siguiente.
     pub fn prompt(&mut self, out: &mut impl Write, files: &mut Files) {
+        if !core::mem::replace(&mut self.keyboard_read, true) {
+            load_keys(files);
+        }
         if let Some(editor) = &mut self.editing {
             editor.draw(out);
             return;
@@ -249,7 +274,9 @@ impl Shell {
                 return self.resume(out, files);
             }
             8 | 127 => {
-                if self.line.pop().is_some() && !hidden {
+                let had = !self.line.is_empty();
+                self.line.truncate(before(&self.line, self.line.len()));
+                if had && !hidden {
                     let _ = out.write_str("\x08 \x08");
                 }
             }
@@ -269,6 +296,16 @@ impl Shell {
                     let _ = out.write_char(char::from(byte));
                 }
             }
+            0x80.. => {
+                if let Some(sign) = self.sign(byte)
+                    && self.line.len() + sign.len() <= LINE_BYTES
+                {
+                    if !hidden {
+                        show(out, &sign);
+                    }
+                    self.line.extend(sign);
+                }
+            }
             _ => {}
         }
         None
@@ -276,7 +313,7 @@ impl Shell {
 
     fn move_to(&mut self, to: usize, out: &mut impl Write) {
         match to < self.at {
-            true => back(out, self.at - to),
+            true => back(out, signs(&self.line[to..self.at])),
             false => show(out, &self.line[self.at..to]),
         }
         self.at = to;
@@ -288,30 +325,50 @@ impl Shell {
         for _ in 0..gone {
             let _ = out.write_char(' ');
         }
-        back(out, self.line.len() - self.at + gone);
+        back(out, signs(&self.line[self.at..]) + gone);
     }
 
     fn replace(&mut self, line: Vec<u8>, out: &mut impl Write) {
         self.move_to(0, out);
-        let gone = self.line.len().saturating_sub(line.len());
+        let gone = signs(&self.line).saturating_sub(signs(&line));
         self.line = line;
         self.rest(gone, out);
         self.move_to(self.line.len(), out);
     }
 
-    fn insert(&mut self, byte: u8, out: &mut impl Write) {
-        if self.line.len() >= LINE_BYTES {
+    /// `sign`, un signo entero en UTF-8.
+    fn insert(&mut self, sign: &[u8], out: &mut impl Write) {
+        if self.line.len() + sign.len() > LINE_BYTES {
             return;
         }
-        self.line.insert(self.at, byte);
-        let _ = out.write_char(char::from(byte));
-        self.at += 1;
+        self.line.splice(self.at..self.at, sign.iter().copied());
+        show(out, sign);
+        self.at += sign.len();
         self.rest(0, out);
+    }
+
+    /// Junta los bytes de un signo que no es ASCII.
+    fn sign(&mut self, byte: u8) -> Option<Vec<u8>> {
+        if byte >= 0xC0 {
+            self.partial.clear();
+        }
+        self.partial.push(byte);
+        match core::str::from_utf8(&self.partial) {
+            // Los controles C1 no se escriben.
+            Ok(text) if text.chars().all(|c| !c.is_control()) => {
+                Some(core::mem::take(&mut self.partial))
+            }
+            Err(problem) if problem.error_len().is_none() => None,
+            _ => {
+                self.partial.clear();
+                None
+            }
+        }
     }
 
     fn delete(&mut self, out: &mut impl Write) {
         if self.at < self.line.len() {
-            self.line.remove(self.at);
+            self.line.drain(self.at..after(&self.line, self.at));
             self.rest(1, out);
         }
     }
@@ -352,8 +409,13 @@ impl Shell {
             length.min(same.count())
         });
         if common > typed {
-            for byte in first.as_bytes()[typed..common].iter().copied() {
-                self.insert(byte, out);
+            // Lo común puede acabar a mitad de un signo.
+            let mut end = common;
+            while !first.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end > typed {
+                self.insert(&first.as_bytes()[typed..end], out);
             }
         } else if found.len() > 1 {
             let _ = out.write_str("\n");
@@ -432,6 +494,17 @@ impl Shell {
             true => byte,
             false => self.sequence(byte)?,
         };
+        if self.editing.is_some() && byte >= 0x80 {
+            // El editor los recibe cuando el signo está entero.
+            let sign = self.sign(byte)?;
+            if let Some(editor) = &mut self.editing {
+                for byte in sign {
+                    editor.key(byte, files);
+                }
+                editor.draw(out);
+            }
+            return None;
+        }
         if let Some(editor) = &mut self.editing {
             if byte == 0x1B {
                 self.escape.push(byte);
@@ -451,12 +524,14 @@ impl Shell {
                 return self.run(out, files);
             }
             8 | 127 if self.at > 0 => {
-                self.move_to(self.at - 1, out);
+                self.move_to(before(&self.line, self.at), out);
                 self.delete(out);
             }
             key::DELETE => self.delete(out),
-            key::LEFT if self.at > 0 => self.move_to(self.at - 1, out),
-            key::RIGHT if self.at < self.line.len() => self.move_to(self.at + 1, out),
+            key::LEFT if self.at > 0 => self.move_to(before(&self.line, self.at), out),
+            key::RIGHT if self.at < self.line.len() => {
+                self.move_to(after(&self.line, self.at), out)
+            }
             key::HOME => self.move_to(0, out),
             key::END => self.move_to(self.line.len(), out),
             key::UP => self.browse(true, out),
@@ -465,14 +540,19 @@ impl Shell {
             key::REDRAW => {
                 let _ = write!(out, "{CLEAR}{}", self.shown);
                 show(out, &self.line);
-                back(out, self.line.len() - self.at);
+                back(out, signs(&self.line[self.at..]));
             }
             key::INTERRUPT => {
                 let _ = out.write_str("^C\n");
                 self.prompt(out, files);
             }
             b'\t' => self.complete(out, files),
-            b' '..=b'~' => self.insert(byte, out),
+            b' '..=b'~' => self.insert(&[byte], out),
+            0x80.. => {
+                if let Some(sign) = self.sign(byte) {
+                    self.insert(&sign, out);
+                }
+            }
             _ => {}
         }
         None
@@ -573,6 +653,10 @@ impl Shell {
                 self.asking = Some(Ask::Login);
                 None
             }
+            ["loadkeys", ..] => {
+                load_keys_command(&words[1..], out, files);
+                None
+            }
             ["sh", ..] => {
                 self.script(&words[1..], out, files);
                 None
@@ -633,6 +717,54 @@ impl Shell {
         }
     }
 }
+/// Donde se guarda la distribución del teclado.
+const KEYBOARD: &str = "/0/etc/keyboard";
+
+fn named(name: &str) -> Option<Layout> {
+    match name {
+        "es" => Some(Layout::Es),
+        "us" => Some(Layout::Us),
+        _ => None,
+    }
+}
+
+fn load_keys(files: &mut Files) {
+    if let Ok(data) = files.whole(KEYBOARD)
+        && let Some(layout) = core::str::from_utf8(&data)
+            .ok()
+            .and_then(|n| named(n.trim()))
+    {
+        input::set_layout(layout);
+    }
+}
+
+/// `loadkeys [es|us]`: cambia el teclado y lo recuerda.
+fn load_keys_command(words: &[&str], out: &mut impl Write, files: &mut Files) {
+    match words {
+        [] => {
+            let name = match input::layout() {
+                Layout::Es => "es",
+                Layout::Us => "us",
+            };
+            let _ = writeln!(out, "{name}");
+        }
+        [name] if named(name).is_some() => {
+            input::set_layout(named(name).unwrap_or(Layout::Us));
+            // Recién instalado aún no hay `/0/etc`.
+            let _ = files.mkdir("/0/etc");
+            let saved = files.save(KEYBOARD, alloc::format!("{name}\n").as_bytes());
+            if let Err(problem) = saved {
+                // Vale hasta apagar.
+                let _ = writeln!(out, "loadkeys: {KEYBOARD}: {}", problem.explain());
+            }
+        }
+        _ => {
+            files.status = 2;
+            let _ = writeln!(out, "{}: loadkeys [es|us]", tr!("usage", "uso"));
+        }
+    }
+}
+
 fn help(topic: &str, out: &mut impl Write) {
     if topic.is_empty() {
         let _ = write!(out, "{}:", tr!("commands", "órdenes"));
@@ -810,6 +942,18 @@ mod tests {
         step(&mut console, "echo 'echo arg=$1; sh run.sh $1' > run.sh\n");
         assert!(step(&mut console, "sh run.sh loop\n").contains("too many commands"));
         step(&mut console, "cd /\n");
+        assert!(!step(&mut console, "loadkeys es\n").contains("loadkeys:"));
+        assert!(step(&mut console, "cat /0/etc/keyboard\n").contains("es\n"));
+        // La ñ y los acentos son un solo signo: se borran y se recorren así.
+        step(
+            &mut console,
+            "echo añ\x08ño canción\x1b[D\x08o\x05 > /0/tildes\n",
+        );
+        assert!(
+            step(&mut console, "cat /0/til*\n").contains("año cancion"),
+            "{}",
+            console.out
+        );
         // El almacén: crear, releer y fallar la contraseña.
         crate::entropy::add(b"pruebas");
         assert!(step(&mut console, "vault set wifi\n").ends_with("Vault password: "));

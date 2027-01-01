@@ -7,6 +7,7 @@
 
 use crate::files::Files;
 use crate::input::key;
+use crate::shell::{after, before, continues, signs};
 use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt::Write;
 use nano_abi::tr;
@@ -107,6 +108,8 @@ impl Editor {
         }
         let cutting = core::mem::replace(&mut self.cutting, byte == CUT);
         let length = self.lines[self.row].len();
+        let line = &self.lines[self.row];
+        let (back, next) = (before(line, self.column), after(line, self.column));
         match byte {
             QUIT if self.modified => self.leaving = true,
             QUIT => return false,
@@ -139,8 +142,8 @@ impl Editor {
                 self.modified = true;
             }
             8 | 127 if self.column > 0 => {
-                self.column -= 1;
-                self.lines[self.row].remove(self.column);
+                self.lines[self.row].drain(back..self.column);
+                self.column = back;
                 self.modified = true;
             }
             8 | 127 if self.row > 0 => {
@@ -151,7 +154,7 @@ impl Editor {
                 self.modified = true;
             }
             key::DELETE if self.column < length => {
-                self.lines[self.row].remove(self.column);
+                self.lines[self.row].drain(self.column..next);
                 self.modified = true;
             }
             key::DELETE if self.row + 1 < self.lines.len() => {
@@ -159,13 +162,13 @@ impl Editor {
                 self.lines[self.row].extend(line);
                 self.modified = true;
             }
-            key::LEFT if self.column > 0 => self.column -= 1,
-            key::RIGHT if self.column < length => self.column += 1,
+            key::LEFT if self.column > 0 => self.column = back,
+            key::RIGHT if self.column < length => self.column = next,
             key::UP => self.row = self.row.saturating_sub(1),
             key::DOWN => self.row = (self.row + 1).min(self.lines.len() - 1),
             key::HOME => self.column = 0,
             key::END => self.column = length,
-            b'\t' | b' '..=b'~' if self.size() < LARGEST as usize => {
+            b'\t' | b' '..=b'~' | 0x80.. if self.size() < LARGEST as usize => {
                 let spaces = if byte == b'\t' {
                     4 - self.column % 4
                 } else {
@@ -180,7 +183,12 @@ impl Editor {
             }
             _ => {}
         }
-        self.column = self.column.min(self.lines[self.row].len());
+        let line = &self.lines[self.row];
+        self.column = self.column.min(line.len());
+        // Subiendo o bajando no se queda a mitad de un signo.
+        while line.get(self.column).is_some_and(|&b| continues(b)) {
+            self.column -= 1;
+        }
         true
     }
 
@@ -195,12 +203,20 @@ impl Editor {
         let Some(line) = self.lines.get(number) else {
             return shown;
         };
-        let cursor = (number == self.row).then_some(self.column);
+        let cursor = (number == self.row).then(|| signs(&line[..self.column]));
+        // Lo que no sea UTF-8 se ve como `?`.
+        let mut characters = line
+            .utf8_chunks()
+            .flat_map(|chunk| {
+                let broken = chunk.invalid().first().map(|_| '?');
+                chunk.valid().chars().chain(broken)
+            })
+            .skip(self.left);
         for column in self.left..self.left + COLUMNS {
-            let character = match line.get(column) {
-                Some(&byte @ b' '..=b'~') => char::from(byte),
-                Some(b'\t' | b'\r') => ' ',
-                Some(_) => '?',
+            let character = match characters.next() {
+                Some('\t' | '\r') => ' ',
+                Some(c) if c.is_control() => '?',
+                Some(c) => c,
                 None if cursor == Some(column) => ' ',
                 None => break,
             };
@@ -212,7 +228,6 @@ impl Editor {
         }
         shown
     }
-
     /// Pinta lo que haya cambiado.
     pub fn draw(&mut self, out: &mut impl Write) {
         // Que el cursor se vea.
@@ -220,10 +235,12 @@ impl Editor {
             .top
             .min(self.row)
             .max((self.row + 1).saturating_sub(TEXT));
+        // En signos, no en bytes.
+        let column = signs(&self.lines[self.row][..self.column]);
         self.left = self
             .left
-            .min(self.column)
-            .max((self.column + 1).saturating_sub(COLUMNS));
+            .min(column)
+            .max((column + 1).saturating_sub(COLUMNS));
         let mut title = format!("  edit  {}", self.path);
         if self.modified {
             title.push_str(tr!("  (modified)", "  (modificado)"));

@@ -30,7 +30,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Hardware and log | `lshw`, `lspci`, `lsusb`, `lsmod`, `rmmod` (administrators only), `dmesg`, `ausearch` ([security](SECURITY.md) events, administrators only), `date`, `uptime` |
 | Users | `whoami`, `id`, `adduser [--admin]`, `chmod`, `chown`, `deluser`, `passwd`, `su`, `logout` |
 | Network | `ip`, `ping [-c N]`, `nslookup`, `wget [-O file]` |
-| System | `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
+| System | `loadkeys [es|us]`, `sh`, `free`, `ps`, `uname`, `reboot`, `poweroff`, `exit`, `clear`, `history`, `help` |
 | Applications | `nano install`, `list`, `run`, `remove` |
 
 ## Editor
@@ -46,7 +46,7 @@ An application that computes without stopping is ended by the CPU time limit.
 | Ctrl+K | Cut the line (consecutive cuts add up) |
 | Ctrl+U | Paste what was cut |
 
-It uses 80x24. It only types ASCII (anything else shows as `?` and is kept), has no search or undo, and opens up to 512 KiB.
+It uses 80x24. It types UTF-8 (anything else shows as `?` and is kept), has no search or undo, and opens up to 512 KiB.
 
 ## Pipes and redirection
 
@@ -75,6 +75,10 @@ sh backup.sh today
 | `# …` | Comment |
 
 Single quotes keep everything as typed; double quotes only replace variables. Ctrl+C stops what is left when it kills an application or is pressed at a question. A line or script runs at most 10,000 commands.
+
+## Keyboard
+
+`loadkeys es` or `loadkeys us` changes the layout at once and saves it in `/0/etc/keyboard`; `loadkeys` alone says which is set. The screen draws the Spanish letters; other non-ASCII signs show as `?`. FAT32 does not take names with ñ or accents.
 
 ## Differences from Linux
 

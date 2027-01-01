@@ -48,6 +48,9 @@ impl Device {
                 }
                 if let Some(key) = self.decoder.keyboard(scan | released) {
                     event(key);
+                    while let Some(key) = self.decoder.more() {
+                        event(key);
+                    }
                 }
             }
             RELATIVE if code < 2 => {

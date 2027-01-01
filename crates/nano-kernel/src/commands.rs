@@ -654,12 +654,18 @@ fn one(
 
 /// Lo que se ve en pantalla: sin controles que muevan la terminal.
 fn print(data: &[u8], out: &mut dyn Write) {
-    for &byte in data.iter().filter(|&&b| b != b'\r') {
-        let shown = match byte {
-            b'\n' | b'\t' | b' '..=b'~' => char::from(byte),
-            _ => '.',
-        };
-        let _ = out.write_char(shown);
+    for chunk in data.utf8_chunks() {
+        for c in chunk.valid().chars().filter(|&c| c != '\r') {
+            let shown = match c {
+                '\n' | '\t' => c,
+                c if c.is_control() => '.',
+                c => c,
+            };
+            let _ = out.write_char(shown);
+        }
+        for _ in chunk.invalid() {
+            let _ = out.write_char('.');
+        }
     }
 }
 

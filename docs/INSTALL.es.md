@@ -173,7 +173,7 @@ Las I219, I225/I226 y todas las Realtek gigabit y de 2,5 gigabit **no se han pro
 
 `usb-input` maneja el controlador xHCI (USB 2 y 3) y los teclados y ratones con protocolo de arranque. Probado en QEMU, no en hardware real.
 
-Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinco niveles); no hay conexión en caliente. De los concentradores solo se ha probado el de QEMU (USB 1.1): los de USB 2 y 3 están sin probar. La distribución del teclado (PS/2 y USB) es la estadounidense; la española, con AltGr, se compila con `NANO_KEYBOARD=es`. Solo se escriben signos ASCII: la ñ, ç, ¿, ¡, · y las tildes no hacen nada, y `` ` `` y `^` salen solas, sin componer.
+Solo ve lo conectado al encender, directamente o tras concentradores (hasta cinco niveles); no hay conexión en caliente. De los concentradores solo se ha probado el de QEMU (USB 1.1): los de USB 2 y 3 están sin probar. La distribución del teclado (PS/2 y USB) es la estadounidense; la española se elige en la consola con `loadkeys es` (se recuerda) o al compilar con `NANO_KEYBOARD=es`. La española escribe ñ, ç, ¿, ¡, ·, º, ª y compone tildes y diéresis con sus teclas muertas; € no.
 
 Otros controladores de entrada que van en la ISO, solo en x86-64 y probados solo en QEMU:
 

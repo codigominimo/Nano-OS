@@ -107,14 +107,80 @@ const GLYPHS: [[u8; 12]; 95] = [
     [0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00], // ~
 ];
 
-/// Los puntos de la fila `line` (de 0 a 15) del signo `byte`.
-pub fn row(byte: u8, line: u32) -> u8 {
-    let index = usize::from(byte.wrapping_sub(b' '));
-    let glyph = GLYPHS
-        .get(index)
-        .unwrap_or(&GLYPHS[usize::from(b'?' - b' ')]);
-    line.checked_sub(TOP)
-        .and_then(|line| glyph.get(line as usize))
-        .copied()
-        .unwrap_or(0)
+/// Letras acentuadas: la letra y el acento que lleva encima.
+const ACCENTED: [(&str, &str, [u8; 2]); 5] = [
+    ("àèìòùÀÈÌÒÙ", "aeiouAEIOU", [0x30, 0x18]),
+    ("áéíóúýÁÉÍÓÚÝ", "aeiouyAEIOUY", [0x0C, 0x18]),
+    ("âêîôûÂÊÎÔÛ", "aeiouAEIOU", [0x38, 0x6C]),
+    ("äëïöüÿÄËÏÖÜ", "aeiouyAEIOU", [0x00, 0x66]),
+    ("ñÑ", "nN", [0x76, 0xDC]),
+];
+
+/// Los demás signos que da el teclado español.
+#[rustfmt::skip]
+const OTHERS: [(char, [u8; 12]); 10] = [
+    ('¡', [0x18,0x18,0x00,0x18,0x18,0x18,0x3C,0x3C,0x3C,0x18,0x00,0x00]),
+    ('¿', [0x00,0x30,0x30,0x00,0x30,0x30,0x60,0xC0,0xC6,0x7C,0x00,0x00]),
+    ('º', [0x38,0x6C,0x6C,0x38,0x00,0x7C,0x00,0x00,0x00,0x00,0x00,0x00]),
+    ('ª', [0x3C,0x6C,0x6C,0x3E,0x00,0x7E,0x00,0x00,0x00,0x00,0x00,0x00]),
+    ('·', [0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x00,0x00]),
+    ('¬', [0x00,0x00,0x00,0x00,0x00,0xFE,0x06,0x06,0x00,0x00,0x00,0x00]),
+    ('´', [0x0C,0x18,0x30,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00]),
+    ('¨', [0x66,0x66,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00]),
+    ('ç', [0x00,0x00,0x00,0x7C,0xC6,0xC0,0xC0,0xC6,0x7C,0x18,0x0C,0x38]),
+    ('Ç', [0x3C,0x66,0xC2,0xC0,0xC0,0xC0,0xC2,0x66,0x3C,0x18,0x0C,0x38]),
+];
+
+fn stored(c: char, line: u32) -> u8 {
+    let row = |glyph: &[u8; 12]| {
+        line.checked_sub(TOP)
+            .and_then(|line| glyph.get(line as usize))
+            .copied()
+            .unwrap_or(0)
+    };
+    let index = (c as usize).wrapping_sub(usize::from(b' '));
+    if let Some(glyph) = GLYPHS.get(index) {
+        return row(glyph);
+    }
+    if let Some((_, glyph)) = OTHERS.iter().find(|other| other.0 == c) {
+        return row(glyph);
+    }
+    row(&GLYPHS[usize::from(b'?' - b' ')])
+}
+
+/// Los puntos de la fila `line` (de 0 a 15) del signo `c`.
+pub fn row(c: char, line: u32) -> u8 {
+    for (marked, plain, accent) in ACCENTED {
+        let Some(at) = marked.chars().position(|m| m == c) else {
+            continue;
+        };
+        let letter = plain.chars().nth(at).unwrap_or('?');
+        // Sobre una minúscula hay sitio; sobre una mayúscula, en el margen.
+        let top = if letter.is_lowercase() { TOP + 1 } else { 0 };
+        if line >= top && line < top + 2 {
+            return accent[(line - top) as usize];
+        }
+        // La `i` pierde el punto.
+        if letter == 'i' && line < top + 3 {
+            return 0;
+        }
+        return stored(letter, line);
+    }
+    stored(c, line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spanish_signs_have_their_own_shape() {
+        let shape =
+            |c| core::array::from_fn::<u8, { HEIGHT as usize }, _>(|line| row(c, line as u32));
+        for c in "ñÑáÉíüçÇ¡¿ºª·´¨¬".chars() {
+            assert_ne!(shape(c), shape('?'), "{c}");
+        }
+        assert_ne!(shape('ñ'), shape('n'));
+        assert_ne!(shape('í'), shape('i'));
+    }
 }

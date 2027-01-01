@@ -173,7 +173,7 @@ The I219, I225/I226 and every Realtek gigabit and 2.5 gigabit card are **unteste
 
 `usb-input` drives the xHCI controller (USB 2 and 3) and keyboards and mice with the boot protocol. Tested in QEMU, not on real hardware.
 
-It only sees what is plugged in at power-on, directly or behind hubs (up to five levels); there is no hot plugging. Only QEMU's hub (USB 1.1) has been tested: USB 2 and 3 hubs are untested. The keyboard layout (PS/2 and USB) is US; the Spanish one, with AltGr, is built with `NANO_KEYBOARD=es`. Only ASCII signs are typed: ñ, ç, ¿, ¡, · and accents do nothing, and `` ` `` and `^` come out alone, without composing.
+It only sees what is plugged in at power-on, directly or behind hubs (up to five levels); there is no hot plugging. Only QEMU's hub (USB 1.1) has been tested: USB 2 and 3 hubs are untested. The keyboard layout (PS/2 and USB) is US; the Spanish one is chosen in the console with `loadkeys es` (remembered) or built in with `NANO_KEYBOARD=es`. The Spanish one types ñ, ç, ¿, ¡, ·, º, ª and composes accents and diaeresis with its dead keys; not €.
 
 Other input drivers built into the ISO, x86-64 only and tested only in QEMU:
 
