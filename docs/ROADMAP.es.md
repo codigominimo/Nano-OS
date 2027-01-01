@@ -8,18 +8,28 @@ Los hitos van en orden y sin fechas. Cada uno se cierra solo cuando cumple su cr
 
 | Hito | Objetivo | Qué incluye | Se da por hecho cuando |
 |---|---|---|---|
-| **0.3** | Consola funcional | editor de texto; shell con comodines, `;`, `&&`, variables y scripts; `ñ` y acentos; control de procesos y servicios; órdenes habituales; instalación en un PC real con claves propias | instalado en un portátil se edita un archivo, se escribe un script y se deja un servicio en marcha sin salir de Nano OS |
-| **0.4** | Servidor utilizable por cable | HTTPS en el servidor web, SSH, renovación de DHCP, control de congestión | se administra a distancia y funciona 7 días seguidos sin reiniciar |
-| **0.5** | Arranque de confianza | Secure Boot con claves propias, TPM, ancla del registro probada en hardware | un kernel modificado no arranca en un equipo real |
-| **0.6** | Aplicaciones de terceros | catálogo remoto firmado, dependencias entre paquetes, recursos del paquete, red y azar para las aplicaciones, IPC | alguien escribe una aplicación con el SDK, la publica y otro equipo la instala |
-| **0.7** | Escritorio | ventanas, inicio de sesión, portátiles (etapa 6), sonido, Wi-Fi (etapa 7) | se usa en un portátil sin cable ni consola serie |
-| **1.0** | Estable en x86-64 | ABI y formatos de disco congelados, actualizaciones compatibles, documentación completa | actualizar desde la 0.3 no pierde datos |
-| **1.x** | ARM64 y RISC-V a la par | Nano Security, pantalla y teclado para aplicaciones, prueba en una placa real | las tres arquitecturas pasan la misma batería |
+| **0.3** | Consola funcional | editor de texto; shell con comodines, `;`, `&&`, variables y scripts; `ñ` y acentos; control de procesos y servicios; órdenes habituales | arrancado desde la live en un portátil se edita un archivo, se escribe un script y se deja un servicio en marcha sin salir de Nano OS |
+| **0.4** | Live con instalador | un solo medio que arranca en consola y permite instalar sin red, eligiendo disco y confirmando antes de borrar; claves propias | desde la live se instala en un disco vacío y el sistema instalado arranca sin el medio ni red |
+| **0.5** | Hardware real | disco, teclado y pantalla en equipos físicos; corregir lo que falle | instalado desde la live en al menos un equipo físico, arranca y cumple el criterio de la 0.3 |
+| **1.0** | Estable en consola, x86-64 | formatos de disco congelados, actualizaciones compatibles, documentación completa | la batería completa pasa, funciona varios días sin fallos y actualizar desde la 0.4 no pierde datos |
 
-- **Servidor antes que escritorio:** necesita muchos menos controladores.
+## Después de la 1.0
+
+Sin orden ni fechas todavía.
+
+| Objetivo | Qué incluye |
+|---|---|
+| Servidor utilizable por cable | HTTPS en el servidor web, SSH, renovación de DHCP, control de congestión |
+| Arranque de confianza | Secure Boot con claves propias, TPM, ancla del registro probada en hardware |
+| Aplicaciones de terceros | catálogo remoto firmado, dependencias entre paquetes, recursos del paquete, red y azar para las aplicaciones, IPC |
+| Escritorio | ventanas, inicio de sesión, portátiles (etapa 6), sonido, Wi-Fi (etapa 7) |
+| ARM64 y RISC-V a la par | Nano Security, pantalla y teclado para aplicaciones, prueba en una placa real |
+
+- **La consola antes que lo demás:** la 1.0 es un sistema de consola que se prueba en vivo y se instala.
+- **Sin Secure Boot en la 1.0:** hay que desactivarlo en el firmware del equipo.
 - **x86-64 hasta la 1.0:** ARM64 y RISC-V siguen compilando y se completan después.
+- El escritorio que ya existe se mantiene, pero no condiciona la 1.0.
 - **Fuera de la 1.0:** más IA, el perfil `gaming` y 32 bits.
-- Si Wi-Fi bloquea la 0.7, pasa a un hito propio.
 
 ## Fases
 
