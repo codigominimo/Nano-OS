@@ -220,6 +220,22 @@ fn load_root(root: u64) {
     unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack)) };
 }
 
+/// Memoria para el volumen de la sesión live: una octava parte de la libre,
+/// o menos si está troceada.
+fn session_volume(frames: &mut FrameAllocator<'static>) -> Option<&'static mut [u8]> {
+    let size = PAGE_SIZE as usize;
+    let mut pages = frames.free_bytes() as usize / 8 / size;
+    while pages > 0 {
+        if let Some(base) = frames.alloc_contiguous(pages) {
+            // SAFETY: marcos recién reservados, mapeados en identidad y sin
+            // otro uso; no se devuelven nunca.
+            return Some(unsafe { core::slice::from_raw_parts_mut(base as *mut u8, pages * size) });
+        }
+        pages /= 2;
+    }
+    None
+}
+
 /// Crea un proceso por programa y vuelve cuando ya ninguno puede avanzar.
 ///
 /// # Safety
@@ -235,6 +251,9 @@ pub unsafe fn run(
     console: bool,
     disks: Vec<Box<dyn Disk>>,
 ) {
+    let live = crate::cpu::LIVE.load(core::sync::atomic::Ordering::Relaxed);
+    // Antes de medir: el volumen de la sesión live no se devuelve.
+    let memory = live.then(|| session_volume(frames)).flatten();
     let free_before = frames.free_bytes();
     let heap_before = heap::used_bytes();
     {
@@ -261,8 +280,13 @@ pub unsafe fn run(
             files: {
                 let mut files = Files::new(disks);
                 files.trust(crate::packages::signed);
-                if crate::cpu::LIVE.load(core::sync::atomic::Ordering::Relaxed) {
+                if live {
                     files.live();
+                    if let Some(memory) = memory
+                        && files.memory(memory)
+                    {
+                        let _ = writeln!(Serial, "NANO live.volume=/0");
+                    }
                 } else if let Some(anchor) = crate::nvram::anchor() {
                     files.anchor_in(Box::new(anchor));
                 }

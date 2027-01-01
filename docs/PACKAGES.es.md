@@ -29,7 +29,7 @@ nano remove nano.calculator
 
 `app run` arranca QEMU con `-no-reboot`: tras `reboot`, lánzalo otra vez. El disco conserva lo instalado.
 
-`/0` es el primer volumen; `df` los enumera.
+`df` enumera los volúmenes. En la sesión live de x86-64, `/0` está en memoria y el disco de aplicaciones es `/1`: ahí usa `/1/` en lugar de `/0/`.
 
 Si la aplicación pide permisos, `nano install` los enseña y pregunta `[y/N]`; cualquier
 respuesta que no sea `y` cancela. Donde no se puede preguntar (la terminal del
