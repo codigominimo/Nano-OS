@@ -2,6 +2,27 @@
 
 **English** · [Castellano](ROADMAP.es.md)
 
+## Road to 1.0
+
+Milestones go in order, without dates. Each one is closed only when it meets its criterion.
+
+| Milestone | Goal | Includes | Done when |
+|---|---|---|---|
+| **0.3** | Installs on a real PC | own signing keys, fixing what fails on the machine, publishing the release | it boots on its own from disk on a laptop, keeps files, updates and rolls back |
+| **0.4** | Usable wired server | HTTPS in the web server, SSH, DHCP renewal, congestion control | it is administered remotely and runs 7 days in a row without rebooting |
+| **0.5** | Trusted boot | Secure Boot with own keys, TPM, log anchor tested on hardware | a modified kernel does not boot on a real machine |
+| **0.6** | Third-party applications | signed remote catalog, dependencies between packages, package resources, network and randomness for applications, IPC | someone writes an application with the SDK, publishes it and another machine installs it |
+| **0.7** | Desktop | windows, login, laptops (stage 6), sound, Wi-Fi (stage 7) | it is used on a laptop with no cable or serial console |
+| **1.0** | Stable on x86-64 | frozen ABI and disk formats, compatible updates, complete documentation | updating from 0.3 loses no data |
+| **1.x** | ARM64 and RISC-V on a par | Nano Security, screen and keyboard for applications, test on a real board | the three architectures pass the same tests |
+
+- **Server before desktop:** it needs far fewer drivers.
+- **x86-64 until 1.0:** ARM64 and RISC-V keep compiling and are completed afterwards.
+- **Outside 1.0:** more AI, the `gaming` profile and 32 bits.
+- If Wi-Fi blocks 0.7, it moves to its own milestone.
+
+## Phases
+
 Each phase delivers code, tests, regression of the previous ones and a report in `reports/`.
 
 | Phase | Deliverable | Acceptance |
@@ -40,7 +61,7 @@ Run-time loadable modules are decided after phase 5, with cost data.
 | Screen, keyboard, mouse and clock for applications (ABI 5) | done on x86-64; pending on ARM64 and RISC-V |
 | [Nano Security](SECURITY.md), phases 0 to 6: capabilities, audit, firewall, signed applications, quotas, intrusion blocking, web server and secrets vault | done on x86-64, verified on host and QEMU; ARM64 and RISC-V only partly |
 
-Pending, with no order decided: login in the desktop terminal, signed remote application catalog, HTTPS in the web server, SSH, Nano Security on ARM64 and RISC-V, more testing on real hardware.
+What is pending is spread across the milestones of the [road to 1.0](#road-to-10).
 
 The driver subsystem has its inventory and stages in [Nano Hardware](HARDWARE.md):
 
