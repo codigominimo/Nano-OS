@@ -293,6 +293,15 @@ impl Volume {
 
 /// Si `disk` es el medio del que arranca la sesión live.
 pub fn holds_live(disk: &mut dyn Disk) -> bool {
+    // La ISO grabada tal cual en una memoria: el descriptor ISO 9660 de Nano OS
+    // está en el byte 32768.
+    let mut descriptor = [0; 512];
+    if disk.read(64, &mut descriptor).is_ok()
+        && &descriptor[1..6] == b"CD001"
+        && &descriptor[40..46] == b"NANOOS"
+    {
+        return true;
+    }
     partitions(disk).into_iter().any(|start| {
         fat32::open(disk, start).is_some_and(|v| v.read(disk, b"EFI/NANO/LIVE", 8).is_ok())
     })
@@ -771,6 +780,16 @@ mod tests {
                 std::fs::write(alloc::format!("{path}.{name}"), all).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn knows_a_stick_written_with_the_iso() {
+        let disk = Box::leak(alloc::vec![0; 1 << 20].into_boxed_slice());
+        disk[32769..32774].copy_from_slice(b"CD001");
+        disk[32808..32814].copy_from_slice(b"NANOOS");
+        assert!(holds_live(&mut Memory(disk)));
+        let other = Box::leak(alloc::vec![0; 1 << 20].into_boxed_slice());
+        assert!(!holds_live(&mut Memory(other)));
     }
 
     #[test]

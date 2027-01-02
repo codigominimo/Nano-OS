@@ -1,5 +1,6 @@
 //! Genera la ISO: ISO 9660 + El Torito (plataforma EFI) cuya imagen de arranque
-//! es el volumen FAT12 de `nano_kernel::fat`. Salida determinista.
+//! es el volumen FAT12 de `nano_kernel::fat`. También es híbrida: grabada tal cual
+//! en una memoria USB, un MBR señala esa misma imagen. Salida determinista.
 
 const CD_SECTOR: usize = 2048;
 
@@ -147,7 +148,21 @@ pub fn iso(boot_image: &[u8]) -> Vec<u8> {
     }
 
     put(&mut iso, at(BOOT_IMAGE), boot_image);
+    mbr(&mut iso, at(BOOT_IMAGE) / SECTOR, boot_image.len() / SECTOR);
     iso
+}
+
+/// En los primeros 512 bytes, que ISO 9660 deja libres: una partición de
+/// sistema EFI, que es lo que busca el firmware en un USB.
+fn mbr(image: &mut [u8], start: usize, sectors: usize) {
+    const ENTRY: usize = 446;
+    // Dirección por cilindros sin uso: manda la lineal.
+    put(image, ENTRY + 1, &[0xFE, 0xFF, 0xFF]);
+    image[ENTRY + 4] = 0xEF;
+    put(image, ENTRY + 5, &[0xFE, 0xFF, 0xFF]);
+    put32(image, ENTRY + 8, start as u32);
+    put32(image, ENTRY + 12, sectors as u32);
+    put(image, 510, &[0x55, 0xAA]);
 }
 
 #[cfg(test)]
@@ -166,6 +181,16 @@ mod tests {
             .map(|f| (f.name, f.data))
             .collect();
         assert_eq!(files, [("uno", &[1, 2][..]), ("dos", &[3][..])]);
+    }
+
+    #[test]
+    fn a_usb_stick_finds_the_boot_partition() {
+        let boot = esp(b"MZ", &[]).unwrap();
+        let image = iso(&boot);
+        assert_eq!((image[450], &image[510..512]), (0xEF, &[0x55, 0xAA][..]));
+        let start = le16(&image, 454) * SECTOR;
+        assert_eq!(le16(&image, 458) * SECTOR, boot.len());
+        assert_eq!(&image[start..][..boot.len()], boot);
     }
 
     #[test]
