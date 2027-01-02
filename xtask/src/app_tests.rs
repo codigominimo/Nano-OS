@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
-const PROMPT: &str = "nano> ";
+const PROMPT: &str = "$ ";
 
 fn prompted<'a>(orders: &[&'a str]) -> Vec<(&'a str, &'a str)> {
     orders
@@ -137,18 +137,18 @@ pub fn console(
             ("New password: ", "secret"),
             ("Retype new password: ", "secret"),
             (PROMPT, "su ana"),
-            ("ana@nano> ", "pwd"),
-            ("ana@nano> ", "exit"),
+            ("ana@nanoos:~$ ", "pwd"),
+            ("ana@nanoos:~$ ", "exit"),
             (PROMPT, "logout"),
             ("login: ", "ana"),
             ("Password: ", "wrong"),
             ("login: ", "ana"),
             ("Password: ", "secret"),
-            ("ana@nano> ", "id"),
-            ("ana@nano> ", "echo x > /0/note.txt"),
-            ("ana@nano> ", "ls -l /0/note.txt"),
-            ("ana@nano> ", "ausearch"),
-            ("ana@nano> ", "su user"),
+            ("ana@nanoos:~$ ", "id"),
+            ("ana@nanoos:~$ ", "echo x > /0/note.txt"),
+            ("ana@nanoos:~$ ", "ls -l /0/note.txt"),
+            ("ana@nanoos:~$ ", "ausearch"),
+            ("ana@nanoos:~$ ", "su user"),
             (PROMPT, "ausearch"),
             (PROMPT, "ausearch -v"),
             (PROMPT, "rm /0/nano/security.log"),
@@ -158,7 +158,7 @@ pub fn console(
             (PROMPT, "echo x >> /0/nano/security.log"),
             (PROMPT, "ausearch -v"),
             (PROMPT, "exit"),
-            ("ana@nano> ", "exit"),
+            ("ana@nanoos:~$ ", "exit"),
         ],
         &[
             "/0/home/ana\n",

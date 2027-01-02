@@ -49,7 +49,7 @@ pub const NETWORK: [&str; 4] = [
 ];
 
 /// El indicador de la consola del sistema instalado.
-pub const PROMPT: &str = "nano> ";
+pub const PROMPT: &str = "$ ";
 
 fn converse(
     iso: &Path,
@@ -263,8 +263,8 @@ fn data_partition(iso: &Path) -> Result<(), String> {
     let args = disk_args(&disk, "");
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     for (order, wanted) in [
-        ("mkdir /0/docs", "nano> "),
-        ("echo kept > /0/docs/note", "nano> "),
+        ("mkdir /0/docs", "$ "),
+        ("echo kept > /0/docs/note", "$ "),
         ("cat /0/docs/note", "\nkept"),
     ] {
         let typed = [(PROMPT, order), (PROMPT, "exit")];
@@ -467,7 +467,7 @@ fn device_interrupts(online: &Path) -> Result<(), String> {
     // El instalador no atiende interrupciones; el sistema instalado, sí.
     let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
     extra.extend(["-device", "edu"]);
-    let run = qemu::answer(&extra, &[("nano> ", "exit")], TIMEOUT)?;
+    let run = qemu::answer(&extra, &[("$ ", "exit")], TIMEOUT)?;
     contains(&run.serial, &["NANO module.edu=active", "NANO irq=ok"])
         .map_err(|e| format!("interrupción: {e}"))?;
     println!("ok setup::interrupt");
@@ -485,7 +485,7 @@ fn device_interrupts(online: &Path) -> Result<(), String> {
         let run = qemu::converse(online, &extra, &answers("server"), true, TIMEOUT)?;
         contains(&run.serial, &["NANO install=ok disk=0"])
             .map_err(|e| format!("{name}, instalar: {e}"))?;
-        let run = qemu::answer(&target, &[("nano> ", "exit")], TIMEOUT)?;
+        let run = qemu::answer(&target, &[("$ ", "exit")], TIMEOUT)?;
         contains(&run.serial, &[wanted]).map_err(|e| format!("{name}: {e}"))?;
         println!("ok setup::{name}-interrupts");
     }
@@ -587,7 +587,7 @@ pub fn run() -> Result<(), String> {
     let args = disk_args(&disk, "").to_vec();
     let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
     extra.extend(NETWORK);
-    let prompt = "nano> ";
+    let prompt = "$ ";
     let typed = [
         (
             prompt,

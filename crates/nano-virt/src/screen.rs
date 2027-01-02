@@ -120,9 +120,11 @@ pub fn echo(text: &str) {
     let state = unsafe { state() };
     if let (Some(term), Some((_, display))) = (&mut state.term, &state.gpu) {
         let mut paint = painter(*display);
+        term.hide_cursor(&mut paint);
         for byte in text.bytes() {
             term.put(byte, &mut paint);
         }
+        term.show_cursor(&mut paint);
         state.dirty = true;
     }
 }

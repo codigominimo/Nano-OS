@@ -36,6 +36,7 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::hint::black_box;
+use nano_abi::{style, tr};
 use nano_kernel::memory::{FrameAllocator, MemoryRegion, RegionKind};
 use nano_kernel::{BOOT_INFO_VERSION, BootInfo, initrd, net, netcfg};
 use serial::Serial;
@@ -279,6 +280,13 @@ extern "efiapi" fn run() -> ! {
     }
     check_frames(&mut frames);
     check_heap();
+    let _ = writeln!(Serial, "{}{LOGO}{}", style::BLUE, style::RESET);
+    let _ = writeln!(Serial, "Nano Operating System\n");
+    ok(tr!("Kernel initialized", "Kernel iniciado"));
+    ok(tr!(
+        "Memory manager initialized",
+        "Gestor de memoria iniciado"
+    ));
     let mut devices = hardware::report(handoff.rsdp, regions);
     power::report_time();
     iommu::start(&mut frames, |frames, base| {
@@ -314,6 +322,23 @@ extern "efiapi" fn run() -> ! {
     i2c::start(&mut platform, &devices);
     usb_old::start(&mut platform, &devices);
     spi::start(&mut platform, &devices);
+    match platform.disks.len() {
+        0 => {
+            let text = tr!("No disk detected", "No se ha detectado ning\u{fa}n disco");
+            let _ = writeln!(Serial, "{} {text}", style::WARN);
+        }
+        count => {
+            let text = tr!(
+                "Storage detected, disks:",
+                "Almacenamiento detectado, discos:"
+            );
+            let _ = writeln!(Serial, "{} {text} {count}", style::OK);
+        }
+    }
+    ok(tr!(
+        "Hardware detection completed",
+        "Detecci\u{f3}n de hardware terminada"
+    ));
 
     timer::init();
     // Se anota en pantalla: en un portátil dice qué teclado esperar.
@@ -325,6 +350,10 @@ extern "efiapi" fn run() -> ! {
     }
     let _ = writeln!(Serial, "NANO timer=ok hz={}", timer::HZ);
     power::start();
+    ok(tr!(
+        "Core services initialized",
+        "Servicios b\u{e1}sicos iniciados"
+    ));
 
     // Con varias tarjetas, la primera que consigue dirección.
     let (mut nic, mut network) = (None, None);
@@ -395,7 +424,10 @@ extern "efiapi" fn run() -> ! {
         if !programs.is_empty() || handoff.console {
             // La pantalla pasa a los programas; con consola, sigue copiando
             // hasta que uno la pida.
-            if !handoff.console {
+            if handoff.console {
+                let text = tr!("Nano OS is ready.", "Nano OS est\u{e1} listo.");
+                let _ = writeln!(Serial, "\n{text}\n");
+            } else {
                 console::unmirror();
             }
             // SAFETY: tablas propias activas, temporizador listo e IDT cargada.
@@ -445,6 +477,20 @@ extern "efiapi" fn run() -> ! {
     let _ = writeln!(Serial, "NANO boot.kernel_us={elapsed_us}");
     let _ = writeln!(Serial, "NANO READY");
     cpu::exit(cpu::ExitCode::Success)
+}
+
+/// «Nano OS» en grande, al empezar el arranque.
+const LOGO: &str = r"
+ _   _                      ___  ____
+| \ | | __ _ _ __   ___    / _ \/ ___|
+|  \| |/ _` | '_ \ / _ \  | | | \___ \
+| |\  | (_| | | | | (_) | | |_| |___) |
+|_| \_|\__,_|_| |_|\___/   \___/|____/
+";
+
+/// Un paso del arranque que ha terminado bien.
+fn ok(text: &str) {
+    let _ = writeln!(Serial, "{} {text}", style::OK);
 }
 
 /// Pide la configuración de red por DHCP.

@@ -206,7 +206,7 @@ El watchdog es un controlador del repositorio (tabla de arriba). Probado en QEMU
 | `desktop` | `desktop` | el escritorio |
 | `ids` | `secids`, `secmon` | - |
 
-Se pueden elegir varios; `desktop` gana a la consola. La consola (`nano> `) es parte del kernel, con [órdenes como las de Linux](CONSOLE.es.md) (`help` las enumera), por el puerto serie y, en x86-64, en pantalla con teclado PS/2, USB o virtio. Funciona junto a los servicios, y aparece cuando el escritorio se cierra, falla o no tiene pantalla. A un escritorio colgado sin fallar solo lo detiene su límite de CPU. Las selecciones sin ninguno de estos tres perfiles (módulos sueltos, `monitor`, `ai`) se comportan como antes: el sistema termina cuando sus programas.
+Se pueden elegir varios; `desktop` gana a la consola. La consola (`usuario@nanoos:~$ `) es parte del kernel, con [órdenes como las de Linux](CONSOLE.es.md) (`help` las enumera), por el puerto serie y, en x86-64, en pantalla con teclado PS/2, USB o virtio. Funciona junto a los servicios, y aparece cuando el escritorio se cierra, falla o no tiene pantalla. A un escritorio colgado sin fallar solo lo detiene su límite de CPU. Las selecciones sin ninguno de estos tres perfiles (módulos sueltos, `monitor`, `ai`) se comportan como antes: el sistema termina cuando sus programas.
 
 El escritorio tiene una barra con un lanzador de tres ventanas: un terminal, notas (abierta al empezar) e información. Las ventanas se arrastran por el título, suben al pulsarlas y se cierran con su botón; la de encima recibe el teclado. El terminal ejecuta las órdenes de la consola (`exit` cierra el escritorio). `Esc` cierra el escritorio y deja la consola.
 

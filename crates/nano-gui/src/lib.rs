@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod boot_filter;
 mod console_font;
 pub mod font;
 pub mod term;

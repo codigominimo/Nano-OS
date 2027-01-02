@@ -12,7 +12,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use nano_abi::tr;
+use nano_abi::{style, tr};
 use nano_kernel::catalog::{self, Catalog, Item};
 use nano_kernel::fat;
 use nano_kernel::install::{ASK_FORMAT, Disk, Format, InstallError, SECTOR};
@@ -161,11 +161,8 @@ impl Installer<'_> {
     }
 
     fn describe(&mut self) {
-        say!(
-            self.console,
-            "{}",
-            tr!("\n== Nano OS installer ==", "\n== Instalador de Nano OS ==")
-        );
+        let title = tr!("== Nano OS installer ==", "== Instalador de Nano OS ==");
+        say!(self.console, "\n{}{title}{}", style::BOLD, style::RESET);
         say!(
             self.console,
             "{}: x86_64",
@@ -699,7 +696,11 @@ impl Installer<'_> {
         }
         let session = catalog.session(&selection).unwrap_or_default();
         let how = (format, erase);
+        let text = tr!("Installing on disk", "Instalando en el disco");
+        say!(self.console, "{} {text} {disk}...", style::INFO);
         self.install(&plan, &data, (&selection, session), disk, how)?;
+        let text = tr!("Installation complete.", "Instalaci\u{f3}n terminada.");
+        say!(self.console, "{} {text}", style::OK);
         say!(self.console, "NANO install=ok disk={disk}");
         Ok(true)
     }
@@ -711,7 +712,11 @@ impl Installer<'_> {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(failure) => {
-                    say!(self.console, "NANO install=failed {failure:?}");
+                    say!(
+                        self.console,
+                        "{} NANO install=failed {failure:?}",
+                        style::ERROR
+                    );
                     self.ask(tr!(
                         "Press Enter to try again.",
                         "Pulsa Enter para volver a intentarlo."

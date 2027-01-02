@@ -75,7 +75,13 @@ static LOG: Ring = Ring::new();
 
 /// Lo que la plataforma escribe por su consola.
 pub fn log(text: &str) {
-    LOG.append(text.as_bytes());
+    // Los colores son para la pantalla: el registro se queda con el texto.
+    let mut parts = text.split('\x1b');
+    LOG.append(parts.next().unwrap_or_default().as_bytes());
+    for part in parts {
+        let after = part.split_once('m').map_or(part, |p| p.1);
+        LOG.append(after.as_bytes());
+    }
 }
 
 /// El registro del kernel.

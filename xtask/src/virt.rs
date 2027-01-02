@@ -239,7 +239,7 @@ fn uefi_desktop(
     )
     .map_err(|e| format!("{} escritorio: {e}", machine.name))?;
 
-    let run = uefi_run(machine, target, network, &[("nano> ", "exit")])?;
+    let run = uefi_run(machine, target, network, &[("$ ", "exit")])?;
     expect(&run, QEMU_SUCCESS, &["no screen", "NANO shell=ready"])
         .map_err(|e| format!("{} sin pantalla: {e}", machine.name))?;
     Ok(())
@@ -371,11 +371,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
     }
     println!("ok {}::installs-to-empty-disk", machine.name);
 
-    let typed = [
-        ("nano> ", "services"),
-        ("nano> ", "memory"),
-        ("nano> ", "exit"),
-    ];
+    let typed = [("$ ", "services"), ("$ ", "memory"), ("$ ", "exit")];
     let run = uefi_run(machine, &target, &network, &typed)?;
     expect(
         &run,
@@ -412,7 +408,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
         let run = uefi_run(machine, &source, &blank, &steps)?;
         expect(&run, QEMU_SUCCESS, &["NANO change=ok", "NANO READY"])
             .map_err(|e| format!("{} {command}: {e}", machine.name))?;
-        let run = uefi_run(machine, &target, &network, &[("nano> ", "exit")])?;
+        let run = uefi_run(machine, &target, &network, &[("$ ", "exit")])?;
         expect(&run, QEMU_SUCCESS, &[services, "NANO shell=ready"])
             .map_err(|e| format!("{} tras {command}: {e}", machine.name))?;
     }
@@ -433,7 +429,7 @@ fn installs(machine: &Machine) -> Result<(), String> {
     let run = uefi_run(machine, &offline, &disks, &steps)?;
     expect(&run, QEMU_SUCCESS, &["source=medium", "NANO install=ok"])
         .map_err(|e| format!("{} instalar sin red: {e}", machine.name))?;
-    let typed = [("nano> ", "services"), ("nano> ", "exit")];
+    let typed = [("$ ", "services"), ("$ ", "exit")];
     let run = uefi_run(machine, &target, &[], &typed)?;
     expect(
         &run,
@@ -537,7 +533,7 @@ fn loaded_network_card(machine: &Machine) -> Result<(), String> {
 /// después se retira.
 fn interrupts(machine: &Machine) -> Result<(), String> {
     let disk = session_disk(machine)?;
-    let typed = [("nano> ", "rmmod edu"), ("nano> ", "exit")];
+    let typed = [("$ ", "rmmod edu"), ("$ ", "exit")];
     let run = uefi_run(machine, &disk, &["-device", "edu"], &typed)?;
     for wanted in [
         "NANO module.edu=active",
@@ -568,7 +564,7 @@ fn disk_interrupts(machine: &Machine) -> Result<(), String> {
         if name == "ahci" {
             extra.extend(["-device", "ide-hd,drive=d0,bus=a.0"]);
         }
-        let typed = [("nano> ", "df"), ("nano> ", "exit")];
+        let typed = [("$ ", "df"), ("$ ", "exit")];
         let run = uefi_run(machine, &source, &extra, &typed)?;
         let got = run
             .serial
@@ -681,12 +677,12 @@ pub fn console(name: &str) -> Result<(), String> {
     let run = uefi_run(machine, &source, &blank, &steps)?;
     expect(&run, QEMU_SUCCESS, &["NANO install=ok"]).map_err(|e| format!("{name} datos: {e}"))?;
     let wanted = [
-        ("mkdir /0/docs", "nano> "),
-        ("echo kept > /0/docs/note", "nano> "),
+        ("mkdir /0/docs", "$ "),
+        ("echo kept > /0/docs/note", "$ "),
         ("cat /0/docs/note", "\nkept"),
     ];
     for (order, wanted) in wanted {
-        let typed = [("nano> ", order), ("nano> ", "exit")];
+        let typed = [("$ ", order), ("$ ", "exit")];
         let run = uefi_run(machine, &big, &network, &typed)?;
         expect(&run, QEMU_SUCCESS, &[wanted]).map_err(|e| format!("{name} {order}: {e}"))?;
     }
