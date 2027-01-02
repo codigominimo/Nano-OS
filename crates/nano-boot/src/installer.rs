@@ -7,6 +7,7 @@ use crate::modules;
 use crate::modules::Platform;
 use crate::packages::{self, Contents, Failure, MODEL_MODULE};
 use crate::paging::Paging;
+use crate::serial::Serial;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -102,9 +103,16 @@ macro_rules! say {
     };
 }
 
+/// Una línea técnica: al puerto serie y al registro, no a la pantalla.
+macro_rules! note {
+    ($($text:tt)*) => {
+        let _ = writeln!(Serial, $($text)*);
+    };
+}
+
 impl Installer<'_> {
     fn ask(&mut self, question: &str) -> String {
-        let _ = write!(self.console, "{question} ");
+        let _ = write!(self.console, "{}{question}{} ", style::BOLD, style::RESET);
         String::from(self.console.line().trim())
     }
 
@@ -162,15 +170,17 @@ impl Installer<'_> {
 
     fn describe(&mut self) {
         let title = tr!("== Nano OS installer ==", "== Instalador de Nano OS ==");
-        say!(self.console, "\n{}{title}{}", style::BOLD, style::RESET);
+        say!(self.console, "\n{}{title}{}\n", style::BLUE, style::RESET);
         say!(
             self.console,
-            "{}: x86_64",
+            "{} {}: x86_64",
+            style::INFO,
             tr!("Architecture", "Arquitectura")
         );
         say!(
             self.console,
-            "{}: {}",
+            "{} {}: {}",
+            style::INFO,
             tr!("PCI devices", "Dispositivos PCI"),
             self.devices
                 .iter()
@@ -182,12 +192,14 @@ impl Installer<'_> {
             if device.bus != nano_driver::USB_BUS && matches!(device.class, 0x01 | 0x02 | 0x0C) {
                 say!(
                     self.console,
-                    "  {:04x}:{:04x} clase {:02x}.{:02x}.{:02x}",
+                    "{}       {:04x}:{:04x} clase {:02x}.{:02x}.{:02x}{}",
+                    style::DIM,
                     device.vendor,
                     device.id,
                     device.class,
                     device.subclass,
-                    device.interface
+                    device.interface,
+                    style::RESET
                 );
             }
         }
@@ -196,19 +208,21 @@ impl Installer<'_> {
                 let [a, b, c, d, e, f] = nic.mac();
                 say!(
                     self.console,
-                    "{}: {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}",
+                    "{} {}: {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}",
+                    style::OK,
                     tr!("Network", "Red")
                 );
                 match self.network {
                     Some(Config {
                         ip: [a, b, c, d], ..
                     }) => {
-                        say!(self.console, "IP {a}.{b}.{c}.{d} (DHCP)");
+                        say!(self.console, "{} IP {a}.{b}.{c}.{d} (DHCP)", style::OK);
                     }
                     None => {
                         say!(
                             self.console,
-                            "{}",
+                            "{} {}",
+                            style::WARN,
                             tr!(
                                 "No DHCP answer: nothing can be downloaded.",
                                 "Sin respuesta DHCP: no se puede descargar."
@@ -220,7 +234,8 @@ impl Installer<'_> {
             None => {
                 say!(
                     self.console,
-                    "{}",
+                    "{} {}",
+                    style::WARN,
                     tr!(
                         "Network: no compatible adapter.",
                         "Red: no hay ningún adaptador compatible."
@@ -251,13 +266,14 @@ impl Installer<'_> {
         for (index, disk) in self.disks.iter().enumerate() {
             let mib = disk.sectors() * SECTOR as u64 / (1 << 20);
             let name = tr!("Disk", "Disco");
-            say!(self.console, "{name} {index}: {mib} MiB");
+            say!(self.console, "{} {name} {index}: {mib} MiB", style::OK);
         }
         for (index, disk) in self.disks.iter_mut().enumerate() {
             if nano_kernel::files::holds_live(disk.as_mut()) {
                 say!(
                     self.console,
-                    "{} {index} {}",
+                    "{} {} {index} {}",
+                    style::WARN,
                     tr!("Disk", "Disco"),
                     tr!("is the live medium.", "es el medio live.")
                 );
@@ -266,7 +282,8 @@ impl Installer<'_> {
         if self.disks.is_empty() {
             say!(
                 self.console,
-                "{}",
+                "{} {}",
+                style::ERROR,
                 tr!(
                     "No compatible disk found.",
                     "No se ha detectado ningún disco compatible."
@@ -322,8 +339,10 @@ impl Installer<'_> {
     fn offer(&mut self, catalog: &Catalog) {
         say!(
             self.console,
-            "{}",
-            tr!("\nMacromodules:", "\nMacromódulos:")
+            "\n{}{}{}",
+            style::BOLD,
+            tr!("Macromodules:", "Macromódulos:"),
+            style::RESET
         );
         for found in &catalog.macros {
             say!(
@@ -380,7 +399,8 @@ impl Installer<'_> {
                 .ok_or(Failure::TooBig)?
                 .copy_from_slice(raw);
             length += raw.len();
-            say!(self.console, "NANO install.package name={name}");
+            note!("NANO install.package name={name}");
+            say!(self.console, "{} {name}", style::OK);
         }
         Ok(length)
     }
@@ -397,7 +417,8 @@ impl Installer<'_> {
     ) -> Result<bool, Failure> {
         let (disk, system) = packages::find_installed(self.disks)?;
         let question = format!(
-            "{} {disk}. {}",
+            "{} {} {disk}. {}",
+            style::WARN,
             tr!("Updating disk", "Se actualizará el disco"),
             tr!(
                 "Do not power off while it writes. Type YES to continue:",
@@ -517,19 +538,20 @@ impl Installer<'_> {
                 "{}",
                 tr!("Nothing to change.", "Nada que cambiar.")
             );
-            say!(self.console, "NANO update=unchanged disk={disk}");
+            note!("NANO update=unchanged disk={disk}");
             return Ok(false);
         }
         say!(
             self.console,
-            "{}",
+            "{} {}",
+            style::OK,
             tr!(
                 "It will be tried on the next boot.",
                 "Se probará en el siguiente arranque."
             )
         );
         let done = if change.is_some() { "change" } else { "update" };
-        say!(self.console, "NANO {done}=ok disk={disk}");
+        note!("NANO {done}=ok disk={disk}");
         Ok(true)
     }
 
@@ -616,7 +638,7 @@ impl Installer<'_> {
         }
         let plan = packages::plan(&catalog, &selection, self.devices)?;
 
-        say!(self.console, "\nPlan:");
+        say!(self.console, "\n{}Plan:{}", style::BOLD, style::RESET);
         for item in &plan {
             let name = item.manifest.name;
             if item.builtin {
@@ -664,7 +686,8 @@ impl Installer<'_> {
         let (question, expected) = if erase {
             (
                 format!(
-                    "{} {disk} {}",
+                    "{} {} {disk} {}",
+                    style::WARN,
                     tr!("Disk", "El disco"),
                     tr!(
                         "has data and ALL of it will be lost. Type ERASE to continue:",
@@ -701,7 +724,7 @@ impl Installer<'_> {
         self.install(&plan, &data, (&selection, session), disk, how)?;
         let text = tr!("Installation complete.", "Instalaci\u{f3}n terminada.");
         say!(self.console, "{} {text}", style::OK);
-        say!(self.console, "NANO install=ok disk={disk}");
+        note!("NANO install=ok disk={disk}");
         Ok(true)
     }
 
@@ -712,11 +735,9 @@ impl Installer<'_> {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(failure) => {
-                    say!(
-                        self.console,
-                        "{} NANO install=failed {failure:?}",
-                        style::ERROR
-                    );
+                    note!("NANO install=failed {failure:?}");
+                    let text = tr!("Installation failed:", "La instalaci\u{f3}n ha fallado:");
+                    say!(self.console, "{} {text} {failure:?}", style::ERROR);
                     self.ask(tr!(
                         "Press Enter to try again.",
                         "Pulsa Enter para volver a intentarlo."
@@ -728,7 +749,7 @@ impl Installer<'_> {
             "Remove the installation medium and press Enter to reboot.",
             "Retira el medio de instalación y pulsa Enter para reiniciar."
         ));
-        say!(self.console, "NANO reboot");
+        note!("NANO reboot");
         crate::cpu::reboot();
     }
 }

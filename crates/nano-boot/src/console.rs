@@ -75,10 +75,19 @@ impl Keys {
 
 /// Fuera de `MIRROR` mientras dibuja: un fallo al dibujar no vuelve a entrar.
 pub fn echo(text: &str) {
+    mirrored(|console| console.copy(text));
+}
+
+/// Como `echo`, sin filtrar nada.
+pub fn echo_all(text: &str) {
+    mirrored(|console| console.show(text));
+}
+
+fn mirrored(write: impl FnOnce(&mut Console)) {
     // SAFETY: acceso único, ver `Mirror`.
     let taken = unsafe { (*MIRROR.0.get()).take() };
     if let Some(mut console) = taken {
-        console.copy(text);
+        write(&mut console);
         // SAFETY: ídem.
         unsafe { *MIRROR.0.get() = Some(console) };
     }
@@ -134,6 +143,7 @@ impl Console {
         };
         let mut paint = painter(screen);
         term.hide_cursor(&mut paint);
+        self.filter.begin(text);
         for byte in text.bytes() {
             self.filter.put(byte, &mut |b| term.put(b, &mut paint));
         }

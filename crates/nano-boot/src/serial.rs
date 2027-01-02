@@ -37,16 +37,32 @@ impl Serial {
     }
 }
 
+fn send(text: &str) {
+    for byte in text.bytes() {
+        if byte == b'\n' {
+            Serial::byte(b'\r');
+        }
+        Serial::byte(byte);
+    }
+    nano_kernel::system::log(text);
+}
+
+/// Los mensajes del kernel: en pantalla se filtran las líneas técnicas.
 impl fmt::Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        for byte in text.bytes() {
-            if byte == b'\n' {
-                Self::byte(b'\r');
-            }
-            Self::byte(byte);
-        }
-        nano_kernel::system::log(text);
+        send(text);
         crate::console::echo(text);
+        Ok(())
+    }
+}
+
+/// Lo que escriben el shell y los programas: se ve entero en pantalla.
+pub struct Tty;
+
+impl fmt::Write for Tty {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        send(text);
+        crate::console::echo_all(text);
         Ok(())
     }
 }
