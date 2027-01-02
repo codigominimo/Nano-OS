@@ -67,6 +67,7 @@ fn controllers(installer: &Path) -> Result<(), String> {
             "mptsas",
             "mptsas1068,id=s scsi-hd,drive=d0,bus=s.0",
         ),
+        ("ufs", "ufs", "ufs,id=u ufs-lu,drive=d0,bus=u,lun=0"),
         ("sd", "sdhci", "sdhci-pci sd-card,drive=d0"),
         ("emmc", "sdhci", "sdhci-pci emmc,drive=d0"),
         ("usb", "usb-storage", "qemu-xhci usb-storage,drive=d0"),
@@ -137,7 +138,7 @@ fn controllers(installer: &Path) -> Result<(), String> {
         println!("ok install::installs-on-{name}");
         // El firmware de QEMU no arranca de estos discos: ahí se comprueba que el
         // controlador relee la tabla, y lo escrito arrancando la imagen como virtio.
-        let unbootable = ["sdhci", "pvscsi", "megaraid", "mptsas"].contains(&module);
+        let unbootable = ["sdhci", "ufs", "pvscsi", "megaraid", "mptsas"].contains(&module);
         let (step, iso, args, wanted) = if unbootable {
             let skipped = "NANO install.skipped disk=0 NotEmpty";
             (

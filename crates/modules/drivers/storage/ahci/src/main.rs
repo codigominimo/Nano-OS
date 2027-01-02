@@ -232,7 +232,16 @@ pub unsafe extern "C" fn nano_driver_entry(host: *const Host, device: *const Pci
     if host.version != VERSION {
         return FAILED;
     }
-    if (device.class, device.subclass, device.interface) != (0x01, 0x06, 0x01) {
+    // Intel en modo RAID se anuncia como 01.04 con los mismos registros; cada
+    // disco del conjunto sale suelto.
+    let sata = (device.class, device.subclass, device.interface) == (0x01, 0x06, 0x01);
+    let raid = (device.vendor, device.class, device.subclass) == (0x8086, 0x01, 0x04);
+    // VMD comparte la clase, pero no es un controlador SATA.
+    let vmd = matches!(
+        device.id,
+        0x201D | 0x28C0 | 0x467F | 0x4C3D | 0xA77F | 0x7D0B | 0xAD0B | 0x9A0B | 0xB06F
+    );
+    if !sata && (!raid || vmd) {
         return NOT_MINE;
     }
     let mut kernel = Kernel(host);

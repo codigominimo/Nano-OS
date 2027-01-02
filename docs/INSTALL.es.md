@@ -64,7 +64,7 @@ El disco queda en `build/nano-setup-arm64.img` (con `riscv64`, en `build/nano-se
 
 ## Probar en un PC real
 
-La instalación aún no se ha probado en ninguno; solo la imagen live, en un portátil x86-64, donde arranca hasta el escritorio y funciona el teclado USB. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.
+La instalación se ha probado en un equipo: una tableta Medion (Intel Atom Cherry Trail) con eMMC de 32 GB declarada en ACPI, instalando `core` desde la imagen live; reinicia desde la eMMC. La imagen live también arranca en un portátil x86-64, hasta el escritorio y con teclado USB. Hacen falta un PC x86-64 con UEFI y **Secure Boot desactivado**, red por cable (Intel o Realtek) al mismo router que este equipo y una memoria USB para arrancar.
 
 1. Genera los archivos con la dirección de este equipo en la red local (la que muestra `ipconfig`):
 
@@ -139,7 +139,8 @@ Corren con todos los privilegios: un fallo en uno detiene el sistema. Con IOMMU,
 | `virtio-blk` | discos de máquinas virtuales | QEMU |
 | `ahci` | discos SATA | QEMU |
 | `nvme` | SSD NVMe (primer espacio de nombres, bloques de 512 bytes) | QEMU |
-| `sdhci` | tarjetas SD y eMMC en controladores SDHCI (primera ranura; el arranque desde ellas depende del firmware) | QEMU |
+| `sdhci` | tarjetas SD y eMMC en controladores SDHCI, por PCI o declarados en ACPI (primera ranura; el arranque desde ellas depende del firmware) | QEMU; eMMC por ACPI en una tableta Medion |
+| `ufs` | almacenamiento UFS por PCI; con bloques de 4 KiB el firmware no arrancará lo instalado | QEMU |
 | `usb-storage` | discos y memorias USB (conectados al encender a un puerto xHCI o a un concentrador; sectores de 512 bytes, hasta 2 TiB) | QEMU |
 | `virtio-scsi` | discos de máquinas virtuales y nubes | QEMU |
 | `ide` | discos IDE/PATA y SATA en modo compatible, por PIO (lento; solo x86-64) | QEMU |
@@ -230,13 +231,13 @@ El perfil es `base` (sin paquetes: se descargan), `core`, `server` o `desktop`. 
 - Teclados: PS/2, USB (protocolo de arranque y descriptor de informe, incluidos los NKRO y los receptores de teclados inalámbricos), virtio y el puerto serie. Los teclados y punteros HID por I2C (controladores Intel LPSS) son nuevos y **no están validados**: solo se han probado contra un controlador simulado. De los acelerómetros Kionix solo se anota una lectura al arrancar (la pantalla no gira sola); el códec NAU8824 solo se identifica; el chip de batería AXP288 no se toca, porque su bus se comparte con el procesador. También escritos pero nunca ejecutados en ningún equipo: el teclado SPI de Apple de los MacBook de 2016-2017, y los teclados y ratones Bluetooth clásicos con adaptadores USB en xHCI (se emparejan en cada arranque; no hay Bluetooth LE, y los adaptadores que piden firmware del fabricante no funcionarán).
 - También se atienden teclados y ratones en controladores UHCI, OHCI y EHCI (solo teclado, ratón y concentradores, sin almacenamiento y conectados antes de encender). Este código todavía no se ha probado.
 - No hay sonido para los programas, ni en los portátiles cuyo audio pide un firmware de DSP firmado (Intel SST/SOF). Los dispositivos I2C y SPI declarados se listan al arrancar (`NANO acpi.i2c=...`).
-- No hay Wi-Fi. De red por USB solo CDC-ECM y RNDIS: no los adaptadores que piden un controlador del fabricante, ni CDC-NCM. El móvil debe estar ya compartiendo la conexión al encender el equipo. De RAID por hardware solo MegaRAID 1078 y 2108; no hay discos tras Intel VMD. De las controladoras SCSI se ven los ocho primeros destinos (LUN 0); en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
+- No hay Wi-Fi. De red por USB solo CDC-ECM y RNDIS: no los adaptadores que piden un controlador del fabricante, ni CDC-NCM. El móvil debe estar ya compartiendo la conexión al encender el equipo. De RAID por hardware solo MegaRAID 1078 y 2108; los discos tras Intel VMD y los de un RAID de Intel (cada uno suelto) solo se han probado simulados. De las controladoras SCSI se ven los ocho primeros destinos (LUN 0); en la BIOS el almacenamiento debe estar en modo AHCI o NVMe. Los lectores de tarjetas USB no son SDHCI: van por `usb-storage`.
 - No se pueden cargar controladores desde USB.
 - No se leen paquetes desde USB; «paquetes locales» significa incluidos en la propia ISO.
 - El macromódulo `ai` necesita el modelo en el medio: la ISO base no puede instalarlo.
 - No hay SSH: `server` es solo el servidor HTTP estático.
 - La firma y TLS usan claves de desarrollo públicas salvo que se definan `NANO_SIGNING_KEY` y `NANO_TLS_KEY`.
-- Hardware real: solo la imagen live en un portátil x86-64, donde arranca hasta el escritorio y funciona el teclado USB. La instalación no se ha probado en ninguno.
+- Hardware real: solo la imagen live en un portátil x86-64, donde arranca hasta el escritorio y funciona el teclado USB. La instalación, solo en una tableta Medion (Cherry Trail, eMMC).
 
 ## Imagen en vivo
 

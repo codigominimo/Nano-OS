@@ -32,6 +32,10 @@ pub const VERSION: u32 = 6;
 
 /// `bus` de un [`PciDevice`] que en realidad es un disco USB.
 pub const USB_BUS: u8 = 0xFF;
+/// «Bus» de los dispositivos que solo declara ACPI.
+pub const ACPI_BUS: u8 = 0xFE;
+/// «Bus» de los discos que hay detrás de Intel VMD.
+pub const VMD_BUS: u8 = 0xFD;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

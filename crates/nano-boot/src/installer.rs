@@ -184,7 +184,7 @@ impl Installer<'_> {
             tr!("PCI devices", "Dispositivos PCI"),
             self.devices
                 .iter()
-                .filter(|d| d.bus != nano_driver::USB_BUS)
+                .filter(|d| d.bus < nano_driver::VMD_BUS)
                 .count()
         );
         // Con estos números se sabe qué controlador falta.

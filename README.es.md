@@ -51,11 +51,12 @@ Es un proyecto en desarrollo, no un sistema para uso diario. Casi todo está pro
 | Discos (virtio, SATA, NVMe, SD/eMMC, USB, IDE, SCSI/SAS/RAID) | probado en QEMU |
 | Interrupciones e IOMMU (VT-d, SMMUv3, RISC-V) | probado en QEMU |
 | Imagen en vivo en hardware real | un portátil x86-64: escritorio y teclado USB |
+| Instalación en hardware real | una tableta Medion con eMMC |
 | Portátiles: I2C-HID, táctil, acelerómetros (etapa 6) | **escrito, no validado en ningún equipo** |
 | UHCI, OHCI, EHCI, SPI, teclado matricial, Bluetooth | **nunca ejecutado** |
 | Wi-Fi, sonido para programas, batería | no existe |
 
-La instalación en disco no se ha probado en ningún PC real.
+La instalación en disco se ha probado en un equipo real: una tableta Medion con eMMC.
 
 El sistema está en inglés y con teclado estadounidense; `NANO_LANG=es` y `NANO_KEYBOARD=es` compilan el castellano y la distribución española.
 

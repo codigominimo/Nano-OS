@@ -145,6 +145,23 @@ fn report_acpi(rsdp: u64, regions: &[MemoryRegion]) {
 fn report_serial_buses(table: &[u8], read: impl Fn(u64, usize) -> Option<&'static [u8]>) {
     aml::scan(table, |found| {
         let _ = match found {
+            aml::Found::Storage {
+                id,
+                name,
+                base,
+                stored,
+            } => {
+                let base = stored
+                    .and_then(|at| read(at, 4))
+                    .and_then(|b| b.first_chunk())
+                    .map_or(base, |&b| u32::from_le_bytes(b));
+                crate::loader::declare_storage(base);
+                writeln!(
+                    Serial,
+                    "NANO acpi.storage={name} id={} base={base:#x}",
+                    id.as_str()
+                )
+            }
             aml::Found::Controller {
                 id,
                 name,
