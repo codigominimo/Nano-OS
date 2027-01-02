@@ -262,8 +262,7 @@ confirm with `YES` (`ERASE` if the disk has data). The disk holding the live
 medium is pointed out and refused. The desktop is not on this medium.
 
 To boot it from a USB stick, copy the contents of `build/usb-live` to one
-formatted as FAT32. Installing from the live session has only been tested in
-QEMU, from the CD image.
+formatted as FAT32. Installing from the live session, from the CD image and from a USB stick, has only been tested in QEMU.
 
 ## Data partition
 

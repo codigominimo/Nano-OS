@@ -265,8 +265,7 @@ El disco del medio live se señala y se rechaza. El escritorio no va en este
 medio.
 
 Para arrancarlo desde una memoria USB, copia el contenido de `build/usb-live`
-a una formateada en FAT32. Instalar desde la live solo se ha probado en QEMU,
-con la imagen de CD.
+a una formateada en FAT32. Instalar desde la live, con la imagen de CD y con una memoria USB, solo se ha probado en QEMU.
 
 ## Partición de datos
 

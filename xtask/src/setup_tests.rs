@@ -7,6 +7,8 @@ use crate::app_tests;
 use crate::install_tests::{blank_disk, disk_args, read};
 use crate::{Media, QEMU_SUCCESS, TIMEOUT, build_media, bundle, compile, expect};
 use crate::{net_tests, qemu, repo, root, tls};
+use nano_kernel::fat32;
+use nano_kernel::install::{Disk, DiskError};
 use nano_kernel::module::Version;
 use std::fs;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -148,6 +150,96 @@ fn live_session() -> Result<(), String> {
     let run = qemu::answer(&installed, &typed, TIMEOUT)?;
     contains(&run.serial, &["httpd"])?;
     println!("ok x86_64::installs-from-the-live-session");
+    usb_session()
+}
+
+/// Un disco en memoria, para preparar la imagen de una memoria USB.
+struct Image(Vec<u8>);
+
+impl Image {
+    fn span(&mut self, sector: u64, length: usize) -> Result<&mut [u8], DiskError> {
+        let at = sector as usize * 512;
+        self.0.get_mut(at..at + length).ok_or(DiskError)
+    }
+}
+
+impl Disk for Image {
+    fn sectors(&self) -> u64 {
+        self.0.len() as u64 / 512
+    }
+
+    fn read(&mut self, sector: u64, data: &mut [u8]) -> Result<(), DiskError> {
+        data.copy_from_slice(self.span(sector, data.len())?);
+        Ok(())
+    }
+
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DiskError> {
+        self.span(sector, data.len())?.copy_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Una memoria en FAT32 con `build/usb-live` copiado, como la que se prepara a
+/// mano para un equipo de verdad.
+fn usb_stick() -> Result<PathBuf, String> {
+    const SECTORS: u32 = 128 << 11;
+    let mut image = Image(vec![0; SECTORS as usize * 512]);
+    let failed = |what: &str| format!("memoria USB: {what}");
+    fat32::create(&mut image, 0, SECTORS).map_err(|_| failed("formato"))?;
+    let volume = fat32::open(&mut image, 0).ok_or_else(|| failed("abrir"))?;
+    for folder in ["EFI", "EFI/BOOT", "EFI/NANO"] {
+        volume
+            .mkdir(&mut image, folder.as_bytes())
+            .map_err(|_| failed(folder))?;
+    }
+    for folder in ["EFI/BOOT", "EFI/NANO"] {
+        let from = root().join("build/usb-live").join(folder);
+        for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+            let data = std::fs::read(entry.path()).map_err(|e| e.to_string())?;
+            volume
+                .write(&mut image, path.as_bytes(), &data)
+                .map_err(|_| failed(&path))?;
+        }
+    }
+    let path = root().join("build/usb-live.img");
+    std::fs::write(&path, image.0).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Arrancar de la memoria USB, no poder instalar encima de ella e instalar en
+/// el otro disco, que después arranca sin la memoria.
+fn usb_session() -> Result<(), String> {
+    let stick = format!("file={},format=raw,if=none,id=s0", usb_stick()?.display());
+    let disk = blank_disk("disk-from-usb.img")?;
+    let args = disk_args(&disk, "");
+    let installed: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut live = installed.clone();
+    live.extend(["-drive", &stick, "-device", "qemu-xhci"]);
+    live.extend(["-device", "usb-storage,drive=s0"]);
+    let typed = [
+        (PROMPT, "setup-nano"),
+        ("What to install", "server"),
+        // La memoria misma, que es el disco 0: se rechaza.
+        ("Target disk", "0"),
+        ("Press Enter to try again", ""),
+        ("What to install", "server"),
+        ("Target disk", "1"),
+        ("Type YES", "YES"),
+        ("press Enter to reboot", ""),
+    ];
+    let run = qemu::answer(&live, &typed, TIMEOUT)?;
+    let wanted = [
+        "Disk 0 is the live medium.",
+        "install=failed NoDisk",
+        "NANO install=ok disk=1",
+    ];
+    contains(&run.serial.replace('\r', ""), &wanted)?;
+    let typed = [(PROMPT, "ps"), (PROMPT, "exit")];
+    let run = qemu::answer(&installed, &typed, TIMEOUT)?;
+    contains(&run.serial, &["httpd"])?;
+    println!("ok x86_64::installs-from-a-usb-stick");
     Ok(())
 }
 
