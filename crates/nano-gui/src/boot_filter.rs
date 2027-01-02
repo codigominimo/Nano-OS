@@ -25,6 +25,14 @@ impl Default for Filter {
 }
 
 impl Filter {
+    /// Antes de cada mensaje: uno técnico puede llegar con la línea a medias,
+    /// detrás del prompt, y tampoco se enseña.
+    pub fn begin(&mut self, message: &str) {
+        if message.as_bytes().starts_with(PREFIX) {
+            (self.length, self.passing) = (0, false);
+        }
+    }
+
     /// Entrega a `emit` lo que de `byte` deba verse.
     pub fn put(&mut self, byte: u8, emit: &mut dyn FnMut(u8)) {
         if self.passing {
@@ -76,6 +84,19 @@ mod tests {
     extern crate std;
     use super::*;
     use std::{string::String, vec::Vec};
+
+    #[test]
+    fn hides_a_technical_message_after_a_prompt() {
+        let mut filter = Filter::default();
+        let mut shown = Vec::new();
+        for message in ["$ ", "NANO irq=ok\n", "ls\n"] {
+            filter.begin(message);
+            for byte in message.bytes() {
+                filter.put(byte, &mut |b| shown.push(b));
+            }
+        }
+        assert_eq!(shown, b"$ ls\n");
+    }
 
     #[test]
     fn hides_technical_lines_but_not_failures() {

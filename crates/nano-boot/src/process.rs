@@ -8,7 +8,7 @@ use crate::console::{self, Keys};
 use crate::cpu::Frame;
 use crate::modules::{usb_input, virtio_gpu, virtio_input};
 use crate::paging::{Paging, Physical, Walk};
-use crate::serial::Serial;
+use crate::serial::{Serial, Tty};
 use crate::uefi::Display;
 use crate::{Exclusive, heap, ps2, timer, vmmouse};
 use alloc::boxed::Box;
@@ -658,7 +658,7 @@ impl Runtime {
                 return;
             }
         }
-        if job.input.line(&mut Serial) {
+        if job.input.line(&mut Tty) {
             self.scheduler.wake(pid);
         }
     }
@@ -688,7 +688,7 @@ impl Runtime {
                 unsafe { console::mirror(screen) };
             }
             let _ = writeln!(Serial, "NANO shell=ready");
-            terminal.shell.prompt(&mut Serial, &mut self.files);
+            terminal.shell.prompt(&mut Tty, &mut self.files);
         }
         // Con una aplicación en primer plano, el teclado es suyo.
         if let Some(job) = self.job.as_ref().filter(|job| job.caller.is_none()) {
@@ -699,10 +699,10 @@ impl Runtime {
             }
             if let Some(mut job) = self.reap() {
                 terminal.pending.append(&mut job.input.queue);
-                job.report(&mut Serial);
+                job.report(&mut Tty);
                 self.files.status = job.code();
             }
-            let next = terminal.shell.resume(&mut Serial, &mut self.files);
+            let next = terminal.shell.resume(&mut Tty, &mut self.files);
             self.commands(&mut terminal, next);
         }
         while !terminal.quit
@@ -715,7 +715,7 @@ impl Runtime {
                 nano_kernel::system::epoch(u64::from(t.year), month, day, hour, minute, second)
             });
             nano_kernel::system::set_clock(now, timer::ticks() / 100);
-            let next = terminal.shell.feed(byte, &mut Serial, &mut self.files);
+            let next = terminal.shell.feed(byte, &mut Tty, &mut self.files);
             self.commands(&mut terminal, next);
         }
         self.terminal = Some(terminal);
@@ -739,7 +739,7 @@ impl Runtime {
     fn commands(&mut self, terminal: &mut Terminal, mut next: Option<Command>) {
         while let Some(command) = next.take() {
             let exit = command == Command::Exit;
-            self.execute(command, &mut Serial);
+            self.execute(command, &mut Tty);
             if exit || self.setup {
                 terminal.quit = true;
                 break;
@@ -747,7 +747,7 @@ impl Runtime {
             if self.job.is_some() {
                 break;
             }
-            next = terminal.shell.resume(&mut Serial, &mut self.files);
+            next = terminal.shell.resume(&mut Tty, &mut self.files);
         }
         // Lo que se tecleó mientras duraba una orden de red.
         terminal.pending.append(&mut self.typed_ahead);
@@ -930,7 +930,7 @@ impl Runtime {
             }
             Command::File(line) => self.files.run(line.bytes(), out),
             Command::Run(line) => {
-                if !self.start(line.bytes(), None, &mut Serial) {
+                if !self.start(line.bytes(), None, &mut Tty) {
                     self.files.status = 127;
                 }
             }
@@ -1363,7 +1363,7 @@ pub fn syscall(frame: &mut Frame) {
                 error::BAD_ADDRESS
             } else {
                 if let Some(job) = &mut runtime.job {
-                    job.write(text, &mut Serial, OUTPUT_BYTES);
+                    job.write(text, &mut Tty, OUTPUT_BYTES);
                 }
                 text.len() as u64
             }
