@@ -222,6 +222,10 @@ impl Card {
 
     /// Pone en marcha la tarjeta de la ranura; `None` si no hay una utilizable.
     fn start(&mut self) -> Option<()> {
+        // Apagado o inexistente, todo se lee a unos.
+        if self.read16(HOST_VERSION) == u16::MAX {
+            return None;
+        }
         self.reset(1)?;
         self.write32(STATUS_ENABLE, u32::MAX);
         let capabilities = self.read32(CAPABILITIES);

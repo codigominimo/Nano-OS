@@ -1,4 +1,4 @@
-//! Dispositivos I2C y SPI que declaran las tablas ACPI. No es un intérprete de
+//! Dispositivos I2C y SPI, y ranuras SD y eMMC, que declaran las tablas ACPI. No es un intérprete de
 //! AML: localiza los objetos `Device` y, dentro de cada uno, su identificador y
 //! los descriptores de recurso, también los que construye un método. No confía
 //! en el firmware.
@@ -12,6 +12,10 @@ const CONTROLLERS: [&str; 10] = [
     "AMDI0010", "AMD0010", // SPI de Intel.
     "8086228E", "INT33C0",
 ];
+
+/// Controladores SDHCI que no salen en PCI: Bay Trail, Cherry Trail y Apollo
+/// Lake en modo ACPI.
+const STORAGE: [&str; 4] = ["80860F14", "80860F16", "INT33BB", "PNP0D40"];
 
 /// Identificador ACPI, como `PNP0C50` o `FTSC1000`.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -55,6 +59,13 @@ pub struct Peripheral<'a> {
 #[derive(PartialEq, Eq, Debug)]
 pub enum Found<'a> {
     Peripheral(Peripheral<'a>),
+    /// Una ranura SD o eMMC, con `base` y `stored` como en `Controller`.
+    Storage {
+        id: Id,
+        name: &'a str,
+        base: u32,
+        stored: Option<u64>,
+    },
     /// Un controlador de bus; `base` es 0 si la tabla no la trae fija.
     Controller {
         id: Id,
@@ -352,6 +363,17 @@ pub fn scan(table: &[u8], mut found: impl FnMut(Found)) {
             });
             continue;
         }
+        let compatible = identifier(&body, b"_CID").unwrap_or_default();
+        if STORAGE.contains(&id.as_str()) || compatible.as_str() == "PNP0D40" {
+            let base = memory(&body);
+            found(Found::Storage {
+                id,
+                name: device.name,
+                base,
+                stored: (base == 0).then(|| stored_base(table, &body)).flatten(),
+            });
+            continue;
+        }
         let hid = identifier(&body, b"_CID").is_some_and(|c| c.as_str() == "PNP0C50")
             || id.as_str() == "PNP0C50"
             || body.windows(7).any(|w| w == b"PNP0C50");
@@ -461,6 +483,20 @@ mod tests {
         for end in 0..table.len() {
             scan(&table[..end], |_| {});
         }
+    }
+
+    #[test]
+    fn storage_outside_pci() {
+        let mut slot = b"SDHA\x08_HID\x0d80860F14\0\x08_CID\x0dPNP0D40\0".to_vec();
+        slot.extend([0x86, 9, 0, 1, 0, 0x60, 0x90, 0x90, 0, 0x10, 0, 0]);
+        let table = package(&[0x5B, 0x82], &slot);
+        let mut bases = Vec::new();
+        scan(&table, |f| {
+            if let Found::Storage { base, .. } = f {
+                bases.push(base);
+            }
+        });
+        assert_eq!(bases, [0x9090_6000]);
     }
 
     #[test]

@@ -64,7 +64,7 @@ The disk is left in `build/nano-setup-arm64.img` (with `riscv64`, in `build/nano
 
 ## Trying it on a real PC
 
-It has not been tried on any yet. You need an x86-64 PC with UEFI and **Secure Boot disabled**, wired network (Intel or Realtek) to the same router as this machine, and a USB stick to boot from.
+Installation has been tried on one machine: a Medion tablet (Intel Atom Cherry Trail) with a 32 GB eMMC declared in ACPI, installing `core` from the live image; it reboots from the eMMC. You need an x86-64 PC with UEFI and **Secure Boot disabled**, wired network (Intel or Realtek) to the same router as this machine, and a USB stick to boot from.
 
 1. Generate the files with this machine's address on the local network (the one shown by `ipconfig`):
 
@@ -139,7 +139,8 @@ They run fully privileged: a fault in one halts the system. With an IOMMU, their
 | `virtio-blk` | virtual machine disks | QEMU |
 | `ahci` | SATA disks | QEMU |
 | `nvme` | NVMe SSDs (first namespace, 512-byte blocks) | QEMU |
-| `sdhci` | SD and eMMC cards on SDHCI controllers (first slot; booting from them depends on the firmware) | QEMU |
+| `sdhci` | SD and eMMC cards on SDHCI controllers, on PCI or declared in ACPI (first slot; booting from them depends on the firmware) | QEMU; eMMC through ACPI on a Medion tablet |
+| `ufs` | UFS storage on PCI; with 4 KiB blocks the firmware will not boot what is installed | QEMU |
 | `usb-storage` | USB disks and sticks (plugged in at power-on into an xHCI port or a hub; 512-byte sectors, up to 2 TiB) | QEMU |
 | `virtio-scsi` | virtual machine and cloud disks | QEMU |
 | `ide` | IDE/PATA disks and SATA in legacy mode, by PIO (slow; x86-64 only) | QEMU |
@@ -230,13 +231,13 @@ The profile is `base` (no packages: they are downloaded), `core`, `server` or `d
 - Keyboards: PS/2, USB (boot protocol and report descriptor, including NKRO and receivers of wireless keyboards), virtio and the serial port. HID over I2C keyboards and pointers (Intel LPSS controllers) are new and **not validated**: only tested against a simulated controller. Kionix accelerometers only log one reading at boot (the screen does not rotate by itself); the NAU8824 codec is only identified; the AXP288 battery chip is left alone, because its bus is shared with the processor. Also written but never run on any hardware: the Apple SPI keyboard of 2016-2017 MacBooks, and classic Bluetooth keyboards and mice over USB adapters on xHCI (pairing on every boot; no Bluetooth LE, and adapters that need vendor firmware will not work).
 - Keyboards and mice on UHCI, OHCI and EHCI controllers are also handled (keyboard, mouse and hubs only, no storage, plugged in before power on). This code has not been tested yet.
 - No sound for programs, and no sound on laptops whose audio needs a signed DSP firmware (Intel SST/SOF). Declared I2C and SPI devices are listed at boot (`NANO acpi.i2c=...`).
-- No Wi-Fi. Of USB network only CDC-ECM and RNDIS: not the adapters that need a vendor driver, nor CDC-NCM. A phone must already be sharing its connection when the machine is powered on. Of hardware RAID only MegaRAID 1078 and 2108; no disks behind Intel VMD. SCSI controllers expose the first eight targets (LUN 0); storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
+- No Wi-Fi. Of USB network only CDC-ECM and RNDIS: not the adapters that need a vendor driver, nor CDC-NCM. A phone must already be sharing its connection when the machine is powered on. Of hardware RAID only MegaRAID 1078 and 2108; disks behind Intel VMD and in an Intel RAID (each one separate) have only been tested simulated. SCSI controllers expose the first eight targets (LUN 0); storage must be in AHCI or NVMe mode in the BIOS. USB card readers are not SDHCI: they go through `usb-storage`.
 - Drivers cannot be loaded from USB.
 - Packages are not read from USB; "local packages" means included in the ISO itself.
 - The `ai` macromodule needs the model on the medium: the base ISO cannot install it.
 - No SSH: `server` is just the static HTTP server.
 - Signing and TLS use public development keys unless `NANO_SIGNING_KEY` and `NANO_TLS_KEY` are set.
-- Real hardware: only the live image on one x86-64 laptop, where it boots to the desktop and the USB keyboard works. Installation has not been tried on any.
+- Real hardware: only the live image on one x86-64 laptop, where it boots to the desktop and the USB keyboard works. Installation only on a Medion tablet (Cherry Trail, eMMC).
 
 ## Live image
 

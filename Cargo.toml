@@ -27,6 +27,7 @@ members = [
     "crates/modules/drivers/storage/ide",
     "crates/modules/drivers/storage/pvscsi",
     "crates/modules/drivers/storage/megaraid",
+    "crates/modules/drivers/storage/ufs",
     "crates/modules/drivers/storage/mptsas",
     "crates/modules/drivers/platform/i6300esb",
     "crates/modules/drivers/audio/hda",

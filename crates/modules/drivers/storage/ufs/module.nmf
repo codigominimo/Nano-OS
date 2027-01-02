@@ -1,0 +1,12 @@
+[module]
+name = ufs
+version = 1.0.0
+kind = driver
+arch = x86_64 aarch64 riscv64
+abi = 6
+delivery = package
+class = pci-class:01.09.01
+vendor = JEDEC
+capabilities = disk
+limits = PCI controllers only; polled; first 8 logical units; no hot plugging; firmware cannot boot an install on 4 KiB blocks
+tested = x86_64:qemu

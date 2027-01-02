@@ -55,7 +55,7 @@ This is a project in development, not a daily-use system. Almost everything is t
 | UHCI, OHCI, EHCI, SPI, matrix keypad, Bluetooth | **never run** |
 | Wi-Fi, sound for programs, battery | does not exist |
 
-Installing to disk has not been tried on any real PC.
+Installing to disk has been tried on one machine: a Medion tablet with eMMC.
 
 The system speaks English with a US keyboard; `NANO_LANG=es` and `NANO_KEYBOARD=es` build the Spanish language and layout.
 

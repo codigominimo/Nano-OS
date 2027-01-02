@@ -313,12 +313,56 @@ extern "efiapi" fn run() -> ! {
     for handle in 0..modules::usb_input::storage().min(8) {
         devices.push(loader::usb_storage(handle as u8));
     }
+    devices.extend(loader::acpi_storage().map(|(_, device)| device));
+    let vmd: Vec<_> = devices
+        .iter()
+        .filter(|d| nano_kernel::vmd::is_controller(d.vendor, d.id))
+        .copied()
+        .collect();
+    for controller in vmd {
+        let write = |ports: &mut hardware::Ports, offset, value| {
+            let (bus, device, function) = (controller.bus, controller.device, controller.function);
+            ports.write(bus, device, function, offset, value);
+        };
+        // La primera ventana es la de configuración.
+        let found = nano_kernel::pci::windows(&mut hardware::Ports, write, controller);
+        if let Some(&(base, size)) = found.first()
+            && platform.map_mmio(base, size).is_ok()
+        {
+            nano_kernel::device::claimed(controller, "vmd");
+            // Los discos escriben en memoria a través de él.
+            let (bus, device, function) = (controller.bus, controller.device, controller.function);
+            let command =
+                nano_kernel::pci::ConfigSpace::read(&mut hardware::Ports, bus, device, function, 4);
+            hardware::Ports.write(bus, device, function, 4, command & 0xFFFF | 6);
+            let disks = loader::behind_vmd(controller, base, size);
+            let _ = writeln!(Serial, "NANO vmd={base:#x} disks={}", disks.len());
+            devices.extend(disks);
+        }
+    }
     let mut loader = loader::Loader::new();
     loader.claimed = summary.claimed.clone();
     if let Some(bundle) = handoff.drivers {
         loader.load_bundle(&mut platform, bundle, &devices);
     }
     summary.report(&devices, &loader.claimed);
+    // Con esto en `dmesg` se sabe por qué una ranura no da disco.
+    for (base, _) in loader::acpi_storage() {
+        let base = u64::from(base);
+        if platform.map_mmio(base, 0x1000).is_ok() {
+            let read = |at: u64| {
+                // SAFETY: registro de la ranura, recién mapeada.
+                unsafe { core::ptr::read_volatile((base + at) as *const u32) }
+            };
+            let _ = writeln!(
+                Serial,
+                "NANO sdhci.slot={base:#x} version={:#06x} caps={:#010x} present={:#010x}",
+                read(0xFC) >> 16,
+                read(0x40),
+                read(0x24)
+            );
+        }
+    }
     i2c::start(&mut platform, &devices);
     usb_old::start(&mut platform, &devices);
     spi::start(&mut platform, &devices);
