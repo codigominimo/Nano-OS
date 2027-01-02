@@ -7,11 +7,13 @@ use crate::serial::{self, Serial};
 use crate::uefi::Display;
 use alloc::collections::VecDeque;
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt;
 use nano_abi::input::Event;
 use nano_gui::boot_filter::Filter;
-use nano_gui::term::Term;
+use nano_gui::term::{self, Cell, Term};
 use nano_kernel::input::Decoder;
 
 const LINE_MAX: usize = 120;
@@ -83,7 +85,7 @@ pub fn echo(text: &str) {
 }
 
 pub struct Console {
-    term: Option<Term>,
+    term: Option<Term<Vec<Cell>>>,
     /// Ya mapeada por quien la entrega.
     screen: Option<Display>,
     keyboard: Decoder,
@@ -108,7 +110,15 @@ impl Console {
     }
 
     fn blank(screen: Option<Display>) -> Self {
-        let term = screen.map(|s| Term::new(s.width, s.height, &mut painter(s)));
+        let term = screen.map(|s| {
+            // Antes de tener heap son cuatro líneas: no hace falta recordarlas.
+            let count = match crate::heap::bytes() {
+                0 => 0,
+                _ => term::cells(s.width, s.height),
+            };
+            let kept = vec![Cell::default(); count];
+            Term::new(s.width, s.height, kept, &mut painter(s))
+        });
         Self {
             term,
             screen,
