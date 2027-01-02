@@ -1,6 +1,5 @@
-//! Texto en pantalla para las consolas: sin desplazamiento, al llenarse se
-//! empieza otra. Los colores se entregan como `0x00RRGGBB`.
-
+//! Texto en pantalla para las consolas: al llegar abajo se desplaza una línea.
+//! Los colores se entregan como `0x00RRGGBB`.
 use crate::console_font as font;
 use nano_abi::style::color;
 
@@ -14,13 +13,33 @@ fn scale_for(width: u32, height: u32) -> u32 {
 }
 const INK: u32 = color::TEXT;
 const PAPER: u32 = color::BACKGROUND;
-/// Columnas de las que se recuerda el signo, para el cursor.
-const KEPT: usize = 256;
+/// Lo que hay escrito en una celda: de la pantalla no se puede leer.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Cell {
+    sign: char,
+    ink: u32,
+    inverse: bool,
+}
 
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            sign: ' ',
+            ink: INK,
+            inverse: false,
+        }
+    }
+}
+
+/// Cuántas celdas necesita una pantalla de `width` por `height`.
+pub fn cells(width: u32, height: u32) -> usize {
+    let scale = scale_for(width, height);
+    (width / (CELL_X * scale)) as usize * (height / (CELL_Y * scale)) as usize
+}
 /// Cómo se pinta un punto de la pantalla: columna, fila y color.
 pub type Paint<'a> = &'a mut dyn FnMut(u32, u32, u32);
 
-pub struct Term {
+pub struct Term<C> {
     width: u32,
     height: u32,
     column: u32,
@@ -37,16 +56,15 @@ pub struct Term {
     /// Color de lo que se escribe.
     ink: u32,
     bold: bool,
-    /// Lo escrito en la fila `kept`: debajo del cursor no se puede leer.
-    cells: [(char, u32); KEPT],
-    kept: u32,
+    /// Lo escrito, fila a fila; `cells(width, height)` celdas.
+    cells: C,
     /// Dónde está dibujado el cursor.
     cursor: Option<(u32, u32)>,
 }
 
-impl Term {
+impl<C: AsMut<[Cell]>> Term<C> {
     /// Borra la pantalla y empieza arriba.
-    pub fn new(width: u32, height: u32, paint: Paint) -> Self {
+    pub fn new(width: u32, height: u32, cells: C, paint: Paint) -> Self {
         let mut term = Self {
             width,
             height,
@@ -59,8 +77,7 @@ impl Term {
             partial: (0, 0),
             ink: INK,
             bold: false,
-            cells: [(' ', INK); KEPT],
-            kept: 0,
+            cells,
             cursor: None,
         };
         term.clear(paint);
@@ -77,16 +94,47 @@ impl Term {
     fn clear(&mut self, paint: Paint) {
         self.fill(0, 0, self.width, self.height, PAPER, paint);
         (self.column, self.row) = (0, 0);
-        self.forget(0);
+        self.cells.as_mut().fill(Cell::default());
         self.cursor = None;
     }
 
-    /// Pasa a recordar la fila `row`, vacía.
-    fn forget(&mut self, row: u32) {
-        self.cells = [(' ', INK); KEPT];
-        self.kept = row;
+    /// Columnas y filas enteras que caben.
+    fn size(&self) -> (u32, u32) {
+        let columns = self.width / (CELL_X * self.scale);
+        (columns, self.height / (CELL_Y * self.scale))
     }
 
+    fn cell(&mut self, column: u32, row: u32) -> Option<&mut Cell> {
+        let columns = self.size().0;
+        let at = (row * columns + column) as usize;
+        self.cells.as_mut().get_mut(at).filter(|_| column < columns)
+    }
+
+    fn draw(&self, column: u32, row: u32, cell: Cell, paint: Paint) {
+        let at = (column * CELL_X * self.scale, row * CELL_Y * self.scale);
+        let colors = match cell.inverse {
+            true => (PAPER, cell.ink),
+            false => (cell.ink, PAPER),
+        };
+        self.glyph(at, cell.sign, colors, paint);
+    }
+
+    /// Sube todo una fila. Solo se redibujan las celdas que cambian.
+    fn scroll(&mut self, paint: Paint) {
+        let (columns, rows) = self.size();
+        for row in 0..rows {
+            for column in 0..columns {
+                let below = self.cell(column, row + 1).map(|c| *c);
+                let next = below.unwrap_or_default();
+                if let Some(cell) = self.cell(column, row)
+                    && *cell != next
+                {
+                    *cell = next;
+                    self.draw(column, row, next, paint);
+                }
+            }
+        }
+    }
     fn glyph(&self, (x, y): (u32, u32), sign: char, (ink, paper): (u32, u32), paint: Paint) {
         let scale = self.scale;
         self.fill(x, y, CELL_X * scale, CELL_Y * scale, paper, paint);
@@ -118,12 +166,9 @@ impl Term {
         let Some((column, row)) = self.cursor.take() else {
             return;
         };
-        let at = (column * CELL_X * self.scale, row * CELL_Y * self.scale);
-        let cell = self.cells.get(column as usize).filter(|_| row == self.kept);
-        let (sign, ink) = cell.copied().unwrap_or((' ', INK));
-        self.glyph(at, sign, (ink, PAPER), paint);
+        let cell = self.cell(column, row).map(|c| *c).unwrap_or_default();
+        self.draw(column, row, cell, paint);
     }
-
     /// Junta los bytes UTF-8; `None` hasta tener el signo entero.
     fn decode(&mut self, byte: u8) -> Option<char> {
         let (code, missing) = self.partial;
@@ -193,27 +238,26 @@ impl Term {
         }
         if byte == b'\n' || self.column >= self.width / cell_x {
             (self.column, self.row) = (0, self.row + 1);
-            if self.row >= self.height / cell_y {
-                self.clear(paint);
+            let rows = (self.height / cell_y).max(1);
+            if self.row >= rows {
+                self.scroll(paint);
+                self.row = rows - 1;
             }
-            self.fill(0, self.row * cell_y, self.width, cell_y, PAPER, paint);
-            self.forget(self.row);
+            self.blank(self.row, 0, paint);
         }
         if byte == b'\n' || byte == b'\r' {
             return;
         }
-        let colors = match self.inverse {
-            true => (PAPER, self.ink),
-            false => (self.ink, PAPER),
+        let cell = Cell {
+            sign,
+            ink: self.ink,
+            inverse: self.inverse,
         };
-        if self.row != self.kept {
-            self.forget(self.row);
+        let (column, row) = (self.column, self.row);
+        if let Some(kept) = self.cell(column, row) {
+            *kept = cell;
         }
-        if let Some(cell) = self.cells.get_mut(self.column as usize) {
-            *cell = (sign, self.ink);
-        }
-        let at = (self.column * cell_x, self.row * cell_y);
-        self.glyph(at, sign, colors, paint);
+        self.draw(column, row, cell, paint);
         self.column += 1;
     }
 
@@ -226,11 +270,7 @@ impl Term {
                 self.column = second.clamp(1, (self.width / cell_x).max(1)) - 1;
             }
             b'J' => self.clear(paint),
-            b'K' => {
-                let x = self.column * cell_x;
-                let y = self.row * cell_y;
-                self.fill(x, y, self.width.saturating_sub(x), cell_y, PAPER, paint);
-            }
+            b'K' => self.blank(self.row, self.column, paint),
             b'm' => {
                 self.style(first);
                 if second != 0 {
@@ -239,6 +279,19 @@ impl Term {
             }
             _ => {}
         }
+    }
+
+    /// Borra desde `column` hasta el final de la fila.
+    fn blank(&mut self, row: u32, column: u32, paint: Paint) {
+        let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
+        for at in column..self.size().0 {
+            if let Some(cell) = self.cell(at, row) {
+                *cell = Cell::default();
+            }
+        }
+        let x = column * cell_x;
+        let width = self.width.saturating_sub(x);
+        self.fill(x, row * cell_y, width, cell_y, PAPER, paint);
     }
 
     /// Un parámetro de `ESC[…m`.
@@ -263,8 +316,8 @@ impl Term {
         let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
         if self.column > 0 {
             self.column -= 1;
-            if let Some(cell) = self.cells.get_mut(self.column as usize) {
-                cell.0 = ' ';
+            if let Some(cell) = self.cell(self.column, self.row) {
+                *cell = Cell::default();
             }
             self.fill(
                 self.column * cell_x,
@@ -275,5 +328,31 @@ impl Term {
                 paint,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::{vec, vec::Vec};
+
+    /// La pantalla de dos filas que deja `text`.
+    fn screen(text: &str) -> Vec<u32> {
+        let (width, height) = (10 * CELL_X, 2 * CELL_Y);
+        let mut dots = vec![0; (width * height) as usize];
+        let mut paint = |x, y, color| dots[(y * width + x) as usize] = color;
+        let kept = vec![Cell::default(); cells(width, height)];
+        let mut term = Term::new(width, height, kept, &mut paint);
+        for byte in text.bytes() {
+            term.put(byte, &mut paint);
+        }
+        dots
+    }
+
+    #[test]
+    fn scrolls_instead_of_clearing() {
+        assert_eq!(screen("one\ntwo\nsix"), screen("two\nsix"));
+        assert_ne!(screen("one\ntwo\nsix"), screen("six"));
     }
 }

@@ -9,7 +9,7 @@ use core::fmt::Write;
 use nano_abi::input::Event;
 use nano_driver::virtio_gpu::Gpu;
 use nano_driver::virtio_input::Device;
-use nano_gui::term::Term;
+use nano_gui::term::{self, Cell, Term};
 use nano_kernel::input::Queue;
 use nano_kernel::paging39::PAGE;
 use nano_kernel::pci;
@@ -25,7 +25,7 @@ pub struct Display {
 struct State {
     gpu: Option<(Gpu, Display)>,
     /// La consola, mientras ningún programa tenga la pantalla.
-    term: Option<Term>,
+    term: Option<Term<Vec<Cell>>>,
     inputs: Vec<Device>,
     events: Option<Queue>,
     /// Hay algo dibujado sin enseñar.
@@ -103,7 +103,8 @@ pub fn mirror() {
     // SAFETY: como en `open_display`.
     let state = unsafe { state() };
     if let Some((_, d)) = &state.gpu {
-        state.term = Some(Term::new(d.width, d.height, &mut painter(*d)));
+        let kept = alloc::vec![Cell::default(); term::cells(d.width, d.height)];
+        state.term = Some(Term::new(d.width, d.height, kept, &mut painter(*d)));
         state.dirty = true;
     }
 }
