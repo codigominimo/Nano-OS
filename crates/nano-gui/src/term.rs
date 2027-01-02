@@ -1,7 +1,8 @@
 //! Texto en pantalla para las consolas: sin desplazamiento, al llenarse se
-//! empieza otra. Los colores son grises azulados: no importa el orden RGB/BGR.
+//! empieza otra. Los colores se entregan como `0x00RRGGBB`.
 
 use crate::console_font as font;
+use nano_abi::style::color;
 
 const CELL_X: u32 = font::WIDTH;
 const CELL_Y: u32 = font::HEIGHT;
@@ -11,8 +12,10 @@ const CELL_Y: u32 = font::HEIGHT;
 fn scale_for(width: u32, height: u32) -> u32 {
     (width / 1280).min(height / 720).clamp(1, 4)
 }
-const INK: u32 = 0x00EC_EFF4;
-const PAPER: u32 = 0x0010_2A3B;
+const INK: u32 = color::TEXT;
+const PAPER: u32 = color::BACKGROUND;
+/// Columnas de las que se recuerda el signo, para el cursor.
+const KEPT: usize = 256;
 
 /// Cómo se pinta un punto de la pantalla: columna, fila y color.
 pub type Paint<'a> = &'a mut dyn FnMut(u32, u32, u32);
@@ -31,6 +34,14 @@ pub struct Term {
     inverse: bool,
     /// Un signo UTF-8 a medias: lo leído y los bytes que faltan.
     partial: (u32, u8),
+    /// Color de lo que se escribe.
+    ink: u32,
+    bold: bool,
+    /// Lo escrito en la fila `kept`: debajo del cursor no se puede leer.
+    cells: [(char, u32); KEPT],
+    kept: u32,
+    /// Dónde está dibujado el cursor.
+    cursor: Option<(u32, u32)>,
 }
 
 impl Term {
@@ -46,6 +57,11 @@ impl Term {
             numbers: [0; 2],
             inverse: false,
             partial: (0, 0),
+            ink: INK,
+            bold: false,
+            cells: [(' ', INK); KEPT],
+            kept: 0,
+            cursor: None,
         };
         term.clear(paint);
         term
@@ -61,6 +77,51 @@ impl Term {
     fn clear(&mut self, paint: Paint) {
         self.fill(0, 0, self.width, self.height, PAPER, paint);
         (self.column, self.row) = (0, 0);
+        self.forget(0);
+        self.cursor = None;
+    }
+
+    /// Pasa a recordar la fila `row`, vacía.
+    fn forget(&mut self, row: u32) {
+        self.cells = [(' ', INK); KEPT];
+        self.kept = row;
+    }
+
+    fn glyph(&self, (x, y): (u32, u32), sign: char, (ink, paper): (u32, u32), paint: Paint) {
+        let scale = self.scale;
+        self.fill(x, y, CELL_X * scale, CELL_Y * scale, paper, paint);
+        for line in 0..font::HEIGHT {
+            let bits = font::row(sign, line);
+            for dot in 0..font::WIDTH {
+                if bits & (0x80 >> dot) != 0 {
+                    let (x, y) = (x + dot * scale, y + line * scale);
+                    self.fill(x, y, scale, scale, ink, paint);
+                }
+            }
+        }
+    }
+
+    /// Dibuja el cursor donde se escribirá, como una raya bajo la celda.
+    pub fn show_cursor(&mut self, paint: Paint) {
+        self.hide_cursor(paint);
+        let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
+        if self.column < self.width / cell_x {
+            let (x, y) = (self.column * cell_x, self.row * cell_y);
+            let thick = 2 * self.scale;
+            self.fill(x, y + cell_y - thick, cell_x, thick, color::TEXT, paint);
+            self.cursor = Some((self.column, self.row));
+        }
+    }
+
+    /// Quita el cursor y repone el signo que hubiera debajo.
+    pub fn hide_cursor(&mut self, paint: Paint) {
+        let Some((column, row)) = self.cursor.take() else {
+            return;
+        };
+        let at = (column * CELL_X * self.scale, row * CELL_Y * self.scale);
+        let cell = self.cells.get(column as usize).filter(|_| row == self.kept);
+        let (sign, ink) = cell.copied().unwrap_or((' ', INK));
+        self.glyph(at, sign, (ink, PAPER), paint);
     }
 
     /// Junta los bytes UTF-8; `None` hasta tener el signo entero.
@@ -136,26 +197,23 @@ impl Term {
                 self.clear(paint);
             }
             self.fill(0, self.row * cell_y, self.width, cell_y, PAPER, paint);
+            self.forget(self.row);
         }
         if byte == b'\n' || byte == b'\r' {
             return;
         }
-        let (x, y) = (self.column * cell_x, self.row * cell_y);
-        let (paper, ink) = match self.inverse {
-            true => (INK, PAPER),
-            false => (PAPER, INK),
+        let colors = match self.inverse {
+            true => (PAPER, self.ink),
+            false => (self.ink, PAPER),
         };
-        self.fill(x, y, cell_x, cell_y, paper, paint);
-        let scale = self.scale;
-        for line in 0..font::HEIGHT {
-            let bits = font::row(sign, line);
-            for dot in 0..font::WIDTH {
-                if bits & (0x80 >> dot) != 0 {
-                    let (x, y) = (x + dot * scale, y + line * scale);
-                    self.fill(x, y, scale, scale, ink, paint);
-                }
-            }
+        if self.row != self.kept {
+            self.forget(self.row);
         }
+        if let Some(cell) = self.cells.get_mut(self.column as usize) {
+            *cell = (sign, self.ink);
+        }
+        let at = (self.column * cell_x, self.row * cell_y);
+        self.glyph(at, sign, colors, paint);
         self.column += 1;
     }
 
@@ -173,7 +231,29 @@ impl Term {
                 let y = self.row * cell_y;
                 self.fill(x, y, self.width.saturating_sub(x), cell_y, PAPER, paint);
             }
-            b'm' => self.inverse = first == 7,
+            b'm' => {
+                self.style(first);
+                if second != 0 {
+                    self.style(second);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Un parámetro de `ESC[…m`.
+    fn style(&mut self, code: u32) {
+        match code {
+            0 => (self.ink, self.bold, self.inverse) = (INK, false, false),
+            1 => self.bold = true,
+            7 => self.inverse = true,
+            27 => self.inverse = false,
+            31 => self.ink = color::RED,
+            32 => self.ink = color::GREEN,
+            33 => self.ink = color::YELLOW,
+            34 => self.ink = color::BLUE,
+            39 => self.ink = INK,
+            90 => self.ink = color::DIM,
             _ => {}
         }
     }
@@ -183,6 +263,9 @@ impl Term {
         let (cell_x, cell_y) = (CELL_X * self.scale, CELL_Y * self.scale);
         if self.column > 0 {
             self.column -= 1;
+            if let Some(cell) = self.cells.get_mut(self.column as usize) {
+                cell.0 = ' ';
+            }
             self.fill(
                 self.column * cell_x,
                 self.row * cell_y,

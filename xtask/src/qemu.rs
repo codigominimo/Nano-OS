@@ -221,7 +221,9 @@ fn collect(command: Command, timeout: Duration) -> Result<Run, String> {
                 if line.contains("NANO READY") {
                     ready_after = Some(at - start);
                 }
-                serial.push_str(&line);
+                let mut line = line.into_bytes();
+                plain(&mut line);
+                serial.push_str(&String::from_utf8_lossy(&line));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -249,6 +251,24 @@ pub fn converse(
     timeout: Duration,
 ) -> Result<Run, String> {
     dialogue(uefi(Some(iso), extra)?, steps, exits, timeout)
+}
+
+/// Quita los colores ANSI de lo recibido; una secuencia a medias se queda.
+fn plain(output: &mut Vec<u8>) {
+    let mut at = 0;
+    while at < output.len() {
+        if output[at..].starts_with(b"\x1b[") {
+            let digits = output[at + 2..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit() || **b == b';')
+                .count();
+            if output.get(at + 2 + digits) == Some(&b'm') {
+                output.drain(at..at + digits + 3);
+                continue;
+            }
+        }
+        at += 1;
+    }
 }
 
 fn dialogue(
@@ -279,7 +299,10 @@ fn dialogue(
     let receive = |output: &mut Vec<u8>| {
         receiver
             .recv_timeout(timeout.saturating_sub(start.elapsed()))
-            .map(|chunk| output.extend(chunk))
+            .map(|chunk| {
+                output.extend(chunk);
+                plain(output);
+            })
     };
     let mut talk = || -> Result<(), String> {
         for (question, reply) in steps {

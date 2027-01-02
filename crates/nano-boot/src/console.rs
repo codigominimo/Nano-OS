@@ -10,6 +10,7 @@ use alloc::string::String;
 use core::cell::UnsafeCell;
 use core::fmt;
 use nano_abi::input::Event;
+use nano_gui::boot_filter::Filter;
 use nano_gui::term::Term;
 use nano_kernel::input::Decoder;
 
@@ -17,7 +18,12 @@ const LINE_MAX: usize = 120;
 
 /// Pinta en `screen`, que quien la entrega mantiene mapeada.
 fn painter(screen: Display) -> impl FnMut(u32, u32, u32) {
-    move |x, y, color| {
+    move |x, y, color: u32| {
+        // En una pantalla RGB el rojo va en el byte bajo.
+        let color = match screen.bgr {
+            true => color,
+            false => color.swap_bytes() >> 8,
+        };
         let at = (u64::from(y) * u64::from(screen.stride) + u64::from(x)) * 4;
         // SAFETY: el terminal no pasa de sus medidas, que son las de la pantalla.
         unsafe { ((screen.base + at) as *mut u32).write_volatile(color) };
@@ -54,6 +60,7 @@ impl Default for Keys {
             screen: None,
             keyboard: Decoder::default(),
             typed: VecDeque::new(),
+            filter: Filter::default(),
         })
     }
 }
@@ -69,7 +76,7 @@ pub fn echo(text: &str) {
     // SAFETY: acceso único, ver `Mirror`.
     let taken = unsafe { (*MIRROR.0.get()).take() };
     if let Some(mut console) = taken {
-        console.show(text);
+        console.copy(text);
         // SAFETY: ídem.
         unsafe { *MIRROR.0.get() = Some(console) };
     }
@@ -82,6 +89,8 @@ pub struct Console {
     keyboard: Decoder,
     /// Lo que falta por entregar: una tecla puede dar varios bytes.
     typed: VecDeque<u8>,
+    /// Lo que de la copia del puerto serie no se enseña.
+    filter: Filter,
 }
 
 impl Console {
@@ -105,13 +114,31 @@ impl Console {
             screen,
             keyboard: Decoder::default(),
             typed: VecDeque::new(),
+            filter: Filter::default(),
         }
     }
-    fn show(&mut self, text: &str) {
+    /// La copia del puerto serie, sin las líneas técnicas.
+    fn copy(&mut self, text: &str) {
+        let (Some(term), Some(screen)) = (&mut self.term, self.screen) else {
+            return;
+        };
+        let mut paint = painter(screen);
+        term.hide_cursor(&mut paint);
         for byte in text.bytes() {
-            if let (Some(term), Some(screen)) = (&mut self.term, self.screen) {
-                term.put(byte, &mut painter(screen));
+            self.filter.put(byte, &mut |b| term.put(b, &mut paint));
+        }
+        term.show_cursor(&mut paint);
+        virtio_gpu::present(true);
+    }
+
+    fn show(&mut self, text: &str) {
+        if let (Some(term), Some(screen)) = (&mut self.term, self.screen) {
+            let mut paint = painter(screen);
+            term.hide_cursor(&mut paint);
+            for byte in text.bytes() {
+                term.put(byte, &mut paint);
             }
+            term.show_cursor(&mut paint);
         }
         virtio_gpu::present(true);
     }
@@ -170,7 +197,10 @@ impl Console {
                     if line.pop().is_some() {
                         let _ = Serial.write_str("\x08 \x08");
                         if let (Some(term), Some(screen)) = (&mut self.term, self.screen) {
-                            term.erase(&mut painter(screen));
+                            let mut paint = painter(screen);
+                            term.hide_cursor(&mut paint);
+                            term.erase(&mut paint);
+                            term.show_cursor(&mut paint);
                             virtio_gpu::present(true);
                         }
                     }

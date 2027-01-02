@@ -8,6 +8,7 @@
 #![no_std]
 
 pub mod ids;
+pub mod style;
 pub mod web;
 
 /// Los textos que ve el usuario salen en inglés; `NANO_LANG=es` compila en

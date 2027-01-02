@@ -14,9 +14,27 @@ use crate::users::{self, Ask};
 use alloc::collections::VecDeque;
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
-use nano_abi::{LINE_BYTES, tr};
+use nano_abi::{LINE_BYTES, style, tr};
 
-const PROMPT: &str = "nano> ";
+/// El nombre del equipo en el prompt.
+const HOST: &str = "nanoos";
+
+/// `usuario@nanoos:carpeta$ `, con `~` para la carpeta propia.
+fn prompt_text(files: &mut Files) -> String {
+    let mut path = files.full(".");
+    if let Some(home) = users::home_of(files)
+        && let Some(rest) = path.strip_prefix(home.as_str())
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        path = alloc::format!("~{rest}");
+    }
+    if path.is_empty() {
+        path.push('/');
+    }
+    let user = &files.user;
+    let (green, bold, blue, reset) = (style::GREEN, style::BOLD, style::BLUE, style::RESET);
+    alloc::format!("{green}{user}{reset}{bold}@{HOST}{reset}:{blue}{path}{reset}$ ")
+}
 const HISTORY: usize = 100;
 /// Líneas por página de `less`.
 const PAGE: usize = 20;
@@ -203,7 +221,7 @@ pub struct Shell {
     partial: Vec<u8>,
     /// Ya se ha leído el teclado guardado.
     keyboard_read: bool,
-    /// `nano> `, con el nombre delante si no es el usuario de siempre.
+    /// El prompt de la línea en curso.
     shown: String,
 }
 
@@ -260,10 +278,7 @@ impl Shell {
             let _ = out.write_str(ask.prompt());
             return;
         }
-        self.shown = match files.user.as_str() {
-            users::FIRST => PROMPT.into(),
-            name => alloc::format!("{name}@{PROMPT}"),
-        };
+        self.shown = prompt_text(files);
         if !self.pages.is_empty() {
             for line in self.pages.drain(..self.pages.len().min(PAGE)) {
                 let _ = writeln!(out, "{line}");
@@ -920,7 +935,7 @@ mod tests {
         console.shell.prompt(&mut console.out, &mut console.files);
         // Lo que no es una orden propia se busca como aplicación.
         assert_eq!(console.run("hello 3\n"), b"hello 3");
-        assert!(console.out.ends_with(PROMPT));
+        assert!(console.out.ends_with("$ "));
         assert_eq!(console.typed(" exit \r"), Some(Command::Exit));
     }
 
@@ -938,7 +953,7 @@ mod tests {
         assert_eq!(console.run("abc\x15def\n"), b"def");
         console.out.clear();
         assert_eq!(console.typed("oops\x03"), None);
-        assert!(console.out.ends_with("^C\nnano> "));
+        assert!(console.out.contains("^C\n") && console.out.ends_with("$ "));
     }
 
     #[test]
@@ -1006,13 +1021,13 @@ mod tests {
         assert!(step(&mut console, "ana\n").ends_with("Password: "));
         assert!(step(&mut console, "wrong\n").contains("Login incorrect"));
         step(&mut console, "ana\n");
-        assert!(step(&mut console, "secret\n").ends_with("ana@nano> "));
+        assert!(step(&mut console, "secret\n").contains("ana\x1b[0m\x1b[1m@nanoos"));
         assert!(step(&mut console, "pwd\n").contains("/0/home/ana\n"));
         assert!(step(&mut console, "adduser bob\n").contains("administrator"));
         // `user` no tiene contraseña: `su` entra y `exit` vuelve.
-        assert!(step(&mut console, "su user\n").ends_with("\nnano> "));
+        assert!(step(&mut console, "su user\n").contains("user\x1b[0m\x1b[1m@nanoos"));
         assert!(step(&mut console, "deluser ana\n").contains("logged in"));
-        assert!(step(&mut console, "exit\n").ends_with("ana@nano> "));
+        assert!(step(&mut console, "exit\n").contains("ana\x1b[0m\x1b[1m@nanoos"));
         assert!(step(&mut console, "id\n").contains("user=ana role=normal"));
         // Al arrancar de nuevo, hay que identificarse.
         console.shell = Shell::default();

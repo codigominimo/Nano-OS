@@ -4,6 +4,10 @@
 
 The console lives in the kernel, so it works even if programs fail. It behaves like a Linux shell, with far less in it.
 
+## Nano Console
+
+The prompt is `user@nanoos:~$ `: user in green, directory in blue, `~` for your home. Messages carry `[ OK ]`, `[INFO]`, `[WARN]` or `[ERROR]`. Colours are ANSI sequences, so the serial port and the screen show the same; `dmesg` keeps plain text. The palette lives in `crates/nano-abi/src/style.rs`. On x86-64 the screen hides the technical `NANO ...` boot lines (failures are shown as errors); the serial port and `dmesg` keep them all.
+
 ## Line editing
 
 | Key | Does |

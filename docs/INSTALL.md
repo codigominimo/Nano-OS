@@ -206,7 +206,7 @@ The watchdog is a repository driver (table above). Tested in QEMU, not on real h
 | `desktop` | `desktop` | the desktop |
 | `ids` | `secids`, `secmon` | - |
 
-Several can be chosen at once; `desktop` wins over the console. The console (`nano> `) is part of the kernel, with [Linux-like commands](CONSOLE.md) (`help` lists them), over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
+Several can be chosen at once; `desktop` wins over the console. The console (`user@nanoos:~$ `) is part of the kernel, with [Linux-like commands](CONSOLE.md) (`help` lists them), over the serial port and, on x86-64, on screen with a PS/2, USB or virtio keyboard. It runs next to the services, and it appears when the desktop closes, fails or has no screen. A desktop that hangs without failing is only stopped by its CPU budget. Selections without any of these three profiles (single modules, `monitor`, `ai`) behave as before: the system ends when its programs do.
 
 The desktop has a bar with a launcher for three windows: a terminal, notes (open at start) and information. Windows are dragged by their title, raised with a click and closed with their button; the one on top takes the keyboard. The terminal runs the console commands (`exit` closes the desktop). `Esc` closes the desktop and leaves the console.
 

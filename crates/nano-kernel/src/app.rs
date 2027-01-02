@@ -38,8 +38,8 @@ pub fn fetch(files: &mut Files, line: &[u8], machine: u16, out: &mut dyn Write) 
         return installed(files, args, out);
     }
     let Some((path, size)) = files.program(name) else {
-        let text = tr!("command not found", "orden no encontrada");
-        let _ = writeln!(out, "{name}: {text}");
+        let text = tr!("Command not found", "Orden no encontrada");
+        let _ = writeln!(out, "{} {text}: {name}", nano_abi::style::ERROR);
         return None;
     };
     let signed = match crate::manager::trusted(files, &path, size) {
