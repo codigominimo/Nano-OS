@@ -637,7 +637,10 @@ impl Installer<'_> {
                     self.console,
                     "  {} {name} ({})",
                     tr!("driver", "controlador"),
-                    tr!("from the repository", "del repositorio")
+                    match self.medium_drivers {
+                        Some(_) => tr!("from the medium", "del medio"),
+                        None => tr!("from the repository", "del repositorio"),
+                    }
                 );
             } else {
                 say!(self.console, "  {} {name}", tr!("module", "módulo"));
