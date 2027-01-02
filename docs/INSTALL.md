@@ -262,7 +262,12 @@ confirm with `YES` (`ERASE` if the disk has data). The disk holding the live
 medium is pointed out and refused. The desktop is not on this medium.
 
 To boot it from a USB stick, copy the contents of `build/usb-live` to one
-formatted as FAT32. Installing from the live session, from the CD image and from a USB stick, has only been tested in QEMU.
+formatted as FAT32. Or write `nanoos-live.iso` to the stick as it is, with
+balenaEtcher, `dd` or Rufus in **DD image** mode (its ISO mode does not boot).
+Either way the stick is wiped, and the installer refuses to install over it.
+A stick prepared with Ventoy is **not** recognised as the live medium yet: do
+not choose it as the target. Installing from the live session, from the CD
+image and from a USB stick, has only been tested in QEMU.
 
 ## Data partition
 

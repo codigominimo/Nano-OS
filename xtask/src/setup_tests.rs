@@ -150,7 +150,9 @@ fn live_session() -> Result<(), String> {
     let run = qemu::answer(&installed, &typed, TIMEOUT)?;
     contains(&run.serial, &["httpd"])?;
     println!("ok x86_64::installs-from-the-live-session");
-    usb_session()
+    usb_session(&usb_stick()?, "installs-from-a-usb-stick")?;
+    // La ISO grabada tal cual en una memoria.
+    usb_session(Path::new(&iso), "installs-from-a-written-iso")
 }
 
 /// Un disco en memoria, para preparar la imagen de una memoria USB.
@@ -210,8 +212,8 @@ fn usb_stick() -> Result<PathBuf, String> {
 
 /// Arrancar de la memoria USB, no poder instalar encima de ella e instalar en
 /// el otro disco, que después arranca sin la memoria.
-fn usb_session() -> Result<(), String> {
-    let stick = format!("file={},format=raw,if=none,id=s0", usb_stick()?.display());
+fn usb_session(medium: &Path, name: &str) -> Result<(), String> {
+    let stick = format!("file={},format=raw,if=none,id=s0", medium.display());
     let disk = blank_disk("disk-from-usb.img")?;
     let args = disk_args(&disk, "");
     let installed: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -239,7 +241,7 @@ fn usb_session() -> Result<(), String> {
     let typed = [(PROMPT, "ps"), (PROMPT, "exit")];
     let run = qemu::answer(&installed, &typed, TIMEOUT)?;
     contains(&run.serial, &["httpd"])?;
-    println!("ok x86_64::installs-from-a-usb-stick");
+    println!("ok x86_64::{name}");
     Ok(())
 }
 

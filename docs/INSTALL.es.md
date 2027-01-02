@@ -265,7 +265,12 @@ El disco del medio live se señala y se rechaza. El escritorio no va en este
 medio.
 
 Para arrancarlo desde una memoria USB, copia el contenido de `build/usb-live`
-a una formateada en FAT32. Instalar desde la live, con la imagen de CD y con una memoria USB, solo se ha probado en QEMU.
+a una formateada en FAT32. O graba `nanoos-live.iso` tal cual en la memoria
+con balenaEtcher, `dd` o Rufus en modo **imagen DD** (en modo ISO no arranca).
+De las dos formas se borra la memoria, y el instalador se niega a instalar
+encima. Una memoria preparada con Ventoy **todava no** se reconoce como
+medio live: no la elijas como destino. Instalar desde la live, con la imagen de
+CD y con una memoria USB, solo se ha probado en QEMU.
 
 ## Partición de datos
 
